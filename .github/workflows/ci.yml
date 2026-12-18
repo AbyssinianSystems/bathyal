@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    # Syscall User Dispatch needs Linux 5.11+; GitHub's Ubuntu 24.04 runners have it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Build host crates
+        run: cargo build --workspace --locked
+
+      - name: Build guest DLLs
+        run: cd guest && cargo build --release --locked
+
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --locked -- -D warnings
+          (cd guest && cargo clippy --release --locked -- -D warnings)
+
+      - name: Unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build test programs
+        run: scripts/build-tests.sh
+
+      - name: Diff against Windows output
+        run: |
+          status=0
+          for src in tests/programs/*.c; do
+            scripts/diff-run.sh "$src" || status=1
+          done
+          exit $status

@@ -1,0 +1,42 @@
+# Guest-to-host call path
+
+Decided 2026-12-17 by Rihoj: real `syscall` instructions, trapped on Linux with Syscall User Dispatch.
+
+## Path
+
+```
+hello.exe -> kernel32.dll (guest) -> ntdll.dll (guest) -> syscall -> SIGSYS -> nt/ -> platform-linux
+```
+
+1. Guest `kernel32.dll` does what Windows' does: thin wrappers over `ntdll.dll` exports (`WriteFile` calls `NtWriteFile`, `ExitProcess` calls `NtTerminateProcess`).
+2. Each `Nt*` export in guest `ntdll.dll` is a stub shaped like Windows': `mov r10, rcx; mov eax, N; syscall; ret`. `N` is a Bathyal call number from `nt/src/abi.rs`, not a Windows number. Windows numbers change between builds and are undocumented.
+3. Arguments follow the Windows x64 system call convention: `r10`, `rdx`, `r8`, `r9`, then the guest stack from `rsp+0x28`. The result (an NTSTATUS) comes back in `rax`.
+4. On Linux, Syscall User Dispatch (`prctl(PR_SET_SYSCALL_USER_DISPATCH)`, Linux 5.11+) makes every `syscall` raise SIGSYS while a selector byte says BLOCK. `platform-linux` sets BLOCK just before jumping into the guest.
+5. The SIGSYS handler sets the selector to ALLOW (so Bathyal's own Linux calls go through), passes the call to `nt::syscalls::Nt`, writes the NTSTATUS into the saved `rax`, sets BLOCK again and returns.
+6. Returning from a signal is itself a system call (`rt_sigreturn`). The handler is installed with Bathyal's own restorer, `bathyal_sigreturn`, and that few-byte region is the one range Syscall User Dispatch always allows.
+
+On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` entry. Guest DLLs do not change.
+
+## Why this option
+
+| Option | For | Against |
+| --- | --- | --- |
+| `syscall` + Syscall User Dispatch (chosen) | Same instruction path as Windows; the same mechanism catches raw system calls in M10; maps directly onto a native kernel `syscall` entry | One signal per call, so slow; per-thread selector setup in M2 |
+| Host function-pointer table | Fastest, no signals | Diverges from Windows; M10 needs Syscall User Dispatch anyway |
+| Trap instruction (`int3`, `ud2`) | Reuses the fault path M2 needs for SEH | Slow like a signal; collides with debuggers |
+
+## Calls (Milestone 1)
+
+| Number | Call | Notes |
+| --- | --- | --- |
+| 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
+| 0x0002 | `NtWriteFile` | Synchronous only; event, APC or byte offset logs `STATUS_NOT_IMPLEMENTED` |
+| 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
+
+`WriteConsoleW` on a handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`, which `RtlNtStatusToDosError` maps to `ERROR_INVALID_FUNCTION` (1). That matches what Windows does when stdout is a pipe or file, as captured in `tests/expected/hello.stdout`.
+
+## Known limits
+
+- One guest thread: the selector byte and handler are process globals. M2 makes them per thread.
+- Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. M2.
+- Linux keeps 8 bits of an exit status. Windows exit codes are 32 bits, so codes above 255 cannot be compared yet, on either side of the diff.
