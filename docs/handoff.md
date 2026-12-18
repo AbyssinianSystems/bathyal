@@ -76,7 +76,7 @@ Run a 64-bit console program that calls `WriteConsoleW` and `ExitProcess`, loade
 
 Two findings changed steps 2, 4 and 5:
 
-- **`WriteConsoleW` fails when stdout is redirected.** On Windows it returns error 1 (`ERROR_INVALID_FUNCTION`) and writes nothing when stdout is a pipe or file, and WSL interop always hands Windows a pipe. So `hello.c` calls `WriteConsoleW` first and, if it fails, writes `WriteConsoleW failed: <error>` and then the text with `WriteFile`. Captured through a pipe, Windows prints the error line and the text; Bathyal must reproduce both the failure and the fallback.
+- **`WriteConsoleW` fails when stdout is redirected.** On Windows it returns error 1 (`ERROR_INVALID_FUNCTION`) and writes nothing when stdout is a pipe (files not yet observed), and WSL interop always hands Windows a pipe. So `hello.c` calls `WriteConsoleW` first and, if it fails, writes `WriteConsoleW failed: <error>` and then the text with `WriteFile`. Captured through a pipe, Windows prints the error line and the text; Bathyal must reproduce both the failure and the fallback.
 - **The default MinGW CRT imports 37 functions** (14 from `kernel32`, 23 from `msvcrt.dll`). For M1, `hello.c` builds with `-nostdlib -e entry` and formats numbers by hand, so it imports five `kernel32` functions: `GetStdHandle`, `WriteConsoleW`, `WriteFile`, `GetLastError`, `ExitProcess`.
 - **GS is still tested.** `hello.c` checks that `NtCurrentTeb()` (an inline GS read, not an import) has `NT_TIB.Self` pointing back at itself and prints `teb ok` or `teb bad`. `GetLastError` reads `LastErrorValue` from the TEB through GS.
 - **CRT startup moves to M2** as its own test: a default MinGW build of the same program, which brings `msvcrt.dll` and the remaining `kernel32` exports.

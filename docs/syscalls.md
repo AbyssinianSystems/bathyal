@@ -33,7 +33,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0002 | `NtWriteFile` | Synchronous only; event, APC or byte offset logs `STATUS_NOT_IMPLEMENTED` |
 | 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
 
-`WriteConsoleW` on a handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`, which `RtlNtStatusToDosError` maps to `ERROR_INVALID_FUNCTION` (1). That matches what Windows does when stdout is a pipe or file, as captured in `tests/expected/hello.stdout`.
+`WriteConsoleW` on a handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`, which `RtlNtStatusToDosError` maps to `ERROR_INVALID_FUNCTION` (1). That matches what Windows does when stdout is a pipe (the only case observed so far), as captured in `tests/expected/hello.stdout`.
 
 ## Known limits
 
