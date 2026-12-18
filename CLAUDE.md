@@ -78,7 +78,9 @@ cargo clippy --workspace -- -D warnings
 
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
-Current milestone: **M1**. `hello.exe` (built `-nostdlib`) checks its TEB through GS, calls `WriteConsoleW`, falls back to `WriteFile` with the error code when stdout is not a console, then `ExitProcess(42)`; Bathyal must match Windows output and exit code, in CI. Default MinGW CRT startup is an M2 test. Details: `docs/handoff.md`, M1 note.
+Current milestone: **M2** (NT core). Scope: handles, files, directories, threads, events, mutexes, semaphores (`ntsync` where available), virtual memory with 64K granularity and reserve vs commit, TLS, structured exceptions from Linux signals, and default MinGW CRT startup (`msvcrt.dll` plus the `kernel32` exports it needs), tested by a default build of `hello.c`. Done when the console test suite runs diff-clean against Windows output in CI. Test programs for M2 are not written yet; each new API gets one before it is implemented.
+
+M1 (hello console) closed Dec 18, 2026: `hello.exe` (built `-nostdlib`) matches Windows output and exit code 42 in CI. Details: `docs/handoff.md`, M1 note.
 
 ## Open decisions
 
