@@ -11,5 +11,6 @@ name = "bathyal"
 path = "src/main.rs"
 
 [dependencies]
+platform.workspace = true
 platform-linux.workspace = true
 nt.workspace = true

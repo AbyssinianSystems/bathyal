@@ -10,6 +10,8 @@
 # TEST is a name (hello), a source (tests/programs/hello.c) or an exe (build/tests/hello.exe).
 # Expected results live in tests/expected/TEST.stdout and tests/expected/TEST.exitcode.
 # Stdout is captured through a pipe on both sides, so neither side has a console.
+# Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
+# through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
 # Environment: BATHYAL_BIN (default target/debug/bathyal).
 set -euo pipefail
@@ -45,16 +47,41 @@ run_windows() {
     dir="$(wslpath "$wintemp")/bathyal-$$"
     mkdir -p "$dir"
     cp "$exe" "$dir/"
-    local code=0
-    (cd "$dir" && "./$name.exe" >"$1") || code=$?
+    # WSL interop keeps only 8 bits of the exit code, so run through cmd.exe and
+    # print ERRORLEVEL (signed 32-bit) to stderr; stdout stays a pipe.
+    local winexe
+    winexe=$(wslpath -w "$dir/$name.exe")
+    case "$winexe" in
+        *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
+    esac
+    (cd /mnt/c && cmd.exe /v:on /c "$winexe & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
     rm -rf "$dir"
+    local code
+    code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')
+    if ! [[ "$code" =~ ^-?[0-9]+$ ]]; then
+        echo "could not read the Windows exit code:" >&2
+        cat "$work/windows.stderr" >&2
+        exit 2
+    fi
+    if [ "$code" -lt 0 ]; then
+        code=$((code + 4294967296))
+    fi
     echo "$code" >"$2"
 }
 
 run_bathyal() {
-    local code=0
-    "$bathyal" "$exe" >"$1" || code=$?
-    echo "$code" >"$2"
+    rm -f "$work/bathyal.code"
+    local status
+    set +e
+    "$bathyal" --exit-code-file "$work/bathyal.code" "$exe" | cat >"$1"
+    status=${PIPESTATUS[0]}
+    set -e
+    if [ -s "$work/bathyal.code" ]; then
+        cat "$work/bathyal.code" >"$2"
+    else
+        # No recorded code: Bathyal crashed or was killed.
+        echo "none (bathyal status $status)" >"$2"
+    fi
 }
 
 if [ "$mode" = capture ]; then

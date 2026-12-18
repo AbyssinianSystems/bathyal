@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `bathyal`: run a Windows PE program on Linux.
 //!
-//! Usage: `bathyal [--guest-dir DIR] PROGRAM.exe`
+//! Usage: `bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe`
+//!
+//! The process exit status is the low 8 bits of the Windows exit code, which is all
+//! Linux keeps. `--exit-code-file` also writes the full 32-bit code to FILE in decimal.
 //!
 //! Bathyal's own DLLs (ntdll.dll, kernel32.dll, ...) are read from `--guest-dir`, else
 //! `$BATHYAL_GUEST_DIR`, else the guest workspace's release build directory.
@@ -9,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use platform::Platform;
 use platform_linux::LinuxPlatform;
 
 struct GuestDir(PathBuf);
@@ -28,19 +32,22 @@ fn default_guest_dir() -> PathBuf {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: bathyal [--guest-dir DIR] PROGRAM.exe");
+    eprintln!("usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let mut guest_dir = std::env::var_os("BATHYAL_GUEST_DIR").map(PathBuf::from);
+    let mut exit_code_file = None;
     let mut program = None;
     while let Some(arg) = args.next() {
-        if arg == "--guest-dir" {
-            match args.next() {
-                Some(dir) => guest_dir = Some(dir.into()),
-                None => return usage(),
+        if arg == "--guest-dir" || arg == "--exit-code-file" {
+            let Some(value) = args.next() else { return usage() };
+            if arg == "--guest-dir" {
+                guest_dir = Some(value.into());
+            } else {
+                exit_code_file = Some(PathBuf::from(value));
             }
         } else if program.is_none() {
             program = Some(PathBuf::from(arg));
@@ -51,6 +58,18 @@ fn main() -> ExitCode {
     let Some(program) = program else { return usage() };
     let guest_dir = guest_dir.unwrap_or_else(default_guest_dir);
 
+    let platform = match exit_code_file {
+        None => LinuxPlatform::default(),
+        Some(path) => match std::fs::File::create(&path) {
+            Ok(file) => LinuxPlatform::with_exit_code_file(file),
+            Err(e) => {
+                eprintln!("bathyal: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let platform: &'static LinuxPlatform = Box::leak(Box::new(platform));
+
     let exe = match std::fs::read(&program) {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -60,14 +79,13 @@ fn main() -> ExitCode {
     };
     let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
-    let platform: &'static LinuxPlatform = Box::leak(Box::default());
     let source = GuestDir(guest_dir);
     match nt::start(platform, &name, &exe, &source) {
         Ok(never) => match never {},
         Err(e) => {
             eprintln!("bathyal: {}: {e}", program.display());
-            // Windows reports a failed load as the NTSTATUS; Linux keeps the low 8 bits.
-            ExitCode::from(e.status() as u8)
+            // Windows reports a failed load as its NTSTATUS.
+            platform.exit(e.status())
         }
     }
 }

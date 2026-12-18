@@ -144,9 +144,17 @@ fn fd(stream: StdStream) -> libc::c_int {
 
 /// The Linux backend.
 #[derive(Default)]
-pub struct LinuxPlatform;
+pub struct LinuxPlatform {
+    /// Where to record the full 32-bit Windows exit code. A Linux exit status keeps
+    /// only the low 8 bits.
+    exit_code_file: Option<std::fs::File>,
+}
 
 impl LinuxPlatform {
+    /// Record each exit code, in decimal, to `file` before exiting.
+    pub fn with_exit_code_file(file: std::fs::File) -> Self {
+        Self { exit_code_file: Some(file) }
+    }
 
     fn install_sigsys(&self) -> Result<()> {
         // Alternate signal stack, so the handler never runs on the guest stack.
@@ -250,6 +258,11 @@ impl Platform for LinuxPlatform {
     }
 
     fn exit(&self, code: u32) -> ! {
+        if let Some(file) = &self.exit_code_file {
+            if let Err(e) = (&*file).write_all(format!("{code}\n").as_bytes()) {
+                self.log(format_args!("cannot record exit code {code}: {e}"));
+            }
+        }
         // Linux keeps only the low 8 bits of an exit status.
         // SAFETY: _exit has no preconditions.
         unsafe { libc::_exit(code as libc::c_int) }
