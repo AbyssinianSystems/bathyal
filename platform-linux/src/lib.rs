@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Linux userspace backend for the platform trait.
+//!
+//! Guest system calls arrive through Syscall User Dispatch (Linux 5.11+). While guest
+//! code runs, the dispatch selector byte is set to BLOCK, so every `syscall` instruction
+//! outside the allowed region raises SIGSYS. The SIGSYS handler flips the selector to
+//! ALLOW, lets the NT personality answer the call, writes the NTSTATUS into `rax`, flips
+//! the selector back to BLOCK and returns.
+//!
+//! Returning from a signal is itself a system call (`rt_sigreturn`), and it happens
+//! after the selector is back to BLOCK. So the handler is installed with our own signal
+//! restorer, `bathyal_sigreturn`, and that restorer is the one region Syscall User
+//! Dispatch always allows.
+//!
+//! Milestone 1 has one guest thread, so the selector and handler are process globals.
+//! M2 (threads) makes them per thread.
+
+use core::arch::{asm, global_asm};
+use core::fmt;
+use core::ptr;
+use core::sync::atomic::{AtomicU8, Ordering};
+use std::io::Write;
+
+use platform::{Error, GuestEntry, Platform, Protection, Result, StdStream, SyscallFrame, SyscallHandler};
+
+const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
+const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
+const SYSCALL_DISPATCH_FILTER_ALLOW: u8 = 0;
+const SYSCALL_DISPATCH_FILTER_BLOCK: u8 = 1;
+const ARCH_SET_GS: libc::c_int = 0x1001;
+const SA_RESTORER: u64 = 0x0400_0000;
+const SIGNAL_STACK_SIZE: usize = 256 * 1024;
+
+/// Syscall User Dispatch selector byte. The kernel reads it on every system call.
+static SELECTOR: AtomicU8 = AtomicU8::new(SYSCALL_DISPATCH_FILTER_ALLOW);
+
+/// The guest system call handler. Written once in `run_guest` before the guest starts,
+/// then used only from the SIGSYS handler on the guest thread.
+static mut HANDLER: Option<&'static mut dyn SyscallHandler> = None;
+
+// The signal restorer: the only code outside the guest that may issue a system call
+// while the selector says BLOCK. The allowed region spans start to end, including the
+// byte after `syscall`, which is the address the kernel checks.
+global_asm!(
+    ".pushsection .text.bathyal_sigreturn,\"ax\",@progbits",
+    ".p2align 4",
+    ".globl bathyal_sigreturn",
+    "bathyal_sigreturn:",
+    "mov eax, 15", // __NR_rt_sigreturn
+    "syscall",
+    "ud2",
+    ".globl bathyal_sigreturn_end",
+    "bathyal_sigreturn_end:",
+    ".popsection",
+);
+
+extern "C" {
+    static bathyal_sigreturn: u8;
+    static bathyal_sigreturn_end: u8;
+}
+
+/// The `struct sigaction` the kernel's `rt_sigaction` takes, which differs from glibc's.
+#[repr(C)]
+struct KernelSigaction {
+    handler: usize,
+    flags: u64,
+    restorer: usize,
+    mask: u64,
+}
+
+/// A guest system call as found in the SIGSYS signal context.
+struct Frame<'a> {
+    gregs: &'a [libc::greg_t; 23],
+}
+
+impl SyscallFrame for Frame<'_> {
+    fn number(&self) -> u32 {
+        self.gregs[libc::REG_RAX as usize] as u32
+    }
+
+    fn arg(&self, index: usize) -> u64 {
+        match index {
+            0 => self.gregs[libc::REG_R10 as usize] as u64,
+            1 => self.gregs[libc::REG_RDX as usize] as u64,
+            2 => self.gregs[libc::REG_R8 as usize] as u64,
+            3 => self.gregs[libc::REG_R9 as usize] as u64,
+            _ => {
+                // At the `syscall` in an ntdll stub, [rsp] is the stub's return address
+                // and [rsp+8..0x28] is the caller's shadow space; argument 4 follows.
+                let rsp = self.gregs[libc::REG_RSP as usize] as u64;
+                let addr = rsp + 0x28 + 8 * (index as u64 - 4);
+                // SAFETY: the guest stack is mapped; a bad guest rsp faults here, which
+                // M2 turns into a guest exception.
+                unsafe { ptr::read_unaligned(addr as *const u64) }
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Nothing above this line may make a system call.
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+
+    // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
+    let uc = unsafe { &mut *(context as *mut libc::ucontext_t) };
+    let status = {
+        let frame = Frame { gregs: &uc.uc_mcontext.gregs };
+        // SAFETY: HANDLER is set before the guest starts and only used on this thread.
+        match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
+            Some(handler) => handler.syscall(&frame),
+            None => {
+                let _ = writeln!(std::io::stderr(), "bathyal: SIGSYS with no handler");
+                unsafe { libc::_exit(127) }
+            }
+        }
+    };
+    uc.uc_mcontext.gregs[libc::REG_RAX as usize] = status as libc::greg_t;
+
+    // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+}
+
+fn last_error() -> Error {
+    Error { code: std::io::Error::last_os_error().raw_os_error().unwrap_or(-1) }
+}
+
+fn prot_bits(prot: Protection) -> libc::c_int {
+    match prot {
+        Protection::NoAccess => libc::PROT_NONE,
+        Protection::ReadOnly => libc::PROT_READ,
+        Protection::ReadWrite => libc::PROT_READ | libc::PROT_WRITE,
+        Protection::ReadExecute => libc::PROT_READ | libc::PROT_EXEC,
+        Protection::ReadWriteExecute => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+    }
+}
+
+fn fd(stream: StdStream) -> libc::c_int {
+    match stream {
+        StdStream::Input => 0,
+        StdStream::Output => 1,
+        StdStream::Error => 2,
+    }
+}
+
+/// The Linux backend.
+#[derive(Default)]
+pub struct LinuxPlatform;
+
+impl LinuxPlatform {
+
+    fn install_sigsys(&self) -> Result<()> {
+        // Alternate signal stack, so the handler never runs on the guest stack.
+        let stack = self.map(None, SIGNAL_STACK_SIZE, Protection::ReadWrite)?;
+        let ss = libc::stack_t { ss_sp: stack.cast(), ss_flags: 0, ss_size: SIGNAL_STACK_SIZE };
+        // SAFETY: ss describes memory we just mapped.
+        if unsafe { libc::sigaltstack(&ss, ptr::null_mut()) } != 0 {
+            return Err(last_error());
+        }
+
+        // glibc's sigaction() always installs glibc's own restorer, so call the kernel
+        // directly to install ours.
+        let action = KernelSigaction {
+            handler: on_sigsys as usize,
+            flags: (libc::SA_SIGINFO | libc::SA_ONSTACK) as u64 | SA_RESTORER,
+            restorer: ptr::addr_of!(bathyal_sigreturn) as usize,
+            mask: !0,
+        };
+        // SAFETY: action is a valid kernel sigaction; the mask is 8 bytes.
+        let rc = unsafe {
+            libc::syscall(libc::SYS_rt_sigaction, libc::SIGSYS, &action as *const KernelSigaction, ptr::null_mut::<KernelSigaction>(), 8usize)
+        };
+        if rc != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn enable_dispatch(&self) -> Result<()> {
+        let start = ptr::addr_of!(bathyal_sigreturn) as libc::c_ulong;
+        let end = ptr::addr_of!(bathyal_sigreturn_end) as libc::c_ulong;
+        // SAFETY: SELECTOR is a static byte that outlives the process.
+        let rc = unsafe { libc::prctl(PR_SET_SYSCALL_USER_DISPATCH, PR_SYS_DISPATCH_ON, start, end - start, SELECTOR.as_ptr()) };
+        if rc != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+}
+
+impl Platform for LinuxPlatform {
+    fn page_size(&self) -> usize {
+        // SAFETY: sysconf has no preconditions.
+        unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+    }
+
+    fn map(&self, at: Option<usize>, len: usize, prot: Protection) -> Result<*mut u8> {
+        let mut flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        if at.is_some() {
+            flags |= libc::MAP_FIXED_NOREPLACE;
+        }
+        let hint = at.unwrap_or(0) as *mut libc::c_void;
+        // SAFETY: anonymous mapping; MAP_FIXED_NOREPLACE never replaces existing mappings.
+        let p = unsafe { libc::mmap(hint, len, prot_bits(prot), flags, -1, 0) };
+        if p == libc::MAP_FAILED {
+            return Err(last_error());
+        }
+        if let Some(addr) = at {
+            if p as usize != addr {
+                // Kernels before 4.17 treat MAP_FIXED_NOREPLACE as a hint.
+                // SAFETY: p was just mapped with length len.
+                unsafe { libc::munmap(p, len) };
+                return Err(Error { code: libc::EEXIST });
+            }
+        }
+        Ok(p.cast())
+    }
+
+    fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()> {
+        // SAFETY: the caller passes a range it mapped.
+        if unsafe { libc::mprotect(addr.cast(), len, prot_bits(prot)) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn std_is_console(&self, stream: StdStream) -> bool {
+        // SAFETY: isatty has no preconditions.
+        unsafe { libc::isatty(fd(stream)) == 1 }
+    }
+
+    fn write_std(&self, stream: StdStream, bytes: &[u8]) -> Result<usize> {
+        let mut done = 0;
+        while done < bytes.len() {
+            // SAFETY: the slice is valid for reads.
+            let n = unsafe { libc::write(fd(stream), bytes[done..].as_ptr().cast(), bytes.len() - done) };
+            if n < 0 {
+                let e = last_error();
+                if e.code == libc::EINTR {
+                    continue;
+                }
+                return if done > 0 { Ok(done) } else { Err(e) };
+            }
+            done += n as usize;
+        }
+        Ok(done)
+    }
+
+    fn log(&self, args: fmt::Arguments<'_>) {
+        let _ = writeln!(std::io::stderr(), "bathyal: {args}");
+    }
+
+    fn exit(&self, code: u32) -> ! {
+        // Linux keeps only the low 8 bits of an exit status.
+        // SAFETY: _exit has no preconditions.
+        unsafe { libc::_exit(code as libc::c_int) }
+    }
+
+    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn SyscallHandler) -> ! {
+        // SAFETY: the guest has not started, so nothing else reads HANDLER yet.
+        unsafe { *ptr::addr_of_mut!(HANDLER) = Some(handler) };
+
+        if let Err(e) = self.install_sigsys() {
+            self.log(format_args!("cannot install SIGSYS handler: {e}"));
+            self.exit(127);
+        }
+        if let Err(e) = self.enable_dispatch() {
+            self.log(format_args!("Syscall User Dispatch unavailable (needs Linux 5.11+): {e}"));
+            self.exit(127);
+        }
+        // glibc uses FS for its thread pointer, so GS is free for the guest TEB.
+        // SAFETY: setting GS base affects only GS-relative accesses, which host code
+        // does not make.
+        if unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, entry.teb) } != 0 {
+            self.log(format_args!("arch_prctl(ARCH_SET_GS) failed: {}", last_error()));
+            self.exit(127);
+        }
+
+        SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+        // From here every system call traps. Switch to the guest stack and jump.
+        // SAFETY: the NT personality built a valid stack, TEB and entry point.
+        unsafe {
+            asm!(
+                "mov rsp, rax",
+                "xor ebp, ebp",
+                "jmp rdx",
+                in("rax") entry.stack_pointer,
+                in("rdx") entry.entry,
+                in("rcx") entry.arg0,
+                options(noreturn),
+            )
+        }
+    }
+}

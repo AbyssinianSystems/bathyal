@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "platform-linux"
+description = "Bathyal's Linux userspace backend for the platform trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+platform.workspace = true
+libc = "0.2"
