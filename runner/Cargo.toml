@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "runner"
+description = "Runs a Windows PE program on Bathyal's Linux backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bathyal"
+path = "src/main.rs"
+
+[dependencies]
+platform-linux.workspace = true
+nt.workspace = true
