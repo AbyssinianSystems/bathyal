@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+# Guest DLLs must import nothing but each other: no MinGW startup files or C runtime.
+rustflags = [
+    "-C", "link-arg=-nostartfiles",
+    "-C", "link-arg=-nodefaultlibs",
+    "-C", "link-arg=-Wl,--entry=DllMainCRTStartup",
+    # Emit base relocations so the DLLs can load anywhere.
+    "-C", "link-arg=-Wl,--dynamicbase",
+]

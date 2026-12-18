@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bathyal's own guest DLLs. Built for x86_64-pc-windows-gnu (see .cargo/config.toml);
+# kept out of the host workspace because they need their own target and profile.
+[workspace]
+resolver = "2"
+members = ["ntdll", "kernel32"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies.windows-sys]
+version = "0.101"
+default-features = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
