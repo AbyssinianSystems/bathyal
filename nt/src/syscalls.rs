@@ -142,3 +142,143 @@ unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {
         (*iosb).Information = information;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::boxed::Box;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use platform::{StdStream, SyscallHandler};
+    use windows_sys::Win32::Foundation::{
+        NTSTATUS, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
+        STATUS_SUCCESS,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    use super::Nt;
+    use crate::abi;
+    use crate::handles::{Handles, Object};
+    use crate::test_support::{Call, MockPlatform};
+
+    /// An Nt with stdin, stdout and stderr at handles 4, 8 and 12.
+    fn nt(console: bool) -> (Nt<MockPlatform>, &'static MockPlatform) {
+        let platform: &'static MockPlatform = Box::leak(Box::default());
+        platform.console.set(console);
+        let mut handles = Handles::default();
+        for s in [StdStream::Input, StdStream::Output, StdStream::Error] {
+            handles.insert(Object::Std(s));
+        }
+        (Nt::new(platform, handles), platform)
+    }
+
+    fn call(nt: &mut Nt<MockPlatform>, number: u32, args: Vec<u64>) -> NTSTATUS {
+        nt.syscall(&Call { number, args }) as u32 as NTSTATUS
+    }
+
+    fn iosb() -> Box<IO_STATUS_BLOCK> {
+        Box::new(IO_STATUS_BLOCK { Anonymous: unsafe { core::mem::zeroed() }, Information: 0xdead })
+    }
+
+    fn write_file(nt: &mut Nt<MockPlatform>, handle: u64, iosb: &mut IO_STATUS_BLOCK, data: &[u8]) -> NTSTATUS {
+        let args = vec![handle, 0, 0, 0, iosb as *mut _ as u64, data.as_ptr() as u64, data.len() as u64, 0, 0];
+        call(nt, abi::NT_WRITE_FILE, args)
+    }
+
+    fn console_write(nt: &mut Nt<MockPlatform>, handle: u64, iosb: &mut IO_STATUS_BLOCK, text: &[u16]) -> NTSTATUS {
+        let args = vec![handle, 0, 0, 0, iosb as *mut _ as u64, abi::IOCTL_BATHYAL_CONSOLE_WRITE as u64, text.as_ptr() as u64, 2 * text.len() as u64, 0, 0];
+        call(nt, abi::NT_DEVICE_IO_CONTROL_FILE, args)
+    }
+
+    #[test]
+    fn write_file_writes_bytes_and_fills_the_status_block() {
+        let (mut nt, platform) = nt(false);
+        let mut io = iosb();
+        assert_eq!(write_file(&mut nt, 8, &mut io, b"hi"), STATUS_SUCCESS);
+        assert_eq!(io.Information, 2);
+        assert_eq!(unsafe { io.Anonymous.Status }, STATUS_SUCCESS);
+        assert_eq!(*platform.written.borrow(), vec![(StdStream::Output, b"hi".to_vec())]);
+    }
+
+    #[test]
+    fn write_file_on_bad_handles_is_invalid_handle() {
+        let (mut nt, platform) = nt(false);
+        for handle in [0, 2, 16, 0x1234, u64::MAX] {
+            assert_eq!(write_file(&mut nt, handle, &mut iosb(), b"x"), STATUS_INVALID_HANDLE, "handle {handle:#x}");
+        }
+        assert!(platform.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn write_file_without_status_block_is_invalid_parameter() {
+        let (mut nt, _) = nt(false);
+        let args = vec![8, 0, 0, 0, 0, b"x".as_ptr() as u64, 1, 0, 0];
+        assert_eq!(call(&mut nt, abi::NT_WRITE_FILE, args), STATUS_INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn write_file_with_byte_offset_is_logged_not_implemented() {
+        let (mut nt, platform) = nt(false);
+        let offset = 0i64;
+        let mut io = iosb();
+        let args = vec![8, 0, 0, 0, &mut *io as *mut _ as u64, b"x".as_ptr() as u64, 1, &offset as *const _ as u64, 0];
+        assert_eq!(call(&mut nt, abi::NT_WRITE_FILE, args), STATUS_NOT_IMPLEMENTED);
+        assert!(platform.logs.borrow()[0].contains("STATUS_NOT_IMPLEMENTED"));
+    }
+
+    #[test]
+    fn console_write_to_a_pipe_is_invalid_device_request() {
+        let (mut nt, platform) = nt(false);
+        let text: Vec<u16> = "x".encode_utf16().collect();
+        assert_eq!(console_write(&mut nt, 8, &mut iosb(), &text), STATUS_INVALID_DEVICE_REQUEST);
+        assert!(platform.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn console_write_converts_utf16_to_utf8() {
+        let (mut nt, platform) = nt(true);
+        let text: Vec<u16> = "h\u{e9}\u{1f600}".encode_utf16().collect();
+        let mut io = iosb();
+        assert_eq!(console_write(&mut nt, 12, &mut io, &text), STATUS_SUCCESS);
+        assert_eq!(io.Information, 2 * text.len());
+        assert_eq!(*platform.written.borrow(), vec![(StdStream::Error, "h\u{e9}\u{1f600}".as_bytes().to_vec())]);
+    }
+
+    #[test]
+    fn console_write_replaces_unpaired_surrogates() {
+        let (mut nt, platform) = nt(true);
+        assert_eq!(console_write(&mut nt, 8, &mut iosb(), &[0xd800, b'a' as u16]), STATUS_SUCCESS);
+        assert_eq!(platform.written.borrow()[0].1, "\u{fffd}a".as_bytes());
+    }
+
+    #[test]
+    fn console_write_to_standard_input_is_invalid_device_request() {
+        let (mut nt, _) = nt(true);
+        assert_eq!(console_write(&mut nt, 4, &mut iosb(), &[b'a' as u16]), STATUS_INVALID_DEVICE_REQUEST);
+    }
+
+    #[test]
+    fn unknown_control_code_and_unknown_call_are_logged_not_implemented() {
+        let (mut nt, platform) = nt(true);
+        let mut io = iosb();
+        let args = vec![8, 0, 0, 0, &mut *io as *mut _ as u64, 0x1234, 0, 0, 0, 0];
+        assert_eq!(call(&mut nt, abi::NT_DEVICE_IO_CONTROL_FILE, args), STATUS_NOT_IMPLEMENTED);
+        assert_eq!(call(&mut nt, 0x7777, vec![]), STATUS_NOT_IMPLEMENTED);
+        let logs = platform.logs.borrow();
+        assert_eq!(logs.len(), 2);
+        assert!(logs[1].contains("0x7777"));
+    }
+
+    #[test]
+    fn terminate_with_null_handle_returns_while_one_thread_runs() {
+        let (mut nt, _) = nt(false);
+        assert_eq!(call(&mut nt, abi::NT_TERMINATE_PROCESS, vec![0, 5]), STATUS_SUCCESS);
+    }
+
+    #[test]
+    #[should_panic(expected = "exit(305419896)")]
+    fn terminate_current_process_exits_with_the_full_code() {
+        let (mut nt, _) = nt(false);
+        call(&mut nt, abi::NT_TERMINATE_PROCESS, vec![u64::MAX, 0x1234_5678]);
+    }
+}
