@@ -63,18 +63,34 @@ pub struct Module {
 }
 
 impl Module {
-    fn read<T: Copy>(&self, rva: u32) -> T {
-        // SAFETY: callers pass RVAs inside the image, which stays mapped and readable.
-        unsafe { ptr::read_unaligned((self.base + rva as usize) as *const T) }
+    fn truncated(&self) -> LoadError {
+        LoadError::BadImage(self.name.clone(), PeError::Truncated)
     }
 
-    fn cstr(&self, rva: u32) -> &[u8] {
-        let start = self.base + rva as usize;
-        let max = self.size.saturating_sub(rva as usize);
+    /// Check that `len` bytes at `rva` lie inside the image; return the absolute address.
+    fn range(&self, rva: u64, len: usize) -> Result<usize, LoadError> {
+        let end = rva.checked_add(len as u64).ok_or_else(|| self.truncated())?;
+        if end > self.size as u64 {
+            return Err(self.truncated());
+        }
+        Ok(self.base + rva as usize)
+    }
+
+    /// Read a `T` at `rva`. RVAs come from the image itself, so they are untrusted.
+    fn read<T: Copy>(&self, rva: u64) -> Result<T, LoadError> {
+        let addr = self.range(rva, core::mem::size_of::<T>())?;
+        // SAFETY: inside the image, which stays mapped and readable while loading.
+        Ok(unsafe { ptr::read_unaligned(addr as *const T) })
+    }
+
+    /// The NUL-terminated string at `rva`, without the NUL. Must end inside the image.
+    fn cstr(&self, rva: u64) -> Result<&[u8], LoadError> {
+        let start = self.range(rva, 0)?;
+        let max = self.size - rva as usize;
         // SAFETY: the range stays inside the mapped image.
         let bytes = unsafe { core::slice::from_raw_parts(start as *const u8, max) };
-        let len = bytes.iter().position(|&b| b == 0).unwrap_or(max);
-        &bytes[..len]
+        let len = bytes.iter().position(|&b| b == 0).ok_or_else(|| self.truncated())?;
+        Ok(&bytes[..len])
     }
 
     /// Resolve an export by name or ordinal to an absolute address.
@@ -83,15 +99,15 @@ impl Module {
         if self.export_rva == 0 {
             return Err(not_found());
         }
-        let dir: IMAGE_EXPORT_DIRECTORY = self.read(self.export_rva);
+        let dir: IMAGE_EXPORT_DIRECTORY = self.read(self.export_rva.into())?;
         let index = match import {
             Import::Ordinal(ordinal) => (*ordinal as u32).checked_sub(dir.Base).ok_or_else(not_found)?,
             Import::Name(name) => {
                 let mut found = None;
                 for i in 0..dir.NumberOfNames {
-                    let name_rva: u32 = self.read(dir.AddressOfNames + 4 * i);
-                    if self.cstr(name_rva) == name.as_bytes() {
-                        let ordinal_index: u16 = self.read(dir.AddressOfNameOrdinals + 2 * i);
+                    let name_rva: u32 = self.read(u64::from(dir.AddressOfNames) + 4 * u64::from(i))?;
+                    if self.cstr(name_rva.into())? == name.as_bytes() {
+                        let ordinal_index: u16 = self.read(u64::from(dir.AddressOfNameOrdinals) + 2 * u64::from(i))?;
                         found = Some(ordinal_index as u32);
                         break;
                     }
@@ -102,14 +118,14 @@ impl Module {
         if index >= dir.NumberOfFunctions {
             return Err(not_found());
         }
-        let rva: u32 = self.read(dir.AddressOfFunctions + 4 * index);
+        let rva: u32 = self.read(u64::from(dir.AddressOfFunctions) + 4 * u64::from(index))?;
         if rva == 0 {
             return Err(not_found());
         }
-        if rva >= self.export_rva && rva < self.export_rva + self.export_size {
+        if rva >= self.export_rva && u64::from(rva) < u64::from(self.export_rva) + u64::from(self.export_size) {
             return Err(LoadError::Unsupported(alloc::format!("forwarded export {} in {}", import, self.name)));
         }
-        Ok(self.base + rva as usize)
+        self.range(rva.into(), 1)
     }
 }
 
@@ -228,6 +244,9 @@ impl<'a, P: Platform> Loader<'a, P> {
         let delta = (base as u64).wrapping_sub(pe.optional.ImageBase);
         let mut offset = dir.VirtualAddress as usize;
         let end = offset + dir.Size as usize;
+        if end > size {
+            return Err(LoadError::BadImage(name.into(), PeError::Truncated));
+        }
         while offset + 8 <= end {
             // SAFETY: inside the mapped image (directory bounds come from the image).
             let block: IMAGE_BASE_RELOCATION = unsafe { ptr::read_unaligned((base + offset) as *const _) };
@@ -259,13 +278,13 @@ impl<'a, P: Platform> Loader<'a, P> {
         let Some(dir) = pe.directory(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
             return Ok(());
         };
-        let mut offset = dir.VirtualAddress;
+        let mut offset = u64::from(dir.VirtualAddress);
         loop {
-            let desc: IMAGE_IMPORT_DESCRIPTOR = self.modules[index].read(offset);
+            let desc: IMAGE_IMPORT_DESCRIPTOR = self.modules[index].read(offset)?;
             if desc.Name == 0 {
                 break;
             }
-            let dll = String::from_utf8_lossy(self.modules[index].cstr(desc.Name)).into_owned();
+            let dll = String::from_utf8_lossy(self.modules[index].cstr(desc.Name.into())?).into_owned();
             let dep = self.load_dll(&dll)?;
             // SAFETY: union of two u32 fields.
             let lookup = match unsafe { desc.Anonymous.OriginalFirstThunk } {
@@ -274,7 +293,7 @@ impl<'a, P: Platform> Loader<'a, P> {
             };
             let mut i = 0;
             loop {
-                let thunk: u64 = self.modules[index].read(lookup + 8 * i);
+                let thunk: u64 = self.modules[index].read(u64::from(lookup) + 8 * i)?;
                 if thunk == 0 {
                     break;
                 }
@@ -282,16 +301,16 @@ impl<'a, P: Platform> Loader<'a, P> {
                     Import::Ordinal(thunk as u16)
                 } else {
                     // IMAGE_IMPORT_BY_NAME: a u16 hint, then the name.
-                    let name = self.modules[index].cstr(thunk as u32 + 2);
+                    let name = self.modules[index].cstr(thunk.checked_add(2).ok_or_else(|| self.modules[index].truncated())?)?;
                     Import::Name(String::from_utf8_lossy(name).into_owned())
                 };
                 let address = self.modules[dep].export(&import)?;
-                let slot = (self.modules[index].base + (desc.FirstThunk + 8 * i) as usize) as *mut u64;
-                // SAFETY: the IAT lies inside the mapped image, still writable here.
+                let slot = self.modules[index].range(u64::from(desc.FirstThunk) + 8 * i, 8)? as *mut u64;
+                // SAFETY: checked inside the mapped image, still writable here.
                 unsafe { ptr::write_unaligned(slot, address as u64) };
                 i += 1;
             }
-            offset += core::mem::size_of::<IMAGE_IMPORT_DESCRIPTOR>() as u32;
+            offset += core::mem::size_of::<IMAGE_IMPORT_DESCRIPTOR>() as u64;
         }
         Ok(())
     }
@@ -325,3 +344,7 @@ impl<'a, P: Platform> Loader<'a, P> {
 pub fn align_up(value: usize, align: usize) -> usize {
     (value + align - 1) & !(align - 1)
 }
+
+#[cfg(test)]
+#[path = "loader_tests.rs"]
+mod tests;

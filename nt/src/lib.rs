@@ -16,6 +16,8 @@ mod loader;
 mod pe;
 mod process;
 mod syscalls;
+#[cfg(test)]
+mod test_support;
 
 pub use loader::ImageSource;
 pub use process::{start, StartError};
