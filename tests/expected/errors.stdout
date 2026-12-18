@@ -1,0 +1,9 @@
+GetStdHandle(STD_ERROR_HANDLE): valid err=0
+GetStdHandle(12345): invalid err=6
+WriteFile(NULL): ret=0 err=6 written=0
+WriteFile(0x1234): ret=0 err=6 written=0
+WriteFile(stdout, 0 bytes): ret=1 err=6 written=0
+WriteConsoleW(NULL): ret=0 err=6 written=99
+WriteConsoleW(0x1234): ret=0 err=6 written=99
+WriteConsoleW(stdout pipe, 0 chars): ret=0 err=1 written=99
+WriteConsoleW(stdout pipe): ret=0 err=1 written=99
