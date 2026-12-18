@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Bathyal's NT personality.
+//!
+//! Loads a PE program and its imports, builds the process and thread environment
+//! blocks, and answers the guest's NT system calls. Reaches the machine only through
+//! the [`platform::Platform`] trait, never through Linux directly, so it builds
+//! unchanged for Bathyal's own kernel.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod abi;
+mod handles;
+mod loader;
+mod pe;
+mod process;
+mod syscalls;
+
+pub use loader::ImageSource;
+pub use process::{start, StartError};

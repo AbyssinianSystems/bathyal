@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Image loader: maps a PE image, applies base relocations, resolves imports against
+//! other loaded images, and sets section protections.
+//!
+//! Milestone 1 scope: 64-bit images, imports by name or ordinal, DIR64 relocations.
+//! Not yet: forwarded exports, delay imports, TLS callbacks, DLL entry points.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt;
+use core::ptr;
+
+use platform::{Platform, Protection};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS,
+    IMAGE_FILE_RELOCS_STRIPPED, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+};
+use windows_sys::Win32::System::SystemServices::{
+    IMAGE_BASE_RELOCATION, IMAGE_EXPORT_DIRECTORY, IMAGE_IMPORT_DESCRIPTOR, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
+};
+
+use crate::pe::{PeError, PeFile};
+
+/// `IMAGE_ORDINAL_FLAG64`.
+const ORDINAL_FLAG: u64 = 1 << 63;
+
+/// Supplies DLL images by name. The runner implements this over Bathyal's guest DLLs.
+pub trait ImageSource {
+    /// The bytes of system DLL `name` (lowercase, for example `kernel32.dll`).
+    fn system_dll(&self, name: &str) -> Option<Vec<u8>>;
+}
+
+#[derive(Debug)]
+pub enum LoadError {
+    BadImage(String, PeError),
+    DllNotFound(String),
+    EntryPointNotFound { dll: String, name: String },
+    Unsupported(String),
+    Map(String, platform::Error),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadImage(name, e) => write!(f, "{name}: not a valid x64 PE image ({e:?})"),
+            Self::DllNotFound(name) => write!(f, "DLL not found: {name}"),
+            Self::EntryPointNotFound { dll, name } => write!(f, "entry point {name} not found in {dll}"),
+            Self::Unsupported(what) => write!(f, "not implemented: {what}"),
+            Self::Map(name, e) => write!(f, "{name}: cannot map image: {e}"),
+        }
+    }
+}
+
+/// A mapped image.
+pub struct Module {
+    /// Lowercase file name, for example `kernel32.dll`.
+    pub name: String,
+    pub base: usize,
+    pub size: usize,
+    /// Absolute entry point, or 0 if the image has none.
+    pub entry: usize,
+    export_rva: u32,
+    export_size: u32,
+}
+
+impl Module {
+    fn read<T: Copy>(&self, rva: u32) -> T {
+        // SAFETY: callers pass RVAs inside the image, which stays mapped and readable.
+        unsafe { ptr::read_unaligned((self.base + rva as usize) as *const T) }
+    }
+
+    fn cstr(&self, rva: u32) -> &[u8] {
+        let start = self.base + rva as usize;
+        let max = self.size.saturating_sub(rva as usize);
+        // SAFETY: the range stays inside the mapped image.
+        let bytes = unsafe { core::slice::from_raw_parts(start as *const u8, max) };
+        let len = bytes.iter().position(|&b| b == 0).unwrap_or(max);
+        &bytes[..len]
+    }
+
+    /// Resolve an export by name or ordinal to an absolute address.
+    fn export(&self, import: &Import) -> Result<usize, LoadError> {
+        let not_found = || LoadError::EntryPointNotFound { dll: self.name.clone(), name: import.to_string() };
+        if self.export_rva == 0 {
+            return Err(not_found());
+        }
+        let dir: IMAGE_EXPORT_DIRECTORY = self.read(self.export_rva);
+        let index = match import {
+            Import::Ordinal(ordinal) => (*ordinal as u32).checked_sub(dir.Base).ok_or_else(not_found)?,
+            Import::Name(name) => {
+                let mut found = None;
+                for i in 0..dir.NumberOfNames {
+                    let name_rva: u32 = self.read(dir.AddressOfNames + 4 * i);
+                    if self.cstr(name_rva) == name.as_bytes() {
+                        let ordinal_index: u16 = self.read(dir.AddressOfNameOrdinals + 2 * i);
+                        found = Some(ordinal_index as u32);
+                        break;
+                    }
+                }
+                found.ok_or_else(not_found)?
+            }
+        };
+        if index >= dir.NumberOfFunctions {
+            return Err(not_found());
+        }
+        let rva: u32 = self.read(dir.AddressOfFunctions + 4 * index);
+        if rva == 0 {
+            return Err(not_found());
+        }
+        if rva >= self.export_rva && rva < self.export_rva + self.export_size {
+            return Err(LoadError::Unsupported(alloc::format!("forwarded export {} in {}", import, self.name)));
+        }
+        Ok(self.base + rva as usize)
+    }
+}
+
+enum Import {
+    Name(String),
+    Ordinal(u16),
+}
+
+impl fmt::Display for Import {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name),
+            Self::Ordinal(n) => write!(f, "#{n}"),
+        }
+    }
+}
+
+pub struct Loader<'a, P: Platform> {
+    platform: &'a P,
+    source: &'a dyn ImageSource,
+    pub modules: Vec<Module>,
+}
+
+impl<'a, P: Platform> Loader<'a, P> {
+    pub fn new(platform: &'a P, source: &'a dyn ImageSource) -> Self {
+        Self { platform, source, modules: Vec::new() }
+    }
+
+    /// Load the main executable and, recursively, everything it imports.
+    /// Returns the index of the executable in `modules`.
+    pub fn load_exe(&mut self, name: &str, bytes: &[u8]) -> Result<usize, LoadError> {
+        self.load(&name.to_ascii_lowercase(), bytes)
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.modules.iter().position(|m| m.name == name)
+    }
+
+    fn load_dll(&mut self, name: &str) -> Result<usize, LoadError> {
+        let name = name.to_ascii_lowercase();
+        if let Some(i) = self.find(&name) {
+            return Ok(i);
+        }
+        let bytes = self.source.system_dll(&name).ok_or_else(|| LoadError::DllNotFound(name.clone()))?;
+        self.load(&name, &bytes)
+    }
+
+    fn load(&mut self, name: &str, bytes: &[u8]) -> Result<usize, LoadError> {
+        let pe = PeFile::parse(bytes).map_err(|e| LoadError::BadImage(name.into(), e))?;
+        let page = self.platform.page_size();
+        let size = align_up(pe.optional.SizeOfImage as usize, page);
+        let preferred = pe.optional.ImageBase as usize;
+
+        let base = match self.platform.map(Some(preferred), size, Protection::ReadWrite) {
+            Ok(p) => p as usize,
+            Err(_) if pe.file_header.Characteristics & IMAGE_FILE_RELOCS_STRIPPED == 0 => {
+                self.platform.map(None, size, Protection::ReadWrite).map_err(|e| LoadError::Map(name.into(), e))? as usize
+            }
+            Err(e) => return Err(LoadError::Map(name.into(), e)),
+        };
+
+        // Copy headers and sections.
+        let headers = (pe.optional.SizeOfHeaders as usize).min(bytes.len()).min(size);
+        // SAFETY: destination is our fresh mapping of `size` bytes; sources are bounds checked.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), base as *mut u8, headers) };
+        for s in &pe.sections {
+            let raw = (s.SizeOfRawData as usize).min(unsafe { s.Misc.VirtualSize } as usize);
+            let src = s.PointerToRawData as usize;
+            let dst = s.VirtualAddress as usize;
+            if raw == 0 {
+                continue;
+            }
+            if src + raw > bytes.len() || dst + raw > size {
+                return Err(LoadError::BadImage(name.into(), PeError::Truncated));
+            }
+            // SAFETY: both ranges checked above.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr().add(src), (base + dst) as *mut u8, raw) };
+        }
+
+        if base != preferred {
+            self.relocate(name, &pe, base, size)?;
+            // Record the actual base in the mapped optional header, as Windows does.
+            let image_base_field = pe.optional_offset + core::mem::offset_of!(windows_sys::Win32::System::Diagnostics::Debug::IMAGE_OPTIONAL_HEADER64, ImageBase);
+            // SAFETY: inside the mapped headers.
+            unsafe { ptr::write_unaligned((base + image_base_field) as *mut u64, base as u64) };
+        }
+
+        if pe.directory(IMAGE_DIRECTORY_ENTRY_TLS).is_some() {
+            self.platform.log(format_args!("{name}: TLS directory ignored (STATUS_NOT_IMPLEMENTED)"));
+        }
+
+        let export = pe.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+        let entry_rva = pe.optional.AddressOfEntryPoint as usize;
+        self.modules.push(Module {
+            name: name.into(),
+            base,
+            size,
+            entry: if entry_rva != 0 { base + entry_rva } else { 0 },
+            export_rva: export.map_or(0, |d| d.VirtualAddress),
+            export_size: export.map_or(0, |d| d.Size),
+        });
+        let index = self.modules.len() - 1;
+
+        self.resolve_imports(index, &pe)?;
+        self.protect_sections(index, &pe)?;
+        Ok(index)
+    }
+
+    fn relocate(&self, name: &str, pe: &PeFile, base: usize, size: usize) -> Result<(), LoadError> {
+        // The caller only relocates images not marked IMAGE_FILE_RELOCS_STRIPPED. Such an
+        // image with no relocation directory has no absolute addresses to fix (the
+        // linker omits an empty .reloc), so it loads anywhere as is.
+        let Some(dir) = pe.directory(IMAGE_DIRECTORY_ENTRY_BASERELOC) else {
+            return Ok(());
+        };
+        let delta = (base as u64).wrapping_sub(pe.optional.ImageBase);
+        let mut offset = dir.VirtualAddress as usize;
+        let end = offset + dir.Size as usize;
+        while offset + 8 <= end {
+            // SAFETY: inside the mapped image (directory bounds come from the image).
+            let block: IMAGE_BASE_RELOCATION = unsafe { ptr::read_unaligned((base + offset) as *const _) };
+            let block_size = block.SizeOfBlock as usize;
+            if block_size < 8 || offset + block_size > end {
+                break;
+            }
+            for i in 0..(block_size - 8) / 2 {
+                // SAFETY: inside this relocation block.
+                let entry: u16 = unsafe { ptr::read_unaligned((base + offset + 8 + 2 * i) as *const u16) };
+                let kind = (entry >> 12) as u32;
+                let target = block.VirtualAddress as usize + (entry & 0xfff) as usize;
+                match kind {
+                    IMAGE_REL_BASED_ABSOLUTE => {}
+                    IMAGE_REL_BASED_DIR64 if target + 8 <= size => {
+                        let p = (base + target) as *mut u64;
+                        // SAFETY: bounds checked against the image size.
+                        unsafe { ptr::write_unaligned(p, ptr::read_unaligned(p).wrapping_add(delta)) };
+                    }
+                    _ => return Err(LoadError::Unsupported(alloc::format!("{name}: relocation type {kind}"))),
+                }
+            }
+            offset += block_size;
+        }
+        Ok(())
+    }
+
+    fn resolve_imports(&mut self, index: usize, pe: &PeFile) -> Result<(), LoadError> {
+        let Some(dir) = pe.directory(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
+            return Ok(());
+        };
+        let mut offset = dir.VirtualAddress;
+        loop {
+            let desc: IMAGE_IMPORT_DESCRIPTOR = self.modules[index].read(offset);
+            if desc.Name == 0 {
+                break;
+            }
+            let dll = String::from_utf8_lossy(self.modules[index].cstr(desc.Name)).into_owned();
+            let dep = self.load_dll(&dll)?;
+            // SAFETY: union of two u32 fields.
+            let lookup = match unsafe { desc.Anonymous.OriginalFirstThunk } {
+                0 => desc.FirstThunk,
+                rva => rva,
+            };
+            let mut i = 0;
+            loop {
+                let thunk: u64 = self.modules[index].read(lookup + 8 * i);
+                if thunk == 0 {
+                    break;
+                }
+                let import = if thunk & ORDINAL_FLAG != 0 {
+                    Import::Ordinal(thunk as u16)
+                } else {
+                    // IMAGE_IMPORT_BY_NAME: a u16 hint, then the name.
+                    let name = self.modules[index].cstr(thunk as u32 + 2);
+                    Import::Name(String::from_utf8_lossy(name).into_owned())
+                };
+                let address = self.modules[dep].export(&import)?;
+                let slot = (self.modules[index].base + (desc.FirstThunk + 8 * i) as usize) as *mut u64;
+                // SAFETY: the IAT lies inside the mapped image, still writable here.
+                unsafe { ptr::write_unaligned(slot, address as u64) };
+                i += 1;
+            }
+            offset += core::mem::size_of::<IMAGE_IMPORT_DESCRIPTOR>() as u32;
+        }
+        Ok(())
+    }
+
+    fn protect_sections(&self, index: usize, pe: &PeFile) -> Result<(), LoadError> {
+        let m = &self.modules[index];
+        let page = self.platform.page_size();
+        let map_err = |e| LoadError::Map(m.name.clone(), e);
+        let headers = align_up(pe.optional.SizeOfHeaders as usize, page).min(m.size);
+        self.platform.protect(m.base as *mut u8, headers, Protection::ReadOnly).map_err(map_err)?;
+        for s in &pe.sections {
+            let start = s.VirtualAddress as usize;
+            let len = align_up((unsafe { s.Misc.VirtualSize } as usize).max(s.SizeOfRawData as usize), page);
+            if len == 0 || start % page != 0 || start + len > m.size {
+                continue;
+            }
+            let c = s.Characteristics;
+            let prot = match (c & IMAGE_SCN_MEM_READ != 0, c & IMAGE_SCN_MEM_WRITE != 0, c & IMAGE_SCN_MEM_EXECUTE != 0) {
+                (_, true, true) => Protection::ReadWriteExecute,
+                (_, true, false) => Protection::ReadWrite,
+                (_, false, true) => Protection::ReadExecute,
+                (true, false, false) => Protection::ReadOnly,
+                (false, false, false) => Protection::NoAccess,
+            };
+            self.platform.protect((m.base + start) as *mut u8, len, prot).map_err(map_err)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn align_up(value: usize, align: usize) -> usize {
+    (value + align - 1) & !(align - 1)
+}
