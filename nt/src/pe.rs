@@ -14,8 +14,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::SystemServices::{IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_NT_SIGNATURE};
 
-/// `IMAGE_FILE_MACHINE_AMD64`.
-const MACHINE_AMD64: u16 = 0x8664;
+use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeError {
@@ -56,7 +55,7 @@ impl PeFile {
             return Err(PeError::NotPe);
         }
         let file_header: IMAGE_FILE_HEADER = read(bytes, nt_offset + 4)?;
-        if file_header.Machine != MACHINE_AMD64 {
+        if file_header.Machine != IMAGE_FILE_MACHINE_AMD64 {
             return Err(PeError::WrongMachine(file_header.Machine));
         }
         let optional_offset = nt_offset + 4 + size_of::<IMAGE_FILE_HEADER>();

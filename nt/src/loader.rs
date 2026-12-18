@@ -21,8 +21,7 @@ use windows_sys::Win32::System::SystemServices::{
 
 use crate::pe::{PeError, PeFile};
 
-/// `IMAGE_ORDINAL_FLAG64`.
-const ORDINAL_FLAG: u64 = 1 << 63;
+use windows_sys::Win32::System::SystemServices::IMAGE_ORDINAL_FLAG64 as ORDINAL_FLAG;
 
 /// Supplies DLL images by name. The runner implements this over Bathyal's guest DLLs.
 pub trait ImageSource {

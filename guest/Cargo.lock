@@ -12,6 +12,9 @@ dependencies = [
 [[package]]
 name = "ntdll"
 version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
 
 [[package]]
 name = "windows-link"

@@ -30,22 +30,15 @@ syscall_stub!(NtTerminateProcess, abi::NT_TERMINATE_PROCESS);
 syscall_stub!(NtWriteFile, abi::NT_WRITE_FILE);
 syscall_stub!(NtDeviceIoControlFile, abi::NT_DEVICE_IO_CONTROL_FILE);
 
-// NTSTATUS and Win32 error values, from the Windows documentation.
-const STATUS_SUCCESS: i32 = 0;
-const STATUS_INVALID_HANDLE: i32 = 0xC000_0008_u32 as i32;
-const STATUS_INVALID_PARAMETER: i32 = 0xC000_000D_u32 as i32;
-const STATUS_INVALID_DEVICE_REQUEST: i32 = 0xC000_0010_u32 as i32;
-const STATUS_NOT_IMPLEMENTED: i32 = 0xC000_0002_u32 as i32;
-const ERROR_SUCCESS: u32 = 0;
-const ERROR_INVALID_FUNCTION: u32 = 1;
-const ERROR_INVALID_HANDLE: u32 = 6;
-const ERROR_INVALID_PARAMETER: u32 = 87;
-const ERROR_MR_MID_NOT_FOUND: u32 = 317;
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_MR_MID_NOT_FOUND, ERROR_SUCCESS, NTSTATUS,
+    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
+};
 
 /// Map an NTSTATUS to a Win32 error code. Only the statuses Bathyal returns so far;
 /// anything else maps to ERROR_MR_MID_NOT_FOUND, as Windows does for unknown codes.
 #[unsafe(no_mangle)]
-pub extern "system" fn RtlNtStatusToDosError(status: i32) -> u32 {
+pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
     match status {
         STATUS_SUCCESS => ERROR_SUCCESS,
         STATUS_INVALID_HANDLE => ERROR_INVALID_HANDLE,

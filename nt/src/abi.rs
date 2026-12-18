@@ -12,9 +12,10 @@ pub const NT_TERMINATE_PROCESS: u32 = 0x0001;
 pub const NT_WRITE_FILE: u32 = 0x0002;
 pub const NT_DEVICE_IO_CONTROL_FILE: u32 = 0x0003;
 
-/// Device type of console handles (`FILE_DEVICE_CONSOLE`).
+/// Device type of console handles: `FILE_DEVICE_CONSOLE` (windows-sys
+/// `Win32::System::Ioctl`, repeated here because this file has no dependencies).
 const FILE_DEVICE_CONSOLE: u32 = 0x50;
-/// `METHOD_NEITHER`: buffers are passed as raw guest pointers.
+/// `METHOD_NEITHER` (windows-sys `Win32::System::Ioctl`): buffers are raw guest pointers.
 const METHOD_NEITHER: u32 = 3;
 
 /// Bathyal-private console control code: write UTF-16 text to a console.
@@ -24,7 +25,8 @@ const METHOD_NEITHER: u32 = 3;
 pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = (FILE_DEVICE_CONSOLE << 16) | (0x800 << 2) | METHOD_NEITHER;
 
 /// Index into `RTL_USER_PROCESS_PARAMETERS.Reserved2` of the standard input handle;
-/// output and error follow. Matches the layout documented in Wine's winternl.h.
+/// output and error follow. Bathyal's choice for these reserved slots; believed to
+/// match Windows' private layout but not verified against it.
 pub const PARAMS_STD_HANDLE_SLOT: usize = 2;
 
 /// Index into `TEB.Reserved2` holding `LastErrorValue` (TEB offset 0x68).
