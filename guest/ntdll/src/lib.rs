@@ -48,11 +48,10 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
     }
 }
 
-/// DLL entry point. Bathyal's ntdll needs no initialization.
-#[unsafe(no_mangle)]
-pub extern "system" fn DllMainCRTStartup(_module: usize, _reason: u32, _reserved: usize) -> i32 {
-    1
-}
+// DLL entry point: return TRUE. Bathyal's ntdll needs no initialization. Written in assembly
+// so it stays out of the export table: rustc exports every #[no_mangle] function,
+// and Windows DLLs do not export their entry point.
+core::arch::global_asm!(".globl DllMainCRTStartup", "DllMainCRTStartup:", "mov eax, 1", "ret");
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
