@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[workspace]
+resolver = "2"
+members = ["platform", "platform-linux", "nt", "runner"]
+# Guest DLLs target x86_64-pc-windows-gnu and live in their own workspace: guest/Cargo.toml.
+exclude = ["guest"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+platform = { path = "platform" }
+platform-linux = { path = "platform-linux" }
+nt = { path = "nt" }

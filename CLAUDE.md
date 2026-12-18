@@ -1,0 +1,92 @@
+# Bathyal
+
+Bathyal is a Rust runtime that runs unmodified Windows PE programs by acting as the Windows NT kernel and its core services. It runs on Linux first and on its own Rust kernel later. Guest code runs natively on the CPU; every system call it makes is answered by Bathyal.
+
+- Repo: public, in the Abyssinian Systems GitHub org
+- License: GPL-3.0-or-later
+- Owner: Rihoj (James Ray)
+
+## Architecture
+
+The NT personality talks only to a platform trait. Backends implement the trait.
+
+```
+platform/        the platform trait: memory, threads, sync, faults, syscall entry, files, time
+platform-linux/  Linux backend (userspace) implementing the trait
+nt/              NT personality: PE loader, object manager, NT calls. Uses only platform/
+runner/          Linux binary wiring nt/ to platform-linux/
+guest/           PE DLLs (ntdll, kernel32, ...) built for x86_64-pc-windows-gnu (i686 later)
+kernel/          later: Bathyal's own kernel. Do not create until the kernel track starts
+tests/programs/  C test programs, built with MinGW-w64
+tests/expected/  output and exit codes captured on real Windows
+scripts/         build-tests.sh, diff-run.sh
+```
+
+- Only `platform-linux/` and `runner/` may call Linux APIs. If `nt/` needs something from the OS, extend the platform trait.
+- No Linux kernel modules or kernel patches. Use existing kernel features only: Syscall User Dispatch, `ntsync`, Landlock, seccomp.
+- Direct3D comes from DXVK and vkd3d-proton loaded as PE DLLs. Do not reimplement Direct3D.
+- Win32 types and signatures come from windows-rs metadata. Do not hand-transcribe headers.
+
+## Environment
+
+- Development happens in WSL2 (Ubuntu) on a Windows 11 desktop. The repo lives in the WSL filesystem, not under `/mnt/c`.
+- Wayland comes from WSLg. Graphics tests use lavapipe (software Vulkan) so results are deterministic.
+- Real Windows is the test oracle: WSL can run `.exe` files directly on the Windows host, so `diff-run.sh` captures Windows output and Bathyal output from the same shell.
+- The kernel track (later) runs in QEMU/KVM on Sonic, a homelab host reachable over Tailscale.
+
+## Commands
+
+```sh
+rustup target add x86_64-pc-windows-gnu                        # once
+cargo build --workspace                                        # host crates (bathyal binary)
+(cd guest && cargo build --release)                            # guest DLLs: run from guest/ so its .cargo/config.toml applies
+scripts/build-tests.sh                                         # MinGW test programs -> build/tests/*.exe
+scripts/diff-run.sh hello                                      # Bathyal vs tests/expected (what CI runs)
+scripts/diff-run.sh --windows hello                            # Bathyal vs a live Windows run
+scripts/diff-run.sh --capture hello                            # run on Windows, write tests/expected
+cargo test --workspace
+cargo clippy --workspace -- -D warnings
+```
+
+- Per-test MinGW flags go on a `// bathyal-cflags:` line in the test source.
+- `target/debug/bathyal [--guest-dir DIR] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`.
+- Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
+
+## Rules
+
+- **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and GPL/LGPL-compatible sources only.
+- **Record provenance.** Anything ported from Raven, Wine or another project gets a `PROVENANCE.md` entry (repo, path, commit, license) before the commit lands. Original code is marked original.
+- **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- **Behavior comes from tests.** Each new API gets a MinGW test program and expected output captured on Windows. No test, no claim that it works.
+- **One test suite, two backends.** Tests must not depend on Linux details, so they pass unchanged on Bathyal's own kernel later.
+- **Stay in scope.** Implement only what the current milestone's test programs call. Stub everything else with a logged `STATUS_NOT_IMPLEMENTED`.
+- **Ask before widening scope** or changing any decision in this file.
+- **Commits:** small, one concern each.
+
+## Known hard problems
+
+| Problem | Milestone | Approach on Linux |
+| --- | --- | --- |
+| GS must point at the TEB before entry (MinGW startup reads it before `main`) | M1 | `arch_prctl(ARCH_SET_GS)` per guest thread; glibc uses FS |
+| SEH needs fault delivery with full register context | M2 | Signal handler converts the fault into a Windows exception record |
+| 64K granularity, reserve vs commit, guard pages, section objects | M2 | `mmap`/`mprotect`; section objects are the hard part |
+| `WaitForMultipleObjects` wait-all performance | M2 | `ntsync` where available |
+| Raw syscalls that skip `ntdll` | M10 | Syscall User Dispatch |
+| Windows `.sys` drivers, kernel anti-cheat | Out of scope | |
+
+## Milestones
+
+M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
+
+Current milestone: **M1**. `hello.exe` (built `-nostdlib`) checks its TEB through GS, calls `WriteConsoleW`, falls back to `WriteFile` with the error code when stdout is not a console, then `ExitProcess(42)`; Bathyal must match Windows output and exit code, in CI. Default MinGW CRT startup is an M2 test. Details: `docs/handoff.md`, M1 note.
+
+## Open decisions
+
+- ~~Guest-to-host call mechanism for M1~~: decided. Guest ntdll stubs run `syscall`; Syscall User Dispatch traps it on Linux. See `docs/syscalls.md`.
+- Kernel boot path: decided when the kernel track starts.
+
+## Working with Rihoj
+
+- Direct and concise. No em dashes in docs or comments.
+- Flag what deserves a second look, not just what works.
+- When uncertain, stop and ask.

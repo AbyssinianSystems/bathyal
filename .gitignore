@@ -1,0 +1,4 @@
+/target
+/guest/target
+/build
+*:Zone.Identifier
