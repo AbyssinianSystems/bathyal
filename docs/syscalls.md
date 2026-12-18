@@ -39,4 +39,6 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 
 - One guest thread: the selector byte and handler are process globals. M2 makes them per thread.
 - Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. M2.
-- Linux keeps 8 bits of an exit status. Windows exit codes are 32 bits, so codes above 255 cannot be compared yet, on either side of the diff.
+- Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
+- `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
+- `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

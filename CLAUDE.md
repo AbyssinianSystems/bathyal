@@ -49,7 +49,7 @@ cargo clippy --workspace -- -D warnings
 ```
 
 - Per-test MinGW flags go on a `// bathyal-cflags:` line in the test source.
-- `target/debug/bathyal [--guest-dir DIR] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`.
+- `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
 
 ## Rules

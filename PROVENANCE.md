@@ -16,6 +16,7 @@ None yet.
 | `RTL_USER_PROCESS_PARAMETERS` reserved slots hold StandardInput/Output/Error at `Reserved2[2..5]` | nt/src/process.rs, guest/kernel32 | Bathyal's own choice, from general public knowledge of the private layout; not checked against any source. Only Bathyal's own kernel32 reads it |
 | `TEB.LastErrorValue` at offset 0x68 (first slot after `ProcessEnvironmentBlock`) | nt/src/process.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source. Only Bathyal's own kernel32 reads it. `NT_TIB.Self` at `gs:[0x30]` is confirmed by hello.exe on Windows |
 | `WriteConsoleW` fails with error 1 when stdout is a pipe (files not yet tested) | guest/kernel32, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/hello.c |
+| Bad-handle and zero-length behavior of `GetStdHandle`, `WriteFile`, `WriteConsoleW` | guest/kernel32, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/errors.c |
 
 ## Files
 
@@ -59,3 +60,11 @@ None yet.
 | `tests/expected/hello.exitcode` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello.stdout` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/programs/hello.c` | Original |
+| `nt/src/loader_tests.rs` | Original |
+| `nt/src/test_support.rs` | Original |
+| `tests/expected/errors.exitcode` | Captured on Windows 11 from tests/programs/errors.c (scripts/diff-run.sh --capture) |
+| `tests/expected/errors.stdout` | Captured on Windows 11 from tests/programs/errors.c (scripts/diff-run.sh --capture) |
+| `tests/expected/exit_code.exitcode` | Captured on Windows 11 from tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
+| `tests/expected/exit_code.stdout` | Captured on Windows 11 from tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
+| `tests/programs/errors.c` | Original |
+| `tests/programs/exit_code.c` | Original |
