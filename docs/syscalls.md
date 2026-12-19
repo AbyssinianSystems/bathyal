@@ -36,6 +36,8 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0005 | `NtFreeVirtualMemory` | `MEM_DECOMMIT`, `MEM_RELEASE` |
 | 0x0006 | `NtProtectVirtualMemory` | Committed pages only; no `PAGE_GUARD`, `PAGE_NOCACHE`, `PAGE_WRITECOMBINE` yet |
 | 0x0007 | `NtQueryVirtualMemory` | `MemoryBasicInformation` only |
+| 0x0008 | `NtContinue` | Restores what `ContextFlags` names: control, integer, floating point; no `TestAlert` |
+| 0x0009 | `NtRaiseException` | Second chance only (guest ntdll found no handler): logs and exits with the code |
 | 0x1000 | `BathyalNotImplemented` | Bathyal-private: a guest stub reports its name; the host logs it and returns `STATUS_NOT_IMPLEMENTED` |
 
 ## Process start
@@ -50,11 +52,13 @@ The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStorag
 
 Gaps: memory Bathyal maps for itself is not in the table, so a query can report it as part of a free region. Writable image pages stay `PAGE_WRITECOPY` after a write (Windows switches them to `PAGE_READWRITE`). The stack does not grow and has no `PAGE_GUARD` page; its lowest page is reserved instead.
 
-## Guest faults
+## Exceptions
 
-SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP in guest code reach `GuestHandler::fault` with the selector switched to ALLOW. Until structured exceptions exist, `nt` logs the fault and exits with its exception code (for example 0xC0000005 for an access violation). This is a stopgap with no Windows test behind it. A fault in Bathyal itself still crashes normally.
+A fault in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP on Linux) reaches `GuestHandler::fault` with the guest's registers. `nt/src/exception.rs` turns it into an exception record and a CONTEXT, as Windows reports them, writes both below the faulting stack pointer, and resumes the thread in guest ntdll's `BathyalExceptionDispatcher(record, context)`. That entry point is Bathyal-private: Windows' `KiUserExceptionDispatcher` has an undocumented convention. A fault in Bathyal itself still crashes normally.
 
-`WriteConsoleW` on a handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`, which `RtlNtStatusToDosError` maps to `ERROR_INVALID_FUNCTION` (1). That matches what Windows does when stdout is a pipe (the only case observed so far), as captured in `tests/expected/hello.stdout`.
+Dispatch runs in guest ntdll (`guest/ntdll/src/seh.rs`), written from Microsoft's documentation of x64 exception handling: vectored handlers, then frame-based handlers found through each image's `.pdata` and `.xdata`, then the filter `SetUnhandledExceptionFilter` set. A handler that continues execution resumes through `NtContinue`. `RaiseException` takes the same path from `RtlRaiseException`. `__C_specific_handler` lives in ntdll; kernel32 and msvcrt forward to it, and kernel32 also forwards `RtlRaiseException` and `RtlUnwindEx`. If nothing handles an exception, `NtRaiseException` (second chance) logs it and the process exits with the exception code.
+
+Limits: one thread (the vectored list, the filter and the dispatch in progress are globals); `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses it; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
 
 ## Known limits
 

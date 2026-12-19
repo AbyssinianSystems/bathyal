@@ -21,6 +21,9 @@ None yet.
 | C argument parsing rules (quotes, backslashes) used by `__getmainargs` | guest/msvcrt | Microsoft documentation, "Parsing C command-line arguments"; only argv[0] is tested so far |
 | 64K allocation granularity, user address range 0x10000 to 0x7FFFFFFEFFFF; VirtualAlloc rejects copy-on-write protections | nt/src/vm.rs | Microsoft documentation (`SYSTEM_INFO`, memory protection constants) |
 | Virtual memory region reporting, image page protections and Win32 error codes; the NTSTATUS behind each error is Bathyal's choice | nt/src/vm.rs, guest/ntdll | Observed on Windows 11 via tests/programs/vmem.c |
+| x64 unwind data format, language handler and DISPATCHER_CONTEXT contract, RtlUnwindEx, C scope tables | guest/ntdll/src/seh.rs | Microsoft documentation, "x64 exception handling" |
+| Exception codes, flags (including EXCEPTION_SOFTWARE_ORIGINATE on RaiseException), parameters, reported addresses and CONTEXT flags; dispatch order and the top-level filter's outcomes | nt/src/exception.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/seh_vectored.c, seh_unhandled.c, seh_frame.c |
+| Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
 | TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
 
 ## Files
@@ -90,3 +93,19 @@ None yet.
 | `tests/expected/vmem.exitcode` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
 | `tests/expected/vmem.stdout` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
 | `tests/programs/vmem.c` | Original |
+| `guest/kernel32/build.rs` | Original |
+| `guest/kernel32/forwards.def` | Original |
+| `guest/msvcrt/build.rs` | Original |
+| `guest/msvcrt/forwards.def` | Original |
+| `guest/ntdll/src/seh.rs` | Original |
+| `nt/src/exception.rs` | Original |
+| `tests/expected/seh_frame.exitcode` | Captured on Windows 11 from tests/programs/seh_frame.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_frame.stdout` | Captured on Windows 11 from tests/programs/seh_frame.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_unhandled.exitcode` | Captured on Windows 11 from tests/programs/seh_unhandled.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_unhandled.stdout` | Captured on Windows 11 from tests/programs/seh_unhandled.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_vectored.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_vectored.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
+| `tests/programs/seh_common.h` | Original |
+| `tests/programs/seh_frame.c` | Original |
+| `tests/programs/seh_unhandled.c` | Original |
+| `tests/programs/seh_vectored.c` | Original |
