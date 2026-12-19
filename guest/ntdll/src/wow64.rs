@@ -101,6 +101,31 @@ struct Scratch {
     memory: MEMORY_BASIC_INFORMATION64,
 }
 
+/// Copy `len` bytes through Bathyal, which fails with STATUS_ACCESS_VIOLATION on a
+/// bad range instead of faulting here. Every access to the caller's memory goes
+/// through this, so a bad pointer fails the call as on Windows (ADR-018).
+fn copy(dst: usize, src: usize, len: usize) -> Result<(), NTSTATUS> {
+    let args = [dst as u64, src as u64, len as u64];
+    // SAFETY: three value arguments in the 64-bit ABI.
+    match unsafe { trap(abi::NT_BATHYAL_COPY_MEMORY, args.as_ptr()) } {
+        s if s < 0 => Err(s),
+        _ => Ok(()),
+    }
+}
+
+/// Read a `T` from the caller's memory.
+fn get<T: Copy>(p: usize) -> Result<T, NTSTATUS> {
+    let mut value = MaybeUninit::<T>::uninit();
+    copy(value.as_mut_ptr() as usize, p, size_of::<T>())?;
+    // SAFETY: all bytes were copied, and T is plain data.
+    Ok(unsafe { value.assume_init() })
+}
+
+/// Write a `T` to the caller's memory.
+fn put<T: Copy>(p: usize, value: T) -> Result<(), NTSTATUS> {
+    copy(p, &value as *const T as usize, size_of::<T>())
+}
+
 fn widen_string(s: &UNICODE_STRING) -> STRING64 {
     STRING64 { Length: s.Length, MaximumLength: s.MaximumLength, Buffer: s.Buffer as usize as u64 }
 }
@@ -165,18 +190,25 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
             kind::HANDLE => sign_extend(a),
             _ if p == 0 => 0,
             kind::POINTER_SIZED => {
-                // SAFETY: the caller's pointer-sized value.
-                s.pointer_sized[i] = u64::from(unsafe { *(p as *const u32) });
+                s.pointer_sized[i] = u64::from(match get::<u32>(p) {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                });
                 &s.pointer_sized[i] as *const u64 as u64
             }
             kind::IO_STATUS => &s.io_status as *const IO_STATUS_BLOCK64 as u64,
             kind::OBJECT_ATTRIBUTES => {
-                // SAFETY: the caller's OBJECT_ATTRIBUTES, in its native 32-bit layout.
-                let oa = unsafe { &*(p as *const OBJECT_ATTRIBUTES) };
+                // The caller's OBJECT_ATTRIBUTES, in its native 32-bit layout.
+                let oa = match get::<OBJECT_ATTRIBUTES>(p) {
+                    Ok(oa) => oa,
+                    Err(e) => return e,
+                };
                 let mut name = 0;
                 if !oa.ObjectName.is_null() {
-                    // SAFETY: the caller's UNICODE_STRING.
-                    s.object_name = widen_string(unsafe { &*oa.ObjectName });
+                    s.object_name = match get::<UNICODE_STRING>(oa.ObjectName as usize) {
+                        Ok(u) => widen_string(&u),
+                        Err(e) => return e,
+                    };
                     name = &s.object_name as *const STRING64 as u64;
                 }
                 let a64 = &mut s.object_attributes.attributes;
@@ -187,15 +219,20 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                 &s.object_attributes as *const ObjectAttributes64 as u64
             }
             kind::UNICODE_STRING => {
-                // SAFETY: the caller's UNICODE_STRING.
-                s.unicode = widen_string(unsafe { &*(p as *const UNICODE_STRING) });
+                s.unicode = match get::<UNICODE_STRING>(p) {
+                    Ok(u) => widen_string(&u),
+                    Err(e) => return e,
+                };
                 &s.unicode as *const STRING64 as u64
             }
             kind::HANDLE_ARRAY => {
                 let n = (args[0] as usize).min(MAX_HANDLES);
-                for j in 0..n {
-                    // SAFETY: the caller's array of `args[0]` handles.
-                    s.handles[j] = sign_extend(unsafe { *(p as *const u32).add(j) });
+                let mut narrow = [0u32; MAX_HANDLES];
+                if let Err(e) = copy(narrow.as_mut_ptr() as usize, p, 4 * n) {
+                    return e;
+                }
+                for (wide, &h) in s.handles.iter_mut().zip(&narrow[..n]) {
+                    *wide = sign_extend(h);
                 }
                 s.handles.as_ptr() as u64
             }
@@ -227,23 +264,27 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                 if length < header {
                     continue;
                 }
-                // SAFETY: the caller's buffer of `length` bytes, at least the header.
-                let (flags, root, name_bytes) = unsafe {
-                    let info = &*(p as *const FILE_RENAME_INFORMATION);
-                    (info.Anonymous.Flags, info.RootDirectory as usize as u32, info.FileNameLength as usize)
+                // The caller's buffer of `length` bytes, at least the header.
+                let info = match get::<FILE_RENAME_INFORMATION>(p) {
+                    Ok(info) => info,
+                    Err(e) => return e,
                 };
+                // SAFETY: the union's members are all the same u32 flags word.
+                let (flags, root, name_bytes) = (unsafe { info.Anonymous.Flags }, info.RootDirectory as usize as u32, info.FileNameLength as usize);
                 let name_bytes = name_bytes.min(length - header);
                 if RENAME64_NAME + name_bytes > 8 * RENAME64_WORDS {
                     return not_implemented("a WoW64 file name longer than NT allows");
                 }
                 let buf = rename.as_mut_ptr().cast::<u8>();
-                // SAFETY: `buf` has room for the header and the name (checked above);
-                // the name lies inside the caller's buffer.
+                // SAFETY: `buf` has room for the header and the name (checked above).
                 unsafe {
                     buf.cast::<u64>().write(u64::from(flags));
                     buf.add(RENAME64_ROOT).cast::<u64>().write(sign_extend(root));
                     buf.add(RENAME64_LENGTH).cast::<u32>().write(name_bytes as u32);
-                    core::ptr::copy_nonoverlapping((p + header) as *const u8, buf.add(RENAME64_NAME), name_bytes);
+                }
+                // SAFETY: as above; the name is in the caller's buffer.
+                if let Err(e) = copy(unsafe { buf.add(RENAME64_NAME) } as usize, p + header, name_bytes) {
+                    return e;
                 }
                 s.args[i] = buf as u64;
                 s.args[i + 1] = (RENAME64_NAME + name_bytes) as u64;
@@ -253,15 +294,16 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
     }
     // SAFETY: the arguments are in the 64-bit ABI.
     let status = unsafe { trap(number, s.args.as_ptr()) };
+    // Copy results back; a caller pointer that cannot take them fails the call.
+    let mut failure = None;
     for (i, (&k, &a)) in kinds.iter().zip(args).enumerate() {
         let p = a as usize;
         if p == 0 {
             continue;
         }
         match k {
-            // SAFETY: the caller's pointer-sized value; Bathyal keeps 32-bit
-            // processes below 4 GB, so the result fits.
-            kind::POINTER_SIZED => unsafe { *(p as *mut u32) = s.pointer_sized[i] as u32 },
+            // Bathyal keeps 32-bit processes below 4 GB, so the result fits.
+            kind::POINTER_SIZED => failure = failure.or(put(p, s.pointer_sized[i] as u32).err()),
             kind::MEMORY_INFO if status >= 0 && args[i + 1] as usize >= size_of::<MEMORY_BASIC_INFORMATION32>() => {
                 let m = &s.memory;
                 let narrow = MEMORY_BASIC_INFORMATION32 {
@@ -273,8 +315,7 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                     Protect: m.Protect,
                     Type: m.Type,
                 };
-                // SAFETY: the caller's buffer, large enough (checked above).
-                unsafe { (p as *mut MEMORY_BASIC_INFORMATION32).write_unaligned(narrow) };
+                failure = failure.or(put(p, narrow).err());
                 // The returned length, copied back after this, is the 32-bit size.
                 if kinds.get(i + 2) == Some(&kind::POINTER_SIZED) && s.pointer_sized[i + 2] != 0 {
                     s.pointer_sized[i + 2] = size_of::<MEMORY_BASIC_INFORMATION32>() as u64;
@@ -283,17 +324,16 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
             kind::IO_STATUS => {
                 // SAFETY: the union's status member is what Bathyal writes.
                 let status = unsafe { s.io_status.Anonymous.Status };
-                // SAFETY: the caller's IO_STATUS_BLOCK, in its 32-bit layout.
-                unsafe {
-                    let io = &mut *(p as *mut IO_STATUS_BLOCK);
-                    io.Anonymous.Status = status;
-                    io.Information = s.io_status.Information as usize;
-                }
+                // The caller's IO_STATUS_BLOCK, in its 32-bit layout.
+                let mut io: IO_STATUS_BLOCK = unsafe { zeroed() };
+                io.Anonymous.Status = status;
+                io.Information = s.io_status.Information as usize;
+                failure = failure.or(put(p, io).err());
             }
             _ => {}
         }
     }
-    status
+    failure.unwrap_or(status)
 }
 
 /// Pack argument kinds four bits each, the first argument lowest.
