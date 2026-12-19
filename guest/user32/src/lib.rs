@@ -28,9 +28,10 @@ use windows_sys::Win32::Foundation::{
     ERROR_CONTROL_ID_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_INVALID_WINDOW_HANDLE, ERROR_TLW_WITH_WSCHILD, FALSE, HANDLE,
     HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, HMENU, MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_NCCREATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_QUIT, WM_SETTEXT,
+    WM_CHAR, WM_DWMNCRENDERINGCHANGED, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SYSCHAR, WM_KEYDOWN, WM_KEYUP, WM_NCCREATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_QUIT, WM_SETTEXT,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_DLGFRAME, WS_EX_NOPARENTNOTIFY,
     WS_EX_WINDOWEDGE, WS_THICKFRAME, WS_VISIBLE,
 };
@@ -601,6 +602,12 @@ pub unsafe extern "system" fn CreateWindowExW(
         let id = menu as usize & 0xFFFF;
         send(parent as usize, WM_PARENTNOTIFY, (id << 16) | WM_CREATE as usize, hwnd as LPARAM);
     }
+    if !child {
+        // Observed on Windows (window_keys): the desktop compositor posts a new
+        // top-level window WM_DWMNCRENDERINGCHANGED, wParam TRUE (rendering on).
+        // Captured only for WS_OVERLAPPEDWINDOW so far.
+        PostMessageW(hwnd as HWND, WM_DWMNCRENDERINGCHANGED, TRUE as WPARAM, 0);
+    }
     hwnd as HWND
 }
 
@@ -916,8 +923,20 @@ pub unsafe extern "system" fn DispatchMessageW(msg: *const MSG) -> LRESULT {
     send(m.hwnd as usize, m.message, m.wParam, m.lParam)
 }
 
-/// Key messages would produce WM_CHAR through the keyboard layout, which is not
-/// implemented yet. Other messages are not translated.
+/// The character a key produces with the US layout and no modifier down. Bathyal
+/// keeps no keyboard state yet, so Shift, Ctrl and Caps Lock are always up.
+fn key_char(vk: VIRTUAL_KEY) -> Option<u16> {
+    match vk {
+        0x41..=0x5A => Some(vk + 0x20),
+        0x30..=0x39 => Some(vk),
+        VK_SPACE | VK_RETURN | VK_BACK | VK_ESCAPE | VK_TAB => Some(vk),
+        _ => None,
+    }
+}
+
+/// A key press posts the character it produces, WM_CHAR or WM_SYSCHAR, with the
+/// key message's lParam. Returns nonzero for every key message, translated or not
+/// (window_keys capture).
 ///
 /// # Safety
 /// `msg` must be null or point to a MSG.
@@ -927,8 +946,15 @@ pub unsafe extern "system" fn TranslateMessage(msg: *const MSG) -> BOOL {
         return FALSE;
     }
     // SAFETY: checked non-null; the caller's MSG.
-    if matches!(unsafe { (*msg).message }, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
-        not_implemented("user32.TranslateMessage for a key message");
+    let m = unsafe { &*msg };
+    let char_message = match m.message {
+        WM_KEYDOWN => WM_CHAR,
+        WM_SYSKEYDOWN => WM_SYSCHAR,
+        WM_KEYUP | WM_SYSKEYUP => return TRUE,
+        _ => return FALSE,
+    };
+    if let Some(c) = key_char(m.wParam as VIRTUAL_KEY) {
+        PostMessageW(m.hwnd, char_message, c as WPARAM, m.lParam);
     }
-    FALSE
+    TRUE
 }
