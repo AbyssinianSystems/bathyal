@@ -139,8 +139,12 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     }
 
     let peb = map(&mut vm, size_of::<PEB>())?.cast::<PEB>();
+    let image_base = loader.modules[exe_index].base;
     // SAFETY: fresh zeroed mapping large enough for the struct.
-    unsafe { (*peb).ProcessParameters = params };
+    unsafe {
+        (*peb).ProcessParameters = params;
+        (*peb).Reserved3[abi::PEB_IMAGE_BASE_SLOT] = image_base as *mut _;
+    }
 
     // Implicit TLS: the executable gets index 0. DLLs with a TLS directory are not
     // supported yet (Windows supports them since Vista).
@@ -173,6 +177,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
             for (i, h) in std_handles.iter().enumerate() {
                 info.std_handles[i] = *h;
             }
+            info.image_base = image_base as u64;
             info.image_path = string(&(*params).ImagePathName);
             info.command_line = string(&(*params).CommandLine);
             info.current_directory = string(&*(&raw const (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>());
