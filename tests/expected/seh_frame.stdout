@@ -1,0 +1,14 @@
+access violation in a nested call
+  vectored handler: 0xc0000005
+  filter: code=0xc0000005 flags=0x0 params=0x2 0x1 0x50
+  back in entry; filter calls: 0x1; deeper did not return
+RaiseException continued by the filter
+  vectored handler: 0xe0000002
+  filter: code=0xe0000002 flags=0x80 params=0x0
+  filter continues execution
+  back in entry; filter calls: 0x1; deeper returned
+RaiseException handled
+  vectored handler: 0xe0000003
+  filter: code=0xe0000003 flags=0x80 params=0x0
+  back in entry; filter calls: 0x1; deeper did not return
+entry's r13, r14, r15 kept: yes
