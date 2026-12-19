@@ -328,8 +328,9 @@ wow64_calls! {
     NtFreeVirtualMemory = abi::NT_FREE_VIRTUAL_MEMORY, [HANDLE, POINTER_SIZED, POINTER_SIZED, VALUE];
     NtProtectVirtualMemory = abi::NT_PROTECT_VIRTUAL_MEMORY, [HANDLE, POINTER_SIZED, POINTER_SIZED, VALUE, VALUE];
     NtQueryVirtualMemory = abi::NT_QUERY_VIRTUAL_MEMORY, [HANDLE, VALUE, VALUE, MEMORY_INFO, VALUE, POINTER_SIZED];
-    NtContinue = abi::NT_CONTINUE, [UNSUPPORTED, VALUE];
-    NtRaiseException = abi::NT_RAISE_EXCEPTION, [UNSUPPORTED, UNSUPPORTED, VALUE];
+    // nt reads a 32-bit process's CONTEXT and EXCEPTION_RECORD in their x86 layouts.
+    NtContinue = abi::NT_CONTINUE, [VALUE, VALUE];
+    NtRaiseException = abi::NT_RAISE_EXCEPTION, [VALUE, VALUE, VALUE];
     NtTerminateThread = abi::NT_TERMINATE_THREAD, [HANDLE, VALUE];
     NtWaitForSingleObject = abi::NT_WAIT_FOR_SINGLE_OBJECT, [HANDLE, VALUE, VALUE];
     NtClose = abi::NT_CLOSE, [HANDLE];
