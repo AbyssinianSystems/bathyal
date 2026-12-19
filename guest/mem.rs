@@ -4,11 +4,13 @@
 //! and Rust's MinGW link line would otherwise resolve them from msvcrt.dll.
 //!
 //! Windows x64 calling convention: arguments in rcx, rdx, r8; rdi and rsi are
-//! callee-saved, so they are preserved around `rep movsb` / `rep stosb`.
+//! callee-saved, so they are preserved around `rep movsb` / `rep stosb`. On x86 the
+//! functions are cdecl: arguments on the stack, edi and esi callee-saved.
 //!
 //! Include with `#[path = "../../mem.rs"] #[macro_use] mod mem;`, then either
 //! `mem_exports!();` (ntdll and msvcrt export these on Windows) or `mem_private!();`.
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! memcpy_asm {
     () => {
         "mov rax, rcx
@@ -24,6 +26,7 @@ macro_rules! memcpy_asm {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! memmove_asm {
     () => {
         "mov rax, rcx
@@ -49,6 +52,7 @@ macro_rules! memmove_asm {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! memset_asm {
     () => {
         "mov r9, rcx
@@ -63,6 +67,7 @@ macro_rules! memset_asm {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! memcmp_asm {
     () => {
         "xor eax, eax
@@ -79,6 +84,106 @@ macro_rules! memcmp_asm {
          jnz 2b
          3:
          ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+macro_rules! memcpy_asm {
+    () => {
+        "push edi
+         push esi
+         mov edi, [esp + 12]
+         mov esi, [esp + 16]
+         mov ecx, [esp + 20]
+         mov eax, edi
+         rep movsb
+         pop esi
+         pop edi
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+macro_rules! memmove_asm {
+    () => {
+        "push edi
+         push esi
+         mov edi, [esp + 12]
+         mov esi, [esp + 16]
+         mov ecx, [esp + 20]
+         mov eax, edi
+         cmp edi, esi
+         jbe 2f
+         lea esi, [esi + ecx - 1]
+         lea edi, [edi + ecx - 1]
+         std
+         rep movsb
+         cld
+         jmp 3f
+         2:
+         rep movsb
+         3:
+         pop esi
+         pop edi
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+macro_rules! memset_asm {
+    () => {
+        "push edi
+         mov edi, [esp + 8]
+         mov eax, [esp + 12]
+         mov ecx, [esp + 16]
+         mov edx, edi
+         rep stosb
+         mov eax, edx
+         pop edi
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+macro_rules! memcmp_asm {
+    () => {
+        "push esi
+         push edi
+         mov esi, [esp + 12]
+         mov edi, [esp + 16]
+         mov ecx, [esp + 20]
+         xor eax, eax
+         test ecx, ecx
+         jz 3f
+         2:
+         movzx eax, byte ptr [esi]
+         movzx edx, byte ptr [edi]
+         sub eax, edx
+         jnz 3f
+         inc esi
+         inc edi
+         dec ecx
+         jnz 2b
+         3:
+         pop edi
+         pop esi
+         ret"
+    };
+}
+
+/// The assembler name of a C symbol: x86 Windows prefixes an underscore.
+#[cfg(target_arch = "x86_64")]
+#[allow(unused_macros)]
+macro_rules! c_symbol {
+    ($name:literal) => {
+        $name
+    };
+}
+#[cfg(target_arch = "x86")]
+#[allow(unused_macros)]
+macro_rules! c_symbol {
+    ($name:literal) => {
+        concat!("_", $name)
     };
 }
 
@@ -121,9 +226,9 @@ macro_rules! mem_exports {
 #[allow(unused_macros)]
 macro_rules! mem_private {
     () => {
-        core::arch::global_asm!(concat!(".globl memcpy\nmemcpy:\n", memcpy_asm!()));
-        core::arch::global_asm!(concat!(".globl memmove\nmemmove:\n", memmove_asm!()));
-        core::arch::global_asm!(concat!(".globl memset\nmemset:\n", memset_asm!()));
-        core::arch::global_asm!(concat!(".globl memcmp\nmemcmp:\n", memcmp_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("memcpy"), "\n", c_symbol!("memcpy"), ":\n", memcpy_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("memmove"), "\n", c_symbol!("memmove"), ":\n", memmove_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("memset"), "\n", c_symbol!("memset"), ":\n", memset_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("memcmp"), "\n", c_symbol!("memcmp"), ":\n", memcmp_asm!()));
     };
 }

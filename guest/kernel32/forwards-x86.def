@@ -1,0 +1,5 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; 32-bit kernel32 exports that forward to ntdll, where Bathyal implements them.
+; x86 has no RtlUnwindEx or __C_specific_handler.
+EXPORTS
+    RtlRaiseException = ntdll.RtlRaiseException

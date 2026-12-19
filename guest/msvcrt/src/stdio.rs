@@ -28,7 +28,8 @@ use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, ST
 use crate::misc::{set_errno, EBADF, EINVAL};
 use crate::{heap, not_implemented};
 
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "kernel32", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn GetStdHandle(which: u32) -> HANDLE;
     fn GetFileType(file: HANDLE) -> u32;

@@ -13,16 +13,22 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
 use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, PHANDLER_ROUTINE};
-use windows_sys::Win32::System::SystemInformation::{PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO};
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::SystemInformation::PROCESSOR_ARCHITECTURE_AMD64;
+#[cfg(target_arch = "x86")]
+use windows_sys::Win32::System::{SystemInformation::PROCESSOR_ARCHITECTURE_INTEL, SystemServices::PROCESSOR_INTEL_PENTIUM};
+use windows_sys::Win32::System::SystemInformation::SYSTEM_INFO;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
 use crate::{abi, not_implemented, set_last_error, teb};
 
-#[link(name = "ntdll", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn NtQuerySystemInformation(class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> NTSTATUS;
 }
 
+#[cfg(target_arch = "x86_64")]
 const PROCESSOR_INTEL_AMD64: u32 = 8664;
 
 #[unsafe(no_mangle)]
@@ -49,13 +55,31 @@ pub unsafe extern "system" fn GetSystemInfo(info: *mut SYSTEM_INFO) {
     unsafe {
         ptr::write_bytes(info, 0, 1);
         let i = &mut *info;
-        i.Anonymous.Anonymous.wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
+        // A 32-bit process sees an x86 machine, as under WoW64 on Windows.
+        #[cfg(target_arch = "x86_64")]
+        {
+            i.Anonymous.Anonymous.wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
+            i.dwProcessorType = PROCESSOR_INTEL_AMD64;
+        }
+        #[cfg(target_arch = "x86")]
+        {
+            i.Anonymous.Anonymous.wProcessorArchitecture = PROCESSOR_ARCHITECTURE_INTEL;
+            i.dwProcessorType = PROCESSOR_INTEL_PENTIUM;
+        }
         i.dwPageSize = 0x1000;
         i.lpMinimumApplicationAddress = 0x10000 as *mut c_void;
-        i.lpMaximumApplicationAddress = 0x7FFF_FFFE_FFFF as *mut c_void;
+        // The highest user address: 2 GB less 64 KB for a 32-bit process without
+        // /LARGEADDRESSAWARE, as Bathyal gives it.
+        #[cfg(target_arch = "x86_64")]
+        {
+            i.lpMaximumApplicationAddress = 0x7FFF_FFFE_FFFF as *mut c_void;
+        }
+        #[cfg(target_arch = "x86")]
+        {
+            i.lpMaximumApplicationAddress = 0x7FFE_FFFF as *mut c_void;
+        }
         i.dwActiveProcessorMask = if processors >= 64 { usize::MAX } else { (1 << processors) - 1 };
         i.dwNumberOfProcessors = processors;
-        i.dwProcessorType = PROCESSOR_INTEL_AMD64;
         i.dwAllocationGranularity = 0x10000;
     }
 }

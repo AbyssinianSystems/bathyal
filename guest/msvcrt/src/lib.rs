@@ -25,12 +25,14 @@ mod printf;
 mod stdio;
 mod string;
 
-#[link(name = "ntdll", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn BathyalNotImplemented(name: *const u8, len: usize) -> i32;
 }
 
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "kernel32", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn ExitProcess(code: u32) -> !;
 }
@@ -67,10 +69,9 @@ pub extern "C" fn __set_app_type(app_type: i32) {
 /// The process command line from the PEB, as UTF-16 code units.
 fn command_line() -> &'static [u16] {
     // SAFETY: Bathyal builds the TEB, PEB and process parameters before guest code
-    // runs; NT_TIB.Self (gs:[0x30]) is the TEB.
+    // runs.
     unsafe {
-        let teb: *const TEB;
-        core::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags));
+        let teb = rt::teb() as *const TEB;
         let line = &(*(*(*teb).ProcessEnvironmentBlock).ProcessParameters).CommandLine;
         if line.Buffer.is_null() { &[] } else { core::slice::from_raw_parts(line.Buffer, line.Length as usize / 2) }
     }

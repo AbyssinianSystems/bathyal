@@ -45,7 +45,8 @@ mod time;
 #[allow(dead_code)]
 mod abi;
 
-#[link(name = "ntdll", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn NtTerminateProcess(process: HANDLE, status: NTSTATUS) -> NTSTATUS;
     fn NtWriteFile(
@@ -118,10 +119,7 @@ fn not_implemented(name: &str) {
 
 /// The current thread's TEB, read through GS as Windows code does.
 fn teb() -> *mut TEB {
-    let teb: *mut TEB;
-    // SAFETY: Bathyal points GS at the TEB before guest code runs; NT_TIB.Self is at 0x30.
-    unsafe { asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags)) };
-    teb
+    rt::teb() as *mut TEB
 }
 
 fn set_last_error(error: u32) {

@@ -12,7 +12,8 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_M
 
 use crate::{not_implemented, set_last_error, teb};
 
-#[link(name = "ntdll", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn RtlAllocateHeap(heap: HANDLE, flags: u32, size: usize) -> *mut c_void;
     fn RtlFreeHeap(heap: HANDLE, flags: u32, block: *mut c_void) -> u8;

@@ -14,7 +14,8 @@ use windows_sys::Win32::System::Threading::CRITICAL_SECTION;
 
 use crate::not_implemented;
 
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "kernel32", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn TlsAlloc() -> u32;
     fn TlsGetValue(index: u32) -> *mut c_void;

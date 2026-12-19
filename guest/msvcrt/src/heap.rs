@@ -5,7 +5,8 @@ use core::ffi::c_void;
 
 use windows_sys::Win32::Foundation::HANDLE;
 
-#[link(name = "kernel32", kind = "raw-dylib")]
+#[cfg_attr(target_arch = "x86", link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "kernel32", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn GetProcessHeap() -> HANDLE;
     fn HeapAlloc(heap: HANDLE, flags: u32, size: usize) -> *mut c_void;

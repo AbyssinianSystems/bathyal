@@ -11,3 +11,16 @@ rustflags = [
     # Emit base relocations so the DLLs can load anywhere.
     "-C", "link-arg=-Wl,--dynamicbase",
 ]
+
+[target.i686-pc-windows-gnu]
+linker = "i686-w64-mingw32-gcc"
+# As for x86_64. 32-bit symbols carry decorations: the entry point is stdcall
+# (_DllMainCRTStartup@12), and --kill-at exports undecorated names, as Windows'
+# DLLs do and MinGW's import libraries expect.
+rustflags = [
+    "-C", "link-arg=-nostartfiles",
+    "-C", "link-arg=-nodefaultlibs",
+    "-C", "link-arg=-Wl,--entry=_DllMainCRTStartup@12",
+    "-C", "link-arg=-Wl,--dynamicbase",
+    "-C", "link-arg=-Wl,--kill-at",
+]
