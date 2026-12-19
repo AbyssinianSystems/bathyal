@@ -4,9 +4,11 @@
 //! Original. x86 SEH is a chain of frames from fs:[0], unlike x64's table-based
 //! unwinding (seh.rs), so it needs its own dispatcher. Until a 32-bit exception test
 //! needs one, these exports exist so kernel32 links and the host finds its entry
-//! points; each reports STATUS_NOT_IMPLEMENTED.
+//! points; each reports STATUS_NOT_IMPLEMENTED. The top-level filter is kept, as
+//! on x64, though nothing calls it yet.
 
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_RECORD, LPTOP_LEVEL_EXCEPTION_FILTER, PVECTORED_EXCEPTION_HANDLER};
 
@@ -28,11 +30,15 @@ pub extern "system" fn RtlRemoveVectoredExceptionHandler(_handle: *mut c_void) -
     0
 }
 
-/// Logs STATUS_NOT_IMPLEMENTED and returns null (no previous filter).
+static TOP_LEVEL_FILTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Bathyal-private: set the filter for exceptions no handler took, returning the
+/// previous one. kernel32's SetUnhandledExceptionFilter calls it.
 #[unsafe(no_mangle)]
-pub extern "system" fn BathyalSetUnhandledExceptionFilter(_filter: LPTOP_LEVEL_EXCEPTION_FILTER) -> LPTOP_LEVEL_EXCEPTION_FILTER {
-    not_implemented("SetUnhandledExceptionFilter (x86)");
-    None
+pub extern "system" fn BathyalSetUnhandledExceptionFilter(filter: LPTOP_LEVEL_EXCEPTION_FILTER) -> LPTOP_LEVEL_EXCEPTION_FILTER {
+    let previous = TOP_LEVEL_FILTER.swap(filter.map_or(0, |f| f as usize), Ordering::AcqRel);
+    // SAFETY: only filters (or 0, None) are stored.
+    unsafe { core::mem::transmute::<usize, LPTOP_LEVEL_EXCEPTION_FILTER>(previous) }
 }
 
 /// Logs STATUS_NOT_IMPLEMENTED and ends the process: no handler can run.
