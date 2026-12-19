@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Heap functions over ntdll's process heap.
 //!
 //! Original, from the Win32 documentation. Only the process heap exists: HeapCreate

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 [package]
 name = "msvcrt"
 description = "Bathyal's guest msvcrt.dll: the C runtime MinGW programs import by default"

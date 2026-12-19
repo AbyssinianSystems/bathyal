@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Bathyal's guest `user32.dll`, original code written from the documented Win32
 //! behavior and from captures on Windows (`tests/expected/window_*`).
 //!

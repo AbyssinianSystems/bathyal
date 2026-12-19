@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Vectored exception handlers and the top-level filter, shared by the 64-bit
 //! dispatcher (seh.rs) and the 32-bit one (seh32.rs). Original.
 //!

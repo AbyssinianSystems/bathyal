@@ -3,7 +3,7 @@
 Bathyal is a Rust runtime that runs unmodified Windows PE programs by acting as the Windows NT kernel and its core services. It runs on Linux first and on its own Rust kernel later. Guest code runs natively on the CPU; every system call it makes is answered by Bathyal.
 
 - Repo: public, in the Abyssinian Systems GitHub org
-- License: GPL-3.0-or-later
+- License: GPL-3.0-or-later; `guest/` adds a section 7 exception for the Windows programs that load it (ADR-017)
 - Owner: Rihoj (James Ray)
 
 ## Architecture
@@ -60,7 +60,7 @@ cargo clippy --workspace -- -D warnings
 
 - **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and GPL/LGPL-compatible sources only.
 - **Record provenance.** Anything ported from Raven, Wine or another project gets a `PROVENANCE.md` entry (repo, path, commit, license) before the commit lands. Original code is marked original.
-- **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`. Under `guest/`: `GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception` (ADR-017); code ported into `guest/` must allow that exception, so no GPL-only code there.
 - **Behavior comes from tests.** Each new API gets a MinGW test program and expected output captured on Windows. No test, no claim that it works.
 - **One test suite, two backends.** Tests must not depend on Linux details, so they pass unchanged on Bathyal's own kernel later.
 - **Stay in scope.** Implement only what the current milestone's test programs call. Stub everything else with a logged `STATUS_NOT_IMPLEMENTED`.

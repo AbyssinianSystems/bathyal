@@ -228,6 +228,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/sqlite.32.stdout` | Captured on Windows 11 from tests/programs/sqlite.c built for i686 (scripts/diff-run.sh --capture sqlite.32) |
 | `docs/adr/ADR-016-window-state-in-guest-user32.md` | Original |
 | `docs/adr/ADR-017-guest-dll-exception.md` | Original |
+| `LICENSES/AdditionRef-Bathyal-guest-exception.txt` | Original (a GPL-3.0 section 7 additional permission written for Bathyal) |
 | `guest/user32/Cargo.toml` | Original |
 | `guest/user32/src/lib.rs` | Original |
 | `guest/user32/src/button.rs` | Original |

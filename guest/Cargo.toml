@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 # Bathyal's own guest DLLs. Built for x86_64-pc-windows-gnu (see .cargo/config.toml);
 # kept out of the host workspace because they need their own target and profile.
 [workspace]
@@ -8,7 +8,7 @@ members = ["ntdll", "kernel32", "msvcrt", "user32"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception"
 
 [workspace.dependencies.windows-sys]
 version = "0.101"

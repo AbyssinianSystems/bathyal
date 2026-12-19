@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! memcpy, memmove, memset and memcmp for Bathyal's guest DLLs, in assembly so the
 //! compiler cannot turn them into calls to themselves. Precompiled `core` calls them,
 //! and Rust's MinGW link line would otherwise resolve them from msvcrt.dll.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Threads in guest ntdll: where new threads start and how they end, and a lock for
 //! ntdll's own shared state.
 //!
