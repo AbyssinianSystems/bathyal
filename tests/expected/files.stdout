@@ -1,0 +1,101 @@
+-- create and write
+CREATE_NEW: ok, error 0
+  write: ok, error 0
+  bytes written: 12
+  GetFileSizeEx: ok, error 0
+  size: 12
+  seek to 7 from start: ok, at 7
+  read: ok, error 0
+  bytes read: 5 "world"
+  read: ok, error 0
+  bytes read: 0 ""
+  seek -5 from current: ok, at 7
+  read: ok, error 0
+  bytes read: 2 "wo"
+  seek -3 from end: ok, at 9
+  read: ok, error 0
+  bytes read: 3 "rld"
+  seek before the start: failed, error 131
+  seek past the end: ok, at 20
+  write: ok, error 131
+  bytes written: 1
+  GetFileSizeEx: ok, error 131
+  size: 21
+  seek to 5: ok, at 5
+  SetEndOfFile: ok, error 131
+  GetFileSizeEx: ok, error 131
+  size: 5
+  close: ok, error 131
+-- dispositions
+CREATE_NEW on an existing file: failed, error 80
+OPEN_EXISTING: ok, error 0
+  read: ok, error 0
+  bytes read: 5 "hello"
+  write to a read-only handle: failed, error 5
+OPEN_EXISTING, other case: ok, error 0
+  read: ok, error 0
+  bytes read: 5 "hello"
+OPEN_ALWAYS on an existing file: ok, error 183
+CREATE_ALWAYS on an existing file: ok, error 183
+  GetFileSizeEx: ok, error 183
+  size: 0
+  write: ok, error 183
+  bytes written: 3
+  read from a write-only handle: failed, error 5
+TRUNCATE_EXISTING: ok, error 0
+  GetFileSizeEx: ok, error 0
+  size: 0
+OPEN_EXISTING on a missing file: failed, error 2
+TRUNCATE_EXISTING on a missing file: failed, error 2
+OPEN_EXISTING in a missing directory: failed, error 3
+OPEN_ALWAYS on a missing file: ok, error 0
+  write: ok, error 0
+  bytes written: 5
+CREATE_ALWAYS on a missing file: ok, error 0
+-- attributes
+file: 0x20
+missing: invalid, error 2
+missing directory: invalid, error 3
+-- directories
+CreateDirectoryW: ok, error 0
+CreateDirectoryW again: failed, error 183
+CreateDirectoryW over a file: failed, error 183
+CreateDirectoryW in a missing directory: failed, error 3
+directory: 0x10
+CreateFileW on a directory: failed, error 5
+CreateDirectoryW nested: ok, error 5
+create in the directory: ok, error 0
+  write: ok, error 0
+  bytes written: 2
+create in the directory, other case: ok, error 0
+  write: ok, error 0
+  bytes written: 1
+create through a forward slash: ok, error 0
+list *: ./ ../ a.dat(1) b.txt(2) C.txt(0) Sub/, then error 18
+  FindClose: ok, error 18
+list *.txt: b.txt(2) C.txt(0), then error 18
+  FindClose: ok, error 18
+list ?.dat: a.dat(1), then error 18
+  FindClose: ok, error 18
+list *.none: none, error 2
+list a missing directory: none, error 3
+RemoveDirectoryW, not empty: failed, error 145
+RemoveDirectoryW on a file: failed, error 267
+DeleteFileW on a directory: failed, error 5
+-- rename and delete
+MoveFileW: ok, error 5
+MoveFileW onto an existing file: failed, error 183
+MoveFileExW, replace: ok, error 183
+MoveFileW from a missing file: failed, error 2
+list after renames: ./ ../ a.dat(2) C.txt(0) Sub/, then error 18
+  FindClose: ok, error 18
+DeleteFileW: ok, error 18
+DeleteFileW again: failed, error 2
+DeleteFileW: ok, error 2
+RemoveDirectoryW nested: ok, error 2
+RemoveDirectoryW: ok, error 2
+RemoveDirectoryW again: failed, error 2
+DeleteFileW: ok, error 2
+DeleteFileW: ok, error 2
+DeleteFileW: ok, error 2
+deleted file: invalid, error 2
