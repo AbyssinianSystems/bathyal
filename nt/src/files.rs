@@ -2,12 +2,14 @@
 //! Files and directories: Windows names resolved onto host paths, and the NT file
 //! calls.
 //!
-//! Original. Names are relative to the process's working directory, with `\` or `/`
-//! between components, as kernel32 passes them; drive letters, absolute paths and
-//! the `\??\` namespace arrive with the C: drive prefix (M7). Each component is found
-//! without regard to case, as on Windows: the exact name first, then a scan of its
-//! directory. Share modes, timestamps and attributes other than directory and
-//! archive are not kept.
+//! Original. Names are `\??\C:\...`, as kernel32 makes them from full paths, or
+//! relative ones; both lead from the host working directory, which is the root of
+//! drive C: until the C: drive prefix (M7). Components are separated by `\` or `/`,
+//! and `..` stops at the root. Each component is found without regard to case, as on
+//! Windows: the exact name first, then a scan of its directory. Share modes,
+//! timestamps and attributes other than directory and archive are not kept.
+//! Byte-range locks are kept per file object and checked against each other, but
+//! reads and writes do not check them.
 
 // windows-sys spells the information classes as NT does (FileBasicInformation),
 // and they are matched on as constants.
@@ -19,13 +21,19 @@ use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use platform::{Error, ErrorKind, FileInfo, HostFile, Platform, SyscallFrame};
+use platform::{Error, ErrorKind, FileInfo, HostFile, Platform, StreamKind, SyscallFrame};
+use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
+use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
+use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
+use windows_sys::Win32::Storage::FileSystem::FILE_DEVICE_DISK;
+use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FileBasicInformation, FileDirectoryInformation, FileEndOfFileInformation, FilePositionInformation, FileRenameInformation,
     FileStandardInformation, FILE_BASIC_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_POSITION_INFORMATION,
     FILE_RENAME_INFORMATION, FILE_STANDARD_INFORMATION, FILE_SUPERSEDE, FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_NO_INTERMEDIATE_BUFFERING, FILE_RANDOM_ACCESS, FILE_SEQUENTIAL_ONLY, FILE_WRITE_THROUGH,
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
@@ -38,6 +46,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY};
 use windows_sys::Win32::System::WindowsProgramming::{FILE_CREATED, FILE_OPENED, FILE_OVERWRITTEN, FILE_SUPERSEDED};
 
+use crate::abi;
 use crate::handles::Object;
 use crate::sync::Lock;
 use crate::syscalls::Nt;
@@ -54,6 +63,24 @@ pub struct File {
     pub read: bool,
     pub write: bool,
     pub position: AtomicU64,
+}
+
+/// A byte-range lock held through one file object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ByteLock {
+    /// The host path of the locked file.
+    pub path: String,
+    /// The file object holding it.
+    pub owner: usize,
+    pub offset: u64,
+    pub length: u64,
+    pub exclusive: bool,
+}
+
+impl ByteLock {
+    fn overlaps(&self, path: &str, offset: u64, length: u64) -> bool {
+        self.path == path && length != 0 && self.length != 0 && offset < self.offset.saturating_add(self.length) && self.offset < offset.saturating_add(length)
+    }
 }
 
 pub struct Directory {
@@ -142,18 +169,140 @@ pub unsafe fn unicode(s: *const UNICODE_STRING) -> Vec<u16> {
 }
 
 impl<P: Platform> Nt<P> {
+    /// NtFlushBuffersFile(FileHandle, *IoStatusBlock)
+    pub fn flush_buffers_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (handle, iosb) = (f.arg(0), f.arg(1));
+        let file = match self.handles.get(handle) {
+            Some(Object::File(file)) => file,
+            // Standard streams are written through as they are written.
+            Some(Object::Std(_)) => {
+                crate::syscalls::complete_ok(iosb);
+                return Ok(());
+            }
+            Some(_) => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+            None => return Err(STATUS_INVALID_HANDLE),
+        };
+        if !file.write {
+            return Err(STATUS_ACCESS_DENIED);
+        }
+        self.platform.flush_file(file.host).map_err(|e| host_status(self.platform, "flush", e))?;
+        crate::syscalls::complete_ok(iosb);
+        Ok(())
+    }
+
+    /// NtLockFile(FileHandle, Event, ApcRoutine, ApcContext, *IoStatusBlock,
+    /// *ByteOffset, *Length, Key, FailImmediately, ExclusiveLock). Windows' rules: an
+    /// exclusive lock may not overlap any other lock, a shared one may not overlap an
+    /// exclusive lock held through another file object. Zero-length locks never
+    /// conflict. Waiting for a lock is not implemented.
+    pub fn lock_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (handle, event, apc, iosb, offset, length, fail_now, exclusive) =
+            (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6), f.arg(8) as u8 != 0, f.arg(9) as u8 != 0);
+        if event != 0 || apc != 0 {
+            return Err(self.not_implemented(format_args!("NtLockFile with event or APC")));
+        }
+        let file = self.file_object(handle)?;
+        let (offset, length) = Self::range(offset, length)?;
+        let owner = Arc::as_ptr(&file) as usize;
+        let conflict = self.locks.iter().any(|l| l.overlaps(&file.path, offset, length) && (exclusive || (l.exclusive && l.owner != owner)));
+        if conflict {
+            if !fail_now {
+                return Err(self.not_implemented(format_args!("NtLockFile waiting for a lock")));
+            }
+            return Err(STATUS_LOCK_NOT_GRANTED);
+        }
+        self.locks.push(ByteLock { path: file.path.clone(), owner, offset, length, exclusive });
+        crate::syscalls::complete_ok(iosb);
+        Ok(())
+    }
+
+    /// NtUnlockFile(FileHandle, *IoStatusBlock, *ByteOffset, *Length, Key): release
+    /// a lock this file object holds over exactly that range.
+    pub fn unlock_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (handle, iosb, offset, length) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3));
+        let file = self.file_object(handle)?;
+        let (offset, length) = Self::range(offset, length)?;
+        let owner = Arc::as_ptr(&file) as usize;
+        // A range locked both exclusive and shared takes two unlocks; the exclusive
+        // lock goes first.
+        let mine = |l: &&ByteLock| l.owner == owner && l.offset == offset && l.length == length;
+        let index = self.locks.iter().position(|l| mine(&l) && l.exclusive).or_else(|| self.locks.iter().position(|l| mine(&l)));
+        let Some(index) = index else { return Err(STATUS_RANGE_NOT_LOCKED) };
+        self.locks.remove(index);
+        crate::syscalls::complete_ok(iosb);
+        Ok(())
+    }
+
+    /// Drop every lock a closing file object holds.
+    pub fn release_locks(&mut self, file: &File) {
+        let owner = file as *const File as usize;
+        self.locks.retain(|l| l.owner != owner);
+    }
+
+    fn range(offset: u64, length: u64) -> Result<(u64, u64), NTSTATUS> {
+        if offset == 0 || length == 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        // SAFETY: guest pointers; see the syscalls module note on validation.
+        let (o, l) = unsafe { (core::ptr::read_unaligned(offset as *const i64), core::ptr::read_unaligned(length as *const i64)) };
+        if o < 0 || l < 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        Ok((o as u64, l as u64))
+    }
+
+    /// NtQueryVolumeInformationFile(FileHandle, *IoStatusBlock, *FsInformation,
+    /// Length, FsInformationClass). FileFsDeviceInformation only: what kind of
+    /// device the handle is on, which GetFileType reports.
+    pub fn query_volume_information_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (handle, iosb, info, length, class) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3) as usize, f.arg(4) as i32);
+        if class != FileFsDeviceInformation {
+            return Err(self.not_implemented(format_args!("NtQueryVolumeInformationFile class {class}")));
+        }
+        let device = match self.handles.get(handle) {
+            Some(Object::Std(stream)) => match self.platform.std_kind(stream) {
+                StreamKind::Console => FILE_DEVICE_CONSOLE,
+                StreamKind::Pipe => FILE_DEVICE_NAMED_PIPE,
+                StreamKind::File => FILE_DEVICE_DISK,
+                StreamKind::Other => FILE_DEVICE_NULL,
+            },
+            Some(Object::File(_) | Object::Directory(_)) => FILE_DEVICE_DISK,
+            Some(_) => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+            None => return Err(STATUS_INVALID_HANDLE),
+        };
+        let size = size_of::<FILE_FS_DEVICE_INFORMATION>();
+        if length < size {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        // SAFETY: guest pointers; see the syscalls module note on validation.
+        unsafe {
+            core::ptr::write_unaligned(info as *mut FILE_FS_DEVICE_INFORMATION, FILE_FS_DEVICE_INFORMATION { DeviceType: device, Characteristics: 0 });
+            crate::syscalls::complete(iosb, STATUS_SUCCESS, size);
+        }
+        Ok(())
+    }
+
     /// Find a Windows name on the host.
     pub fn resolve(&self, name: &[u16]) -> Result<Resolved, NTSTATUS> {
         let name = String::from_utf16(name).map_err(|_| STATUS_OBJECT_NAME_INVALID)?;
-        let name = name.strip_prefix("\\??\\").unwrap_or(&name);
-        if name.contains(':') || name.starts_with('\\') || name.starts_with('/') {
-            return Err(self.not_implemented(format_args!("file name {name:?}: drive letters and absolute paths arrive with the C: prefix (M7)")));
+        let name = Self::drive_relative(&name)?;
+        if name.starts_with("\\\\") || name.starts_with("//") {
+            return Err(self.not_implemented(format_args!("UNC name {name:?}")));
+        }
+        // After the drive, a colon names a stream ("file:stream"); a component that
+        // is only a stream name, such as ":memory:", is invalid.
+        if name.split(['\\', '/']).any(|c| c.starts_with(':')) {
+            return Err(STATUS_OBJECT_NAME_INVALID);
+        }
+        if name.contains(':') {
+            return Err(self.not_implemented(format_args!("file name {name:?}: alternate data streams")));
         }
         let mut parts: Vec<&str> = Vec::new();
         for part in name.split(['\\', '/']) {
             match part {
                 "" | "." => {}
-                ".." if parts.last().is_some_and(|p| *p != "..") => {
+                // The root's parent is the root.
+                ".." => {
                     parts.pop();
                 }
                 _ => {
@@ -170,12 +319,7 @@ impl<P: Platform> Nt<P> {
         let mut host = String::new();
         for (i, part) in parts.iter().enumerate() {
             let last = i == parts.len() - 1;
-            let found = if *part == ".." {
-                let path = join(&host, "..");
-                self.platform.file_info(&path).ok().map(|info| (path, info))
-            } else {
-                self.find(&host, part)?
-            };
+            let found = self.find(&host, part)?;
             match found {
                 Some((path, info)) if last => return Ok(Resolved { host: path, info: Some(info) }),
                 Some((path, info)) if info.directory => host = path,
@@ -184,6 +328,18 @@ impl<P: Platform> Nt<P> {
             }
         }
         unreachable!("the loop returns at the last component")
+    }
+
+    /// The part of a name after `\??\C:`, or a relative name as it is. Other drives
+    /// do not exist.
+    fn drive_relative(name: &str) -> Result<&str, NTSTATUS> {
+        let Some(rest) = name.strip_prefix("\\??\\") else { return Ok(name) };
+        let drive = abi::DRIVE_ROOT.as_bytes()[0];
+        match rest.as_bytes() {
+            [d, b':', ..] if d.eq_ignore_ascii_case(&drive) => Ok(&rest[2..]),
+            [_, b':', ..] => Err(STATUS_OBJECT_PATH_NOT_FOUND),
+            _ => Err(STATUS_OBJECT_NAME_INVALID),
+        }
     }
 
     /// Find `name` in the host directory `parent`: exactly, then without regard to case.
@@ -239,7 +395,9 @@ impl<P: Platform> Nt<P> {
     }
 
     fn open(&mut self, out: u64, access: u32, attributes: u64, iosb: u64, disposition: u32, options: u32) -> Result<(), NTSTATUS> {
-        let known = FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT;
+        // Caching hints are accepted and ignored.
+        let hints = FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY | FILE_RANDOM_ACCESS | FILE_NO_INTERMEDIATE_BUFFERING;
+        let known = FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT | hints;
         if options & !known != 0 {
             return Err(self.not_implemented(format_args!("NtCreateFile options {options:#x}")));
         }
@@ -581,6 +739,7 @@ mod tests {
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE_IF};
     use windows_sys::Win32::Foundation::{
+        STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED,
         NTSTATUS, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_IMPLEMENTED, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_INVALID,
         STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SUCCESS, UNICODE_STRING,
     };
@@ -657,5 +816,60 @@ mod tests {
         assert!(m("?.dat", "a.dat") && !m("?.dat", "ab.dat"));
         assert!(m("a*b*c", "aXXbYYc") && !m("a*b*c", "aXXbYY"));
         assert!(m("ABC", "abc") && !m("abc", "abcd"));
+    }
+
+    /// NtCreateFile for an existing file, returning its handle.
+    fn open_existing(nt: &mut Nt<MockPlatform>, name: &str) -> u64 {
+        let text = wide(name);
+        let us = UNICODE_STRING { Length: 2 * text.len() as u16, MaximumLength: 2 * text.len() as u16, Buffer: text.as_ptr().cast_mut() };
+        let oa = OBJECT_ATTRIBUTES { Length: core::mem::size_of::<OBJECT_ATTRIBUTES>() as u32, ObjectName: &us, ..unsafe { core::mem::zeroed() } };
+        let mut handle = 0u64;
+        let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+        let args = vec![&mut handle as *mut _ as u64, 0xc000_0000, &oa as *const _ as u64, &mut iosb as *mut _ as u64, 0, 0, 0, FILE_OPEN as u64, 0];
+        assert_eq!(crate::syscalls::tests_status(nt.create_file(&Call { args, ..Call::default() })), STATUS_SUCCESS);
+        handle
+    }
+
+    fn lock(nt: &mut Nt<MockPlatform>, handle: u64, offset: i64, length: i64, exclusive: bool) -> NTSTATUS {
+        let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+        let args = vec![handle, 0, 0, 0, &mut iosb as *mut _ as u64, &offset as *const _ as u64, &length as *const _ as u64, 0, 1, u64::from(exclusive)];
+        crate::syscalls::tests_status(nt.lock_file(&Call { args, ..Call::default() }))
+    }
+
+    fn unlock(nt: &mut Nt<MockPlatform>, handle: u64, offset: i64, length: i64) -> NTSTATUS {
+        let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+        let args = vec![handle, &mut iosb as *mut _ as u64, &offset as *const _ as u64, &length as *const _ as u64, 0];
+        crate::syscalls::tests_status(nt.unlock_file(&Call { args, ..Call::default() }))
+    }
+
+    #[test]
+    fn byte_range_locks_follow_windows_rules() {
+        let (mut nt, _) = nt();
+        let (a, b) = (open_existing(&mut nt, "docs\\report.txt"), open_existing(&mut nt, "\\??\\C:\\Docs\\REPORT.txt"));
+        assert_eq!(lock(&mut nt, a, 10, 10, false), STATUS_SUCCESS);
+        assert_eq!(lock(&mut nt, b, 15, 10, false), STATUS_SUCCESS, "shared locks share");
+        assert_eq!(lock(&mut nt, b, 0, 11, true), STATUS_LOCK_NOT_GRANTED, "exclusive over a shared lock");
+        assert_eq!(lock(&mut nt, a, 0, 10, true), STATUS_SUCCESS, "adjacent ranges do not overlap");
+        assert_eq!(lock(&mut nt, a, 5, 0, true), STATUS_SUCCESS, "zero length never conflicts");
+        assert_eq!(lock(&mut nt, a, 0, 5, false), STATUS_SUCCESS, "shared over its own exclusive lock");
+        assert_eq!(lock(&mut nt, b, 0, 5, false), STATUS_LOCK_NOT_GRANTED, "shared over another's exclusive lock");
+        assert_eq!(unlock(&mut nt, b, 0, 5), STATUS_RANGE_NOT_LOCKED);
+        assert_eq!(unlock(&mut nt, a, 0, 10), STATUS_SUCCESS);
+        assert_eq!(unlock(&mut nt, a, 0, 10), STATUS_RANGE_NOT_LOCKED);
+        // a still holds a shared lock on 0..5, so b cannot lock it exclusively until
+        // a's handle closes, which releases a's locks.
+        assert_eq!(lock(&mut nt, b, 0, 10, true), STATUS_LOCK_NOT_GRANTED);
+        assert_eq!(nt.close(a), STATUS_SUCCESS);
+        assert_eq!(lock(&mut nt, b, 0, 10, true), STATUS_SUCCESS);
+    }
+
+    #[test]
+    fn drive_c_is_the_working_directory() {
+        let (nt, _) = nt();
+        assert_eq!(resolve(&nt, "\\??\\C:\\docs\\report.txt").unwrap().host, "Docs/Report.TXT");
+        assert_eq!(resolve(&nt, "\\??\\c:\\..\\..\\Docs").unwrap().host, "Docs", ".. stops at the root");
+        assert_eq!(resolve(&nt, "\\??\\C:\\").unwrap().host, ".");
+        assert_eq!(resolve(&nt, "\\??\\D:\\x"), Err(STATUS_OBJECT_PATH_NOT_FOUND));
+        assert_eq!(resolve(&nt, "\\??\\nodrive"), Err(STATUS_OBJECT_NAME_INVALID));
     }
 }

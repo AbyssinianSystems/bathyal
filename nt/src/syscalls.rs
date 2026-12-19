@@ -61,6 +61,8 @@ pub struct Nt<P: Platform + 'static> {
     setup: ThreadSetup,
     /// Bumped after every change that could satisfy a wait; waiters block on it.
     generation: Arc<AtomicU32>,
+    /// Byte-range locks held through file objects.
+    pub(crate) locks: Vec<crate::files::ByteLock>,
 }
 
 impl<P: Platform> Nt<P> {
@@ -74,6 +76,7 @@ impl<P: Platform> Nt<P> {
             next_thread_id: thread::MAIN_THREAD_ID,
             setup: ThreadSetup::default(),
             generation: Arc::new(AtomicU32::new(0)),
+            locks: Vec::new(),
         }
     }
 
@@ -303,13 +306,14 @@ impl<P: Platform> Nt<P> {
     }
 
     /// NtClose(Handle)
-    fn close(&mut self, handle: u64) -> NTSTATUS {
+    pub(crate) fn close(&mut self, handle: u64) -> NTSTATUS {
         if handle == CURRENT_PROCESS || handle == abi::CURRENT_THREAD {
             return STATUS_SUCCESS;
         }
         match self.handles.remove(handle) {
             Some(Object::File(file)) => {
                 // The last reference: waits never hold files, so no other clone outlives this.
+                self.release_locks(&file);
                 if let Some(file) = Arc::into_inner(file) {
                     self.platform.close_file(file.host);
                 }
@@ -527,7 +531,9 @@ impl<P: Platform> Nt<P> {
     }
 
     /// NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
-    /// Length, ByteOffset, Key). Files only; standard input is not readable yet.
+    /// Length, ByteOffset, Key). Files and standard input. At the end of standard
+    /// input the status is STATUS_END_OF_FILE, as for a file; Windows reports
+    /// STATUS_PIPE_BROKEN when that input is a pipe.
     fn read_file(&mut self, f: &dyn SyscallFrame) -> NTSTATUS {
         let (handle, event, apc, iosb, buffer, length, offset) = (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6) as u32, f.arg(7));
         if event != 0 || apc != 0 {
@@ -535,7 +541,25 @@ impl<P: Platform> Nt<P> {
         }
         let file = match self.handles.get(handle) {
             Some(Object::File(file)) => file,
-            Some(Object::Std(_)) => return self.not_implemented(format_args!("NtReadFile from a standard stream")),
+            Some(Object::Std(stream)) if iosb != 0 && (buffer != 0 || length == 0) => {
+                if offset != 0 {
+                    return self.not_implemented(format_args!("NtReadFile from a standard stream with a byte offset"));
+                }
+                // SAFETY: guest pointer and length; see the module note on validation.
+                let buf = unsafe { guest_slice_mut(buffer, length as usize) };
+                let (status, read) = match self.platform.read_std(stream, buf) {
+                    Ok(0) if length != 0 => (windows_sys::Win32::Foundation::STATUS_END_OF_FILE, 0),
+                    Ok(n) => (STATUS_SUCCESS, n),
+                    Err(e) => {
+                        self.platform.log(format_args!("read_std: {e}"));
+                        (windows_sys::Win32::Foundation::STATUS_UNEXPECTED_IO_ERROR, 0)
+                    }
+                };
+                // SAFETY: guest pointer; see the module note on validation.
+                unsafe { complete(iosb, status, read) };
+                return status;
+            }
+            Some(Object::Std(_)) => return STATUS_INVALID_PARAMETER,
             Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
             None => return STATUS_INVALID_HANDLE,
         };
@@ -627,6 +651,13 @@ impl<P: Platform> Nt<P> {
             abi::NT_SET_INFORMATION_FILE => status(self.set_information_file(f)),
             abi::NT_QUERY_DIRECTORY_FILE => status(self.query_directory_file(f)),
             abi::NT_DELETE_FILE => status(self.delete_file(f)),
+            abi::NT_QUERY_SYSTEM_TIME => self.query_system_time(f),
+            abi::NT_QUERY_PERFORMANCE_COUNTER => self.query_performance_counter(f),
+            abi::NT_QUERY_SYSTEM_INFORMATION => self.query_system_information(f),
+            abi::NT_FLUSH_BUFFERS_FILE => status(self.flush_buffers_file(f)),
+            abi::NT_LOCK_FILE => status(self.lock_file(f)),
+            abi::NT_UNLOCK_FILE => status(self.unlock_file(f)),
+            abi::NT_QUERY_VOLUME_INFORMATION_FILE => status(self.query_volume_information_file(f)),
             abi::NT_SET_EVENT => status(self.set_event(f, true)),
             abi::NT_RESET_EVENT => status(self.set_event(f, false)),
             abi::NT_CREATE_MUTANT => status(self.create_mutant(f)),
@@ -845,6 +876,14 @@ pub(crate) unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
     }
     // SAFETY: the caller vouches for the guest range.
     unsafe { slice::from_raw_parts(addr as *const u8, len) }
+}
+
+/// Complete an I/O status block with success and no information, if there is one.
+pub(crate) fn complete_ok(iosb: u64) {
+    if iosb != 0 {
+        // SAFETY: guest pointer; see the module note on validation.
+        unsafe { complete(iosb, STATUS_SUCCESS, 0) };
+    }
 }
 
 pub(crate) unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {

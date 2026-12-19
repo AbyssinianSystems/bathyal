@@ -8,7 +8,7 @@ use core::fmt;
 use core::mem::size_of;
 
 use platform::{GuestEntry, Platform, StdStream};
-use windows_sys::Win32::Foundation::NTSTATUS;
+use windows_sys::Win32::Foundation::{NTSTATUS, UNICODE_STRING};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS};
 
@@ -87,10 +87,12 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     };
     let map = |vm: &mut AddressSpace, len: usize| allocate(vm, 0, len, MEM_RESERVE | MEM_COMMIT).map(|base| base as *mut u8);
 
-    // Process parameters: standard handles, image path and command line. Until the
-    // C: drive prefix exists (M7) both are just the executable's file name, quoted
-    // in the command line if it contains a space.
+    // Process parameters: standard handles, image path, command line and current
+    // directory. Until the C: drive prefix exists (M7) the first two are just the
+    // executable's file name, quoted in the command line if it contains a space, and
+    // the current directory is the root of drive C:, the host working directory.
     let image_path: alloc::vec::Vec<u16> = exe_name.encode_utf16().collect();
+    let current_directory: alloc::vec::Vec<u16> = abi::DRIVE_ROOT.encode_utf16().collect();
     let mut command_line = alloc::vec::Vec::new();
     let quote = exe_name.contains(' ');
     if quote {
@@ -101,7 +103,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         command_line.push(u16::from(b'"'));
     }
     let params_size = size_of::<RTL_USER_PROCESS_PARAMETERS>();
-    let strings_size = 2 * (image_path.len() + command_line.len() + 2);
+    let strings_size = 2 * (image_path.len() + command_line.len() + current_directory.len() + 3);
     let params = map(&mut vm, params_size + strings_size)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
     // SAFETY: fresh zeroed mapping with room for the struct and both strings, each
     // followed by a NUL (already zero).
@@ -117,6 +119,11 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
             field.MaximumLength = field.Length + 2;
             cursor = cursor.add(text.len() + 1);
         }
+        // CurrentDirectory.DosPath: a UNICODE_STRING over two pointer slots.
+        let dos_path = (&raw mut (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>();
+        core::ptr::copy_nonoverlapping(current_directory.as_ptr(), cursor, current_directory.len());
+        let length = (2 * current_directory.len()) as u16;
+        dos_path.write(UNICODE_STRING { Length: length, MaximumLength: length + 2, Buffer: cursor });
     }
 
     let peb = map(&mut vm, size_of::<PEB>())?.cast::<PEB>();

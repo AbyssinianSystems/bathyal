@@ -37,6 +37,13 @@ pub const NT_QUERY_INFORMATION_FILE: u32 = 0x001A;
 pub const NT_SET_INFORMATION_FILE: u32 = 0x001B;
 pub const NT_QUERY_DIRECTORY_FILE: u32 = 0x001C;
 pub const NT_DELETE_FILE: u32 = 0x001D;
+pub const NT_QUERY_SYSTEM_TIME: u32 = 0x001E;
+pub const NT_QUERY_PERFORMANCE_COUNTER: u32 = 0x001F;
+pub const NT_QUERY_SYSTEM_INFORMATION: u32 = 0x0020;
+pub const NT_FLUSH_BUFFERS_FILE: u32 = 0x0021;
+pub const NT_LOCK_FILE: u32 = 0x0022;
+pub const NT_UNLOCK_FILE: u32 = 0x0023;
+pub const NT_QUERY_VOLUME_INFORMATION_FILE: u32 = 0x0024;
 
 /// Most handles one wait takes (`MAXIMUM_WAIT_OBJECTS`, repeated here because this
 /// file has no dependencies).
@@ -133,6 +140,14 @@ pub struct StartBlock {
     pub count: u64,
     pub routines: [InitRoutine; MAX_INIT_ROUTINES],
 }
+
+/// Index into `RTL_USER_PROCESS_PARAMETERS.Reserved2` of `CurrentDirectory.DosPath`
+/// (offset 0x38), a UNICODE_STRING over two slots. Its handle at 0x48 is unused.
+pub const PARAMS_CURRENT_DIRECTORY_SLOT: usize = 5;
+
+/// The drive whose root is the host working directory, until the C: drive prefix
+/// (M7) gives each drive a directory of its own. It is the initial current directory.
+pub const DRIVE_ROOT: &str = "C:\\";
 
 /// Index into `TEB.Reserved1` of `ClientId` (TEB offset 0x40): the process id, then
 /// the thread id at the next slot.
