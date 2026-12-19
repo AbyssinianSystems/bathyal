@@ -20,6 +20,7 @@ mod rt;
 mod mem;
 mem_exports!();
 
+mod heap;
 mod seh;
 mod thread;
 
@@ -66,6 +67,13 @@ syscall_stub!(NtQueryInformationFile, abi::NT_QUERY_INFORMATION_FILE);
 syscall_stub!(NtSetInformationFile, abi::NT_SET_INFORMATION_FILE);
 syscall_stub!(NtQueryDirectoryFile, abi::NT_QUERY_DIRECTORY_FILE);
 syscall_stub!(NtDeleteFile, abi::NT_DELETE_FILE);
+syscall_stub!(NtQuerySystemTime, abi::NT_QUERY_SYSTEM_TIME);
+syscall_stub!(NtQueryPerformanceCounter, abi::NT_QUERY_PERFORMANCE_COUNTER);
+syscall_stub!(NtQuerySystemInformation, abi::NT_QUERY_SYSTEM_INFORMATION);
+syscall_stub!(NtFlushBuffersFile, abi::NT_FLUSH_BUFFERS_FILE);
+syscall_stub!(NtLockFile, abi::NT_LOCK_FILE);
+syscall_stub!(NtUnlockFile, abi::NT_UNLOCK_FILE);
+syscall_stub!(NtQueryVolumeInformationFile, abi::NT_QUERY_VOLUME_INFORMATION_FILE);
 syscall_stub!(BathyalCreateThread, abi::NT_BATHYAL_CREATE_THREAD);
 syscall_stub!(BathyalWaitOnAddress, abi::NT_BATHYAL_WAIT_ON_ADDRESS);
 syscall_stub!(BathyalWakeAddress, abi::NT_BATHYAL_WAKE_ADDRESS);
@@ -97,8 +105,12 @@ fn terminate(status: i32) -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
     thread::set_start_block(block);
-    // SAFETY: the host built the block; routines are code in loaded images.
+    // SAFETY: the host built the block; routines are code in loaded images. The PEB
+    // is mapped (gs:[0x60]); the process heap is set before any DLL runs.
     unsafe {
+        let peb: usize;
+        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
+        (*(peb as *mut windows_sys::Win32::System::Threading::PEB)).Reserved4[1] = heap::process_heap();
         let block = &*block;
         // DllMain's reserved argument is non-NULL for DLLs loaded at process start.
         let reserved = block as *const abi::StartBlock as usize;
@@ -109,8 +121,6 @@ pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock)
                 terminate(STATUS_DLL_INIT_FAILED);
             }
         }
-        let peb: usize;
-        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
         let entry: EntryFn = core::mem::transmute(block.exe_entry as usize);
         let code = entry(peb);
         terminate(code as i32)
@@ -141,6 +151,9 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         STATUS_INVALID_HANDLE | STATUS_OBJECT_TYPE_MISMATCH => ERROR_INVALID_HANDLE,
         STATUS_SEMAPHORE_LIMIT_EXCEEDED => ERROR_TOO_MANY_POSTS,
         STATUS_MUTANT_NOT_OWNED => ERROR_NOT_OWNER,
+        windows_sys::Win32::Foundation::STATUS_LOCK_NOT_GRANTED => windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION,
+        windows_sys::Win32::Foundation::STATUS_RANGE_NOT_LOCKED => windows_sys::Win32::Foundation::ERROR_NOT_LOCKED,
+        windows_sys::Win32::Foundation::STATUS_PIPE_BROKEN => windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE,
         STATUS_OBJECT_NAME_NOT_FOUND | STATUS_NO_SUCH_FILE => ERROR_FILE_NOT_FOUND,
         STATUS_OBJECT_PATH_NOT_FOUND => ERROR_PATH_NOT_FOUND,
         STATUS_OBJECT_NAME_COLLISION => ERROR_ALREADY_EXISTS,
