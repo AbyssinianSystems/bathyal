@@ -27,7 +27,14 @@ unsafe extern "system" {
     fn CreateThread(security: *const c_void, stack: usize, start: usize, argument: *mut c_void, flags: u32, id: *mut u32) -> HANDLE;
     fn ExitThread(code: u32) -> !;
     fn GetFileAttributesW(name: *const u16) -> u32;
+    fn GetFileAttributesExW(name: *const u16, level: i32, info: *mut c_void) -> i32;
+    fn GetFullPathNameW(name: *const u16, length: u32, buffer: *mut u16, file_part: *mut *mut u16) -> u32;
 }
+
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FILE_ATTRIBUTE_DATA};
+
+/// 1970-01-01 as a FILETIME.
+const UNIX_EPOCH_AS_FILETIME: i64 = 116_444_736_000_000_000;
 
 const FILE_ATTRIBUTE_READONLY: u32 = windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 const ENOENT: i32 = 2;
@@ -278,6 +285,119 @@ pub unsafe extern "C" fn _waccess(path: *const u16, mode: i32) -> i32 {
     0
 }
 
+/// msvcrt's `struct _stat64`.
+#[repr(C)]
+pub struct Stat64 {
+    dev: u32,
+    ino: u16,
+    mode: u16,
+    nlink: i16,
+    uid: i16,
+    gid: i16,
+    rdev: u32,
+    size: i64,
+    atime: i64,
+    mtime: i64,
+    ctime: i64,
+}
+
+const _: () = assert!(size_of::<Stat64>() == 56);
+
+const S_IFDIR: u16 = 0o040000;
+const S_IFREG: u16 = 0o100000;
+
+/// A file's status by name, as msvcrt reports it (tests/programs/crt_stat.c): read
+/// and write bits for everyone unless read-only, execute bits on directories and on
+/// .exe, .com, .bat and .cmd files, the drive number in `dev` and `rdev`, and
+/// FILETIMEs as Unix seconds. Wildcards and a trailing separator (except on a
+/// root) do not name a file.
+///
+/// # Safety
+/// `path` must be a NUL-terminated UTF-16 string; `buf` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wstat64(path: *const u16, buf: *mut Stat64) -> i32 {
+    // SAFETY: caller contract.
+    let name = unsafe { core::slice::from_raw_parts(path, crate::string::wcslen(path)) };
+    let separator = |c: u16| c == u16::from(b'\\') || c == u16::from(b'/');
+    let root = name.len() == 1 || (name.len() == 3 && name[1] == u16::from(b':'));
+    let bad = name.is_empty()
+        || name.iter().any(|&c| c == u16::from(b'*') || c == u16::from(b'?'))
+        || (name.last().is_some_and(|&c| separator(c)) && !root);
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA {
+        dwFileAttributes: 0,
+        ftCreationTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+        ftLastAccessTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+        ftLastWriteTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+        nFileSizeHigh: 0,
+        nFileSizeLow: 0,
+    };
+    // SAFETY: caller contract; `data` is the standard level's struct.
+    if bad || unsafe { GetFileAttributesExW(path, 0, (&mut data as *mut WIN32_FILE_ATTRIBUTE_DATA).cast()) } == 0 {
+        set_errno(ENOENT);
+        return -1;
+    }
+    let directory = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let mut mode = if directory { S_IFDIR | 0o555 } else { S_IFREG | 0o444 };
+    if data.dwFileAttributes & FILE_ATTRIBUTE_READONLY == 0 {
+        mode |= 0o222;
+    }
+    let lower = |c: u16| if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) { c + 32 } else { c };
+    let executable = [".exe", ".com", ".bat", ".cmd"].iter().any(|ext| {
+        name.len() >= 4 && name[name.len() - 4..].iter().zip(ext.bytes()).all(|(&c, e)| lower(c) == u16::from(e))
+    });
+    if !directory && executable {
+        mode |= 0o111;
+    }
+    // The drive number (A: is 0) of the full path; 0 for others, such as UNC names.
+    let mut full = [0u16; 262];
+    // SAFETY: `full` holds 262 units.
+    let n = unsafe { GetFullPathNameW(path, full.len() as u32, full.as_mut_ptr(), ptr::null_mut()) } as usize;
+    let drive = if n >= 2 && full[1] == u16::from(b':') { u32::from(lower(full[0]).wrapping_sub(u16::from(b'a'))) } else { 0 };
+    let seconds = |t: FILETIME| ((i64::from(t.dwHighDateTime) << 32 | i64::from(t.dwLowDateTime)) - UNIX_EPOCH_AS_FILETIME).div_euclid(10_000_000);
+    // SAFETY: caller contract.
+    unsafe {
+        *buf = Stat64 {
+            dev: drive,
+            ino: 0,
+            mode,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: drive,
+            size: i64::from(data.nFileSizeHigh) << 32 | i64::from(data.nFileSizeLow),
+            atime: seconds(data.ftLastAccessTime),
+            mtime: seconds(data.ftLastWriteTime),
+            ctime: seconds(data.ftCreationTime),
+        };
+    }
+    0
+}
+
+/// Narrow names are ASCII until code pages exist.
+///
+/// # Safety
+/// `path` must be a NUL-terminated string; `buf` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _stat64(path: *const u8, buf: *mut Stat64) -> i32 {
+    let mut wide = [0u16; 261];
+    for (i, w) in wide.iter_mut().enumerate() {
+        // SAFETY: caller contract; stops at the NUL.
+        let b = unsafe { *path.add(i) };
+        if b >= 0x80 {
+            not_implemented("msvcrt._stat64: a name beyond ASCII");
+            set_errno(EINVAL);
+            return -1;
+        }
+        *w = u16::from(b);
+        if b == 0 {
+            // SAFETY: `wide` is NUL-terminated.
+            return unsafe { _wstat64(wide.as_ptr(), buf) };
+        }
+    }
+    set_errno(ENOENT);
+    -1
+}
+
 /// Narrow names are ASCII until code pages exist.
 ///
 /// # Safety
@@ -333,8 +453,6 @@ unsupported! {
     _wunlink(path: *const u16) -> i32 = -1;
     _wmkdir(path: *const u16) -> i32 = -1;
     _wchmod(path: *const u16, mode: i32) -> i32 = -1;
-    _stat64(path: *const u8, buf: *mut c_void) -> i32 = -1;
-    _wstat64(path: *const u16, buf: *mut c_void) -> i32 = -1;
     _fstat64(fd: i32, buf: *mut c_void) -> i32 = -1;
     _findfirst64(pattern: *const u8, data: *mut c_void) -> isize = -1;
     _findnext64(handle: isize, data: *mut c_void) -> i32 = -1;
