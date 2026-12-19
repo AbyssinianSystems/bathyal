@@ -471,16 +471,24 @@ fn section_and_header_protections() {
 }
 
 #[test]
-fn rejects_files_that_are_not_x64_pe() {
+fn rejects_files_that_are_not_x64_or_x86_pe() {
     let good = Image::exe().build();
 
     let mut not_mz = good.clone();
     not_mz[0] = b'X';
     let mut wrong_machine = good.clone();
-    put(&mut wrong_machine, 0x44, 0x014cu16); // i386
+    put(&mut wrong_machine, 0x44, 0xaa64u16); // ARM64
+    // An i386 machine with a PE32+ optional header.
+    let mut bad_magic = good.clone();
+    put(&mut bad_magic, 0x44, 0x014cu16);
     let truncated = good[..0x60].to_vec();
 
-    for (bytes, want) in [(not_mz, PeError::NotPe), (wrong_machine, PeError::WrongMachine(0x014c)), (truncated, PeError::Truncated)] {
+    for (bytes, want) in [
+        (not_mz, PeError::NotPe),
+        (wrong_machine, PeError::WrongMachine(0xaa64)),
+        (bad_magic, PeError::BadMagic),
+        (truncated, PeError::Truncated),
+    ] {
         let platform = MockPlatform::default();
         let dlls = Dlls::default();
         let mut loader = Loader::new(&platform, &dlls);

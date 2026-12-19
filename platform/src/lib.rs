@@ -221,6 +221,10 @@ pub trait Platform: Sync {
     /// exactly there or fail without disturbing existing mappings.
     fn map(&self, at: Option<usize>, len: usize, prot: Protection) -> Result<*mut u8>;
 
+    /// Map `len` bytes of zeroed memory with `prot` wherever the host has room, with
+    /// the whole range below `limit`. For 32-bit processes, which must stay below 2 GB.
+    fn map_below(&self, limit: usize, len: usize, prot: Protection) -> Result<*mut u8>;
+
     /// Change the protection of a range previously returned by [`Platform::map`].
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()>;
 

@@ -456,6 +456,31 @@ impl LinuxPlatform {
     }
 }
 
+/// Free gaps in the host address space below `limit`, lowest first, from
+/// /proc/self/maps.
+fn free_ranges_below(limit: usize) -> Vec<(usize, usize)> {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let mut gaps = Vec::new();
+    // Windows' lowest user address; Linux usually refuses lower ones too.
+    let mut next = 0x10000;
+    for line in maps.lines() {
+        let Some((range, _)) = line.split_once(' ') else { continue };
+        let Some((start, end)) = range.split_once('-') else { continue };
+        let (Ok(start), Ok(end)) = (usize::from_str_radix(start, 16), usize::from_str_radix(end, 16)) else { continue };
+        if start >= limit {
+            break;
+        }
+        if start > next {
+            gaps.push((next, start));
+        }
+        next = next.max(end);
+    }
+    if next < limit {
+        gaps.push((next, limit));
+    }
+    gaps
+}
+
 impl Platform for LinuxPlatform {
     fn page_size(&self) -> usize {
         // SAFETY: sysconf has no preconditions.
@@ -482,6 +507,19 @@ impl Platform for LinuxPlatform {
             }
         }
         Ok(p.cast())
+    }
+
+    fn map_below(&self, limit: usize, len: usize, prot: Protection) -> Result<*mut u8> {
+        // Lowest fit first, as Windows allocates. Another thread may take a gap
+        // between reading the map and mapping; then try the next one.
+        for (start, end) in free_ranges_below(limit) {
+            if end - start >= len {
+                if let Ok(p) = self.map(Some(start), len, prot) {
+                    return Ok(p);
+                }
+            }
+        }
+        Err(errno_error(libc::ENOMEM))
     }
 
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()> {

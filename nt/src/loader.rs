@@ -3,6 +3,9 @@
 //! other loaded images, and sets section protections.
 //!
 //! Milestone 1 scope: 64-bit images, imports by name or ordinal, DIR64 relocations.
+//! Milestone 4 adds 32-bit images (HIGHLOW relocations, 32-bit thunks and TLS
+//! directory), loaded below 2 GB for WoW64. A process's images all share the
+//! executable's machine.
 //! Also records what process start needs: initialization order (dependencies
 //! first), each image's TLS directory, and the executable's stack reserve.
 //! Forwarded exports are followed to the DLL they name. Not yet: delay imports.
@@ -20,15 +23,19 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::SystemServices::{
     IMAGE_BASE_RELOCATION, IMAGE_EXPORT_DIRECTORY, IMAGE_IMPORT_DESCRIPTOR, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
-    IMAGE_TLS_DIRECTORY64,
+    IMAGE_REL_BASED_HIGHLOW, IMAGE_TLS_DIRECTORY32, IMAGE_TLS_DIRECTORY64, IMAGE_TLS_DIRECTORY64_0,
 };
 
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_WRITECOPY};
 
-use crate::pe::{PeError, PeFile};
+use crate::pe::{Machine, PeError, PeFile};
 use crate::vm::host_protection;
 
-use windows_sys::Win32::System::SystemServices::IMAGE_ORDINAL_FLAG64 as ORDINAL_FLAG;
+use windows_sys::Win32::System::SystemServices::{IMAGE_ORDINAL_FLAG32, IMAGE_ORDINAL_FLAG64};
+
+/// Where a 32-bit process's memory must end: 2 GB, as for an x86 image without
+/// /LARGEADDRESSAWARE.
+pub const WOW64_LIMIT: usize = 0x8000_0000;
 
 /// Supplies DLL images by name. The runner implements this over Bathyal's guest DLLs.
 pub trait ImageSource {
@@ -48,7 +55,7 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadImage(name, e) => write!(f, "{name}: not a valid x64 PE image ({e:?})"),
+            Self::BadImage(name, e) => write!(f, "{name}: not a valid PE image ({e:?})"),
             Self::DllNotFound(name) => write!(f, "DLL not found: {name}"),
             Self::EntryPointNotFound { dll, name } => write!(f, "entry point {name} not found in {dll}"),
             Self::Unsupported(what) => write!(f, "not implemented: {what}"),
@@ -72,6 +79,7 @@ pub struct Module {
     pub stack_reserve: u64,
     /// Each page's Windows protection, as set after loading.
     pub page_protect: Vec<u32>,
+    machine: Machine,
     export_rva: u32,
     export_size: u32,
 }
@@ -98,21 +106,44 @@ impl Module {
         Ok(rva)
     }
 
+    /// A pointer-sized value at `rva`.
+    fn read_pointer(&self, rva: u64) -> Result<u64, LoadError> {
+        match self.machine {
+            Machine::Amd64 => self.read(rva),
+            Machine::I386 => self.read::<u32>(rva).map(u64::from),
+        }
+    }
+
     fn read_tls(&self, rva: u32) -> Result<Tls, LoadError> {
-        let dir: IMAGE_TLS_DIRECTORY64 = self.read(rva.into())?;
+        let dir: IMAGE_TLS_DIRECTORY64 = match self.machine {
+            Machine::Amd64 => self.read(rva.into())?,
+            Machine::I386 => {
+                let d: IMAGE_TLS_DIRECTORY32 = self.read(rva.into())?;
+                IMAGE_TLS_DIRECTORY64 {
+                    StartAddressOfRawData: d.StartAddressOfRawData.into(),
+                    EndAddressOfRawData: d.EndAddressOfRawData.into(),
+                    AddressOfIndex: d.AddressOfIndex.into(),
+                    AddressOfCallBacks: d.AddressOfCallBacks.into(),
+                    SizeOfZeroFill: d.SizeOfZeroFill,
+                    // SAFETY: both members of the union are the same u32.
+                    Anonymous: IMAGE_TLS_DIRECTORY64_0 { Characteristics: unsafe { d.Anonymous.Characteristics } },
+                }
+            }
+        };
+        let pointer = self.machine.pointer_size();
         let raw_len = dir.EndAddressOfRawData.checked_sub(dir.StartAddressOfRawData).ok_or_else(|| self.truncated())?;
         let raw_start = if raw_len == 0 { 0 } else { self.base + self.rva_of(dir.StartAddressOfRawData, raw_len as usize)? as usize };
         let index_address = if dir.AddressOfIndex == 0 { 0 } else { self.base + self.rva_of(dir.AddressOfIndex, 4)? as usize };
         let mut callbacks = Vec::new();
         if dir.AddressOfCallBacks != 0 {
-            let mut rva = self.rva_of(dir.AddressOfCallBacks, 8)?;
+            let mut rva = self.rva_of(dir.AddressOfCallBacks, pointer)?;
             loop {
-                let callback: u64 = self.read(rva)?;
+                let callback = self.read_pointer(rva)?;
                 if callback == 0 {
                     break;
                 }
                 callbacks.push(self.base + self.rva_of(callback, 1)? as usize);
-                rva += 8;
+                rva += pointer as u64;
             }
         }
         Ok(Tls { raw_start, raw_end: raw_start + raw_len as usize, zero_fill: dir.SizeOfZeroFill as usize, index_address, callbacks })
@@ -216,6 +247,8 @@ impl fmt::Display for Import {
 pub struct Loader<'a, P: Platform> {
     platform: &'a P,
     source: &'a dyn ImageSource,
+    /// The executable's machine, which every DLL must share; `None` before it loads.
+    pub machine: Option<Machine>,
     pub modules: Vec<Module>,
     /// Module indexes in initialization order: every module after its imports.
     pub init_order: Vec<usize>,
@@ -223,7 +256,7 @@ pub struct Loader<'a, P: Platform> {
 
 impl<'a, P: Platform> Loader<'a, P> {
     pub fn new(platform: &'a P, source: &'a dyn ImageSource) -> Self {
-        Self { platform, source, modules: Vec::new(), init_order: Vec::new() }
+        Self { platform, source, machine: None, modules: Vec::new(), init_order: Vec::new() }
     }
 
     /// Load the main executable and, recursively, everything it imports.
@@ -272,14 +305,28 @@ impl<'a, P: Platform> Loader<'a, P> {
 
     fn load(&mut self, name: &str, bytes: &[u8]) -> Result<usize, LoadError> {
         let pe = PeFile::parse(bytes).map_err(|e| LoadError::BadImage(name.into(), e))?;
+        match self.machine {
+            None => self.machine = Some(pe.machine),
+            Some(m) if m != pe.machine => {
+                return Err(LoadError::Unsupported(alloc::format!("{name}: {:?} image in a {m:?} process", pe.machine)));
+            }
+            Some(_) => {}
+        }
         let page = self.platform.page_size();
         let size = align_up(pe.optional.SizeOfImage as usize, page);
         let preferred = pe.optional.ImageBase as usize;
+        let limit = (pe.machine == Machine::I386).then_some(WOW64_LIMIT);
+        let fits = |base: usize| limit.is_none_or(|l| base.checked_add(size).is_some_and(|end| end <= l));
 
-        let base = match self.platform.map(Some(preferred), size, Protection::ReadWrite) {
+        let at_preferred = if fits(preferred) { self.platform.map(Some(preferred), size, Protection::ReadWrite) } else { Err(platform::Error::new(platform::ErrorKind::Other, 0)) };
+        let base = match at_preferred {
             Ok(p) => p as usize,
             Err(_) if pe.file_header.Characteristics & IMAGE_FILE_RELOCS_STRIPPED == 0 => {
-                self.platform.map(None, size, Protection::ReadWrite).map_err(|e| LoadError::Map(name.into(), e))? as usize
+                let mapped = match limit {
+                    Some(l) => self.platform.map_below(l, size, Protection::ReadWrite),
+                    None => self.platform.map(None, size, Protection::ReadWrite),
+                };
+                mapped.map_err(|e| LoadError::Map(name.into(), e))? as usize
             }
             Err(e) => return Err(LoadError::Map(name.into(), e)),
         };
@@ -305,9 +352,16 @@ impl<'a, P: Platform> Loader<'a, P> {
         if base != preferred {
             self.relocate(name, &pe, base, size)?;
             // Record the actual base in the mapped optional header, as Windows does.
-            let image_base_field = pe.optional_offset + core::mem::offset_of!(windows_sys::Win32::System::Diagnostics::Debug::IMAGE_OPTIONAL_HEADER64, ImageBase);
-            // SAFETY: inside the mapped headers.
-            unsafe { ptr::write_unaligned((base + image_base_field) as *mut u64, base as u64) };
+            let (field, width) = pe.image_base_field();
+            if field + width <= headers {
+                // SAFETY: inside the mapped headers.
+                unsafe {
+                    match width {
+                        8 => ptr::write_unaligned((base + field) as *mut u64, base as u64),
+                        _ => ptr::write_unaligned((base + field) as *mut u32, base as u32),
+                    }
+                }
+            }
         }
 
         let export = pe.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
@@ -321,6 +375,7 @@ impl<'a, P: Platform> Loader<'a, P> {
             tls: None,
             stack_reserve: pe.optional.SizeOfStackReserve,
             page_protect: Vec::new(),
+            machine: pe.machine,
             export_rva: export.map_or(0, |d| d.VirtualAddress),
             export_size: export.map_or(0, |d| d.Size),
         });
@@ -363,10 +418,15 @@ impl<'a, P: Platform> Loader<'a, P> {
                 let target = block.VirtualAddress as usize + (entry & 0xfff) as usize;
                 match kind {
                     IMAGE_REL_BASED_ABSOLUTE => {}
-                    IMAGE_REL_BASED_DIR64 if target + 8 <= size => {
+                    IMAGE_REL_BASED_DIR64 if pe.machine == Machine::Amd64 && target + 8 <= size => {
                         let p = (base + target) as *mut u64;
                         // SAFETY: bounds checked against the image size.
                         unsafe { ptr::write_unaligned(p, ptr::read_unaligned(p).wrapping_add(delta)) };
+                    }
+                    IMAGE_REL_BASED_HIGHLOW if pe.machine == Machine::I386 && target + 4 <= size => {
+                        let p = (base + target) as *mut u32;
+                        // SAFETY: bounds checked against the image size.
+                        unsafe { ptr::write_unaligned(p, ptr::read_unaligned(p).wrapping_add(delta as u32)) };
                     }
                     _ => return Err(LoadError::Unsupported(alloc::format!("{name}: relocation type {kind}"))),
                 }
@@ -393,13 +453,18 @@ impl<'a, P: Platform> Loader<'a, P> {
                 0 => desc.FirstThunk,
                 rva => rva,
             };
+            let pointer = pe.machine.pointer_size() as u64;
+            let ordinal_flag = match pe.machine {
+                Machine::Amd64 => IMAGE_ORDINAL_FLAG64,
+                Machine::I386 => u64::from(IMAGE_ORDINAL_FLAG32),
+            };
             let mut i = 0;
             loop {
-                let thunk: u64 = self.modules[index].read(u64::from(lookup) + 8 * i)?;
+                let thunk = self.modules[index].read_pointer(u64::from(lookup) + pointer * i)?;
                 if thunk == 0 {
                     break;
                 }
-                let import = if thunk & ORDINAL_FLAG != 0 {
+                let import = if thunk & ordinal_flag != 0 {
                     Import::Ordinal(thunk as u16)
                 } else {
                     // IMAGE_IMPORT_BY_NAME: a u16 hint, then the name.
@@ -407,9 +472,15 @@ impl<'a, P: Platform> Loader<'a, P> {
                     Import::Name(String::from_utf8_lossy(name).into_owned())
                 };
                 let address = self.resolve(dep, import)?;
-                let slot = self.modules[index].range(u64::from(desc.FirstThunk) + 8 * i, 8)? as *mut u64;
-                // SAFETY: checked inside the mapped image, still writable here.
-                unsafe { ptr::write_unaligned(slot, address as u64) };
+                let slot = self.modules[index].range(u64::from(desc.FirstThunk) + pointer * i, pointer as usize)?;
+                // SAFETY: checked inside the mapped image, still writable here. A 32-bit
+                // process's images all lie below 2 GB, so the address fits.
+                unsafe {
+                    match pe.machine {
+                        Machine::Amd64 => ptr::write_unaligned(slot as *mut u64, address as u64),
+                        Machine::I386 => ptr::write_unaligned(slot as *mut u32, address as u32),
+                    }
+                }
                 i += 1;
             }
             offset += core::mem::size_of::<IMAGE_IMPORT_DESCRIPTOR>() as u64;

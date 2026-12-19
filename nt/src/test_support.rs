@@ -134,6 +134,11 @@ impl Platform for MockPlatform {
         Ok(p)
     }
 
+    fn map_below(&self, _limit: usize, len: usize, prot: Protection) -> platform::Result<*mut u8> {
+        // Host heap addresses: tests do not run 32-bit code.
+        self.map(None, len, prot)
+    }
+
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> platform::Result<()> {
         self.protects.borrow_mut().push((addr as usize, len, prot));
         Ok(())

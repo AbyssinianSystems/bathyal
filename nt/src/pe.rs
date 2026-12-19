@@ -3,25 +3,53 @@
 //!
 //! Structure layouts come from windows-sys (windows-rs metadata). Reads are unaligned
 //! and bounds-checked against the file, since the file is untrusted input.
+//!
+//! x64 (PE32+) and x86 (PE32) images both parse into the PE32+ optional header: the
+//! PE32 fields widen one for one, and its BaseOfData, which PE32+ lacks, is dropped.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::ptr;
 
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    IMAGE_DATA_DIRECTORY, IMAGE_FILE_HEADER, IMAGE_NT_HEADERS64, IMAGE_NT_OPTIONAL_HDR64_MAGIC, IMAGE_OPTIONAL_HEADER64,
-    IMAGE_SECTION_HEADER,
+    IMAGE_DATA_DIRECTORY, IMAGE_FILE_HEADER, IMAGE_NT_HEADERS64, IMAGE_NT_OPTIONAL_HDR32_MAGIC, IMAGE_NT_OPTIONAL_HDR64_MAGIC,
+    IMAGE_OPTIONAL_HEADER32, IMAGE_OPTIONAL_HEADER64, IMAGE_SECTION_HEADER,
 };
 use windows_sys::Win32::System::SystemServices::{IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_NT_SIGNATURE};
 
-use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
+use windows_sys::Win32::System::SystemInformation::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeError {
     Truncated,
     NotPe,
-    Not64Bit,
+    /// The optional header's magic does not match the machine.
+    BadMagic,
     WrongMachine(u16),
+}
+
+/// The processor an image is built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Machine {
+    /// x64, PE32+.
+    Amd64,
+    /// x86, PE32: runs under WoW64 (`docs/wow64.md`).
+    I386,
+}
+
+impl Machine {
+    /// Bytes in a pointer: import thunks, TLS directory fields.
+    pub fn pointer_size(self) -> usize {
+        match self {
+            Self::Amd64 => 8,
+            Self::I386 => 4,
+        }
+    }
+}
+
+/// The machine `bytes` is built for, from its headers alone.
+pub fn machine(bytes: &[u8]) -> Result<Machine, PeError> {
+    PeFile::parse(bytes).map(|pe| pe.machine)
 }
 
 /// Read a `T` from `bytes` at `offset`, if it fits.
@@ -34,9 +62,11 @@ pub fn read<T: Copy>(bytes: &[u8], offset: usize) -> Result<T, PeError> {
     Ok(unsafe { ptr::read_unaligned(bytes.as_ptr().add(offset).cast::<T>()) })
 }
 
-/// A parsed PE32+ file.
+/// A parsed PE32 or PE32+ file.
 pub struct PeFile {
+    pub machine: Machine,
     pub file_header: IMAGE_FILE_HEADER,
+    /// A PE32 image's optional header, widened.
     pub optional: IMAGE_OPTIONAL_HEADER64,
     pub sections: Vec<IMAGE_SECTION_HEADER>,
     /// File offset of the optional header, so the mapped copy can be patched.
@@ -55,15 +85,18 @@ impl PeFile {
             return Err(PeError::NotPe);
         }
         let file_header: IMAGE_FILE_HEADER = read(bytes, nt_offset + 4)?;
-        if file_header.Machine != IMAGE_FILE_MACHINE_AMD64 {
-            return Err(PeError::WrongMachine(file_header.Machine));
-        }
+        let machine = match file_header.Machine {
+            IMAGE_FILE_MACHINE_AMD64 => Machine::Amd64,
+            IMAGE_FILE_MACHINE_I386 => Machine::I386,
+            other => return Err(PeError::WrongMachine(other)),
+        };
         let optional_offset = nt_offset + 4 + size_of::<IMAGE_FILE_HEADER>();
         let magic: u16 = read(bytes, optional_offset)?;
-        if magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC {
-            return Err(PeError::Not64Bit);
-        }
-        let optional: IMAGE_OPTIONAL_HEADER64 = read(bytes, optional_offset)?;
+        let optional = match (machine, magic) {
+            (Machine::Amd64, IMAGE_NT_OPTIONAL_HDR64_MAGIC) => read(bytes, optional_offset)?,
+            (Machine::I386, IMAGE_NT_OPTIONAL_HDR32_MAGIC) => widen(read(bytes, optional_offset)?),
+            _ => return Err(PeError::BadMagic),
+        };
         let sections_offset = optional_offset + file_header.SizeOfOptionalHeader as usize;
         let mut sections = Vec::with_capacity(file_header.NumberOfSections as usize);
         for i in 0..file_header.NumberOfSections as usize {
@@ -72,7 +105,16 @@ impl PeFile {
         // Keep the full NT headers type in view: its layout is signature, file header,
         // optional header, which the offsets above follow.
         const _: () = assert!(size_of::<IMAGE_NT_HEADERS64>() == 4 + size_of::<IMAGE_FILE_HEADER>() + size_of::<IMAGE_OPTIONAL_HEADER64>());
-        Ok(Self { file_header, optional, sections, optional_offset })
+        Ok(Self { machine, file_header, optional, sections, optional_offset })
+    }
+
+    /// Offset in the file (and the mapped image) of the optional header's ImageBase,
+    /// and its size in bytes.
+    pub fn image_base_field(&self) -> (usize, usize) {
+        match self.machine {
+            Machine::Amd64 => (self.optional_offset + core::mem::offset_of!(IMAGE_OPTIONAL_HEADER64, ImageBase), 8),
+            Machine::I386 => (self.optional_offset + core::mem::offset_of!(IMAGE_OPTIONAL_HEADER32, ImageBase), 4),
+        }
     }
 
     /// Data directory `index`, or `None` if absent or empty.
@@ -83,5 +125,41 @@ impl PeFile {
         }
         let dir = self.optional.DataDirectory[index];
         (dir.VirtualAddress != 0 && dir.Size != 0).then_some(dir)
+    }
+}
+
+/// A PE32 optional header as PE32+. BaseOfData has no PE32+ counterpart.
+fn widen(h: IMAGE_OPTIONAL_HEADER32) -> IMAGE_OPTIONAL_HEADER64 {
+    IMAGE_OPTIONAL_HEADER64 {
+        Magic: h.Magic,
+        MajorLinkerVersion: h.MajorLinkerVersion,
+        MinorLinkerVersion: h.MinorLinkerVersion,
+        SizeOfCode: h.SizeOfCode,
+        SizeOfInitializedData: h.SizeOfInitializedData,
+        SizeOfUninitializedData: h.SizeOfUninitializedData,
+        AddressOfEntryPoint: h.AddressOfEntryPoint,
+        BaseOfCode: h.BaseOfCode,
+        ImageBase: h.ImageBase.into(),
+        SectionAlignment: h.SectionAlignment,
+        FileAlignment: h.FileAlignment,
+        MajorOperatingSystemVersion: h.MajorOperatingSystemVersion,
+        MinorOperatingSystemVersion: h.MinorOperatingSystemVersion,
+        MajorImageVersion: h.MajorImageVersion,
+        MinorImageVersion: h.MinorImageVersion,
+        MajorSubsystemVersion: h.MajorSubsystemVersion,
+        MinorSubsystemVersion: h.MinorSubsystemVersion,
+        Win32VersionValue: h.Win32VersionValue,
+        SizeOfImage: h.SizeOfImage,
+        SizeOfHeaders: h.SizeOfHeaders,
+        CheckSum: h.CheckSum,
+        Subsystem: h.Subsystem,
+        DllCharacteristics: h.DllCharacteristics,
+        SizeOfStackReserve: h.SizeOfStackReserve.into(),
+        SizeOfStackCommit: h.SizeOfStackCommit.into(),
+        SizeOfHeapReserve: h.SizeOfHeapReserve.into(),
+        SizeOfHeapCommit: h.SizeOfHeapCommit.into(),
+        LoaderFlags: h.LoaderFlags,
+        NumberOfRvaAndSizes: h.NumberOfRvaAndSizes,
+        DataDirectory: h.DataDirectory,
     }
 }

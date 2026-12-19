@@ -27,4 +27,5 @@ mod vm;
 mod test_support;
 
 pub use loader::ImageSource;
+pub use pe::{machine, Machine};
 pub use process::{start, StartError};
