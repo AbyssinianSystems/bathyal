@@ -31,7 +31,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::WindowsProgramming::{FILE_OPENED, FILE_OVERWRITTEN};
+use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
+use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
+use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, FILETIME};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileExInfoStandard, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, WIN32_FILE_ATTRIBUTE_DATA,
+};
+use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 
+use crate::paths::{nt_name, units, MAX_NAME};
 use crate::{not_implemented, set_last_error, succeeded};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
@@ -77,34 +86,30 @@ unsafe extern "system" {
         restart: u8,
     ) -> NTSTATUS;
     fn NtDeleteFile(attributes: *const OBJECT_ATTRIBUTES) -> NTSTATUS;
+    fn NtFlushBuffersFile(handle: HANDLE, iosb: *mut IO_STATUS_BLOCK) -> NTSTATUS;
+    fn NtLockFile(
+        handle: HANDLE,
+        event: HANDLE,
+        apc: *const c_void,
+        apc_context: *const c_void,
+        iosb: *mut IO_STATUS_BLOCK,
+        offset: *const i64,
+        length: *const i64,
+        key: u32,
+        fail_immediately: u8,
+        exclusive: u8,
+    ) -> NTSTATUS;
+    fn NtUnlockFile(handle: HANDLE, iosb: *mut IO_STATUS_BLOCK, offset: *const i64, length: *const i64, key: u32) -> NTSTATUS;
+    fn NtQueryVolumeInformationFile(handle: HANDLE, iosb: *mut IO_STATUS_BLOCK, info: *mut c_void, length: u32, class: i32) -> NTSTATUS;
     fn NtClose(handle: HANDLE) -> NTSTATUS;
 }
 
 /// Share every way: Bathyal does not enforce share modes.
 const SHARE_ALL: u32 = 7;
-/// Longest name a UNICODE_STRING holds, in UTF-16 units.
-const MAX_NAME: usize = 32767;
 
 fn iosb() -> IO_STATUS_BLOCK {
     // SAFETY: all-zero is a valid IO_STATUS_BLOCK.
     unsafe { zeroed() }
-}
-
-/// A NUL-terminated name as a UNICODE_STRING, or None (error set) if too long.
-///
-/// # Safety
-/// `name` must be a NUL-terminated UTF-16 string.
-unsafe fn unicode(name: *const u16) -> Option<UNICODE_STRING> {
-    let mut len = 0;
-    // SAFETY: caller contract.
-    while unsafe { *name.add(len) } != 0 {
-        len += 1;
-        if len > MAX_NAME {
-            set_last_error(ERROR_FILENAME_EXCED_RANGE);
-            return None;
-        }
-    }
-    Some(UNICODE_STRING { Length: (2 * len) as u16, MaximumLength: (2 * len) as u16, Buffer: name.cast_mut() })
 }
 
 fn attributes(name: &UNICODE_STRING) -> OBJECT_ATTRIBUTES {
@@ -121,7 +126,8 @@ fn attributes(name: &UNICODE_STRING) -> OBJECT_ATTRIBUTES {
 /// `name` must be a NUL-terminated UTF-16 string.
 unsafe fn open(name: *const u16, access: u32, options: u32) -> Result<HANDLE, NTSTATUS> {
     // SAFETY: caller contract.
-    let Some(us) = (unsafe { unicode(name) }) else { return Err(-1) };
+    let Some(nt) = (unsafe { nt_name(name) }) else { return Err(-1) };
+    let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
     // SAFETY: valid pointers for the call.
@@ -176,7 +182,8 @@ pub unsafe extern "system" fn CreateFileW(
         options |= FILE_NON_DIRECTORY_FILE;
     }
     // SAFETY: caller contract.
-    let Some(us) = (unsafe { unicode(name) }) else { return INVALID_HANDLE_VALUE };
+    let Some(nt) = (unsafe { nt_name(name) }) else { return INVALID_HANDLE_VALUE };
+    let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
     // SAFETY: valid pointers for the call. Attribute bits pass through and are ignored.
@@ -206,16 +213,38 @@ pub unsafe extern "system" fn ReadFile(file: HANDLE, buffer: *mut c_void, length
         // SAFETY: caller-provided out pointer.
         unsafe { *read = 0 };
     }
-    if !overlapped.is_null() {
-        not_implemented("kernel32.ReadFile with OVERLAPPED");
-        return FALSE;
-    }
+    // An OVERLAPPED on a synchronous handle gives the byte offset; handles opened for
+    // overlapped I/O do not exist in Bathyal (CreateFileW refuses the flag).
+    let offset = if overlapped.is_null() {
+        None
+    } else {
+        // SAFETY: caller-provided OVERLAPPED.
+        if !unsafe { (*overlapped).hEvent }.is_null() {
+            not_implemented("kernel32.ReadFile with an OVERLAPPED event");
+            return FALSE;
+        }
+        // SAFETY: caller-provided OVERLAPPED.
+        Some(unsafe { overlapped_offset(overlapped) })
+    };
     let mut io = iosb();
+    let offset_ptr = offset.as_ref().map_or(ptr::null(), |o| o as *const i64);
     // SAFETY: arguments pass through to ntdll.
-    let status = unsafe { NtReadFile(file, ptr::null_mut(), ptr::null(), ptr::null(), &mut io, buffer, length, ptr::null(), ptr::null()) };
-    // A synchronous read at end of file succeeds with nothing read.
+    let status = unsafe { NtReadFile(file, ptr::null_mut(), ptr::null(), ptr::null(), &mut io, buffer, length, offset_ptr, ptr::null()) };
+    if !overlapped.is_null() {
+        // SAFETY: caller-provided OVERLAPPED; Windows records the result there.
+        unsafe {
+            (*overlapped).Internal = status as usize;
+            (*overlapped).InternalHigh = io.Information;
+        }
+    }
     if status == STATUS_END_OF_FILE {
-        return TRUE;
+        // Documented: at end of file a synchronous read succeeds with nothing read,
+        // but one given an OVERLAPPED fails with ERROR_HANDLE_EOF.
+        if overlapped.is_null() {
+            return TRUE;
+        }
+        set_last_error(ERROR_HANDLE_EOF);
+        return FALSE;
     }
     if !succeeded(status) {
         return FALSE;
@@ -326,7 +355,8 @@ pub unsafe extern "system" fn CreateDirectoryW(name: *const u16, security: *cons
         return FALSE;
     }
     // SAFETY: caller contract.
-    let Some(us) = (unsafe { unicode(name) }) else { return FALSE };
+    let Some(nt) = (unsafe { nt_name(name) }) else { return FALSE };
+    let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
     // SAFETY: valid pointers for the call.
@@ -354,7 +384,8 @@ unsafe fn delete(name: *const u16, directory: bool) -> BOOL {
         Err(status) => return failed(status),
     }
     // SAFETY: caller contract.
-    let Some(us) = (unsafe { unicode(name) }) else { return FALSE };
+    let Some(nt) = (unsafe { nt_name(name) }) else { return FALSE };
+    let us = nt.unicode();
     // SAFETY: valid object attributes.
     if succeeded(unsafe { NtDeleteFile(&attributes(&us)) }) { TRUE } else { FALSE }
 }
@@ -394,7 +425,8 @@ pub unsafe extern "system" fn MoveFileExW(from: *const u16, to: *const u16, flag
         return FALSE;
     }
     // SAFETY: caller contract.
-    let Some(target) = (unsafe { unicode(to) }) else { return FALSE };
+    let Some(target) = (unsafe { nt_name(to) }) else { return FALSE };
+    let target = target.unicode();
     let name_offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
     // Room for the header and the longest name, 8-byte aligned.
     let mut buffer = [0u64; (64 + 2 * MAX_NAME) / 8];
@@ -450,13 +482,13 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE {
     // SAFETY: caller contract.
-    let Some(whole) = (unsafe { unicode(pattern) }) else { return INVALID_HANDLE_VALUE };
-    // SAFETY: the string is `whole.Length` bytes.
-    let units = unsafe { core::slice::from_raw_parts(whole.Buffer, usize::from(whole.Length) / 2) };
+    let Some(units) = (unsafe { units(pattern) }) else { return INVALID_HANDLE_VALUE };
     let split = units.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'));
     // The directory part, NUL-terminated, and the name pattern after it.
     let mut dir = [0u16; 1024];
     let (dir_len, rest) = match split {
+        // A pattern in the root: the directory is the separator itself.
+        Some(0) => (1, &units[1..]),
         Some(i) => (i, &units[i + 1..]),
         None => (1, units),
     };
@@ -465,6 +497,7 @@ pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN
         return INVALID_HANDLE_VALUE;
     }
     match split {
+        Some(0) => dir[0] = units[0],
         Some(i) => dir[..i].copy_from_slice(&units[..i]),
         None => dir[0] = u16::from(b'.'),
     }
@@ -508,4 +541,189 @@ pub unsafe extern "system" fn FindNextFileW(find: HANDLE, data: *mut WIN32_FIND_
 pub extern "system" fn FindClose(find: HANDLE) -> BOOL {
     // SAFETY: plain ntdll call.
     if succeeded(unsafe { NtClose(find) }) { TRUE } else { FALSE }
+}
+
+/// # Safety
+/// `name` must be a NUL-terminated UTF-16 string; `info` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetFileAttributesExW(name: *const u16, level: i32, info: *mut c_void) -> BOOL {
+    if level != GetFileExInfoStandard {
+        not_implemented("kernel32.GetFileAttributesExW level");
+        return FALSE;
+    }
+    // SAFETY: caller contract.
+    let handle = match unsafe { open(name, FILE_READ_ATTRIBUTES, 0) } {
+        Ok(h) => h,
+        Err(status) => return failed(status),
+    };
+    let basic = query::<FILE_BASIC_INFORMATION>(handle, FileBasicInformation);
+    let standard = query::<FILE_STANDARD_INFORMATION>(handle, FileStandardInformation);
+    close(handle);
+    let (Ok(basic), Ok(standard)) = (basic, standard) else { return FALSE };
+    let time = |t: i64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    // SAFETY: caller contract.
+    unsafe {
+        *info.cast::<WIN32_FILE_ATTRIBUTE_DATA>() = WIN32_FILE_ATTRIBUTE_DATA {
+            dwFileAttributes: basic.FileAttributes,
+            ftCreationTime: time(basic.CreationTime),
+            ftLastAccessTime: time(basic.LastAccessTime),
+            ftLastWriteTime: time(basic.LastWriteTime),
+            nFileSizeHigh: (standard.EndOfFile as u64 >> 32) as u32,
+            nFileSizeLow: standard.EndOfFile as u32,
+        };
+    }
+    TRUE
+}
+
+/// ANSI names are ASCII until code pages exist (see text.rs).
+///
+/// # Safety
+/// `name` must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetFileAttributesA(name: *const u8) -> u32 {
+    let mut wide = [0u16; 261];
+    let mut i = 0;
+    loop {
+        // SAFETY: caller contract.
+        let b = unsafe { *name.add(i) };
+        if b >= 0x80 {
+            not_implemented("kernel32.GetFileAttributesA: a name beyond ASCII");
+            return INVALID_FILE_ATTRIBUTES;
+        }
+        if i == wide.len() - 1 && b != 0 {
+            set_last_error(ERROR_FILENAME_EXCED_RANGE);
+            return INVALID_FILE_ATTRIBUTES;
+        }
+        wide[i] = u16::from(b);
+        if b == 0 {
+            break;
+        }
+        i += 1;
+    }
+    // SAFETY: `wide` is NUL-terminated.
+    unsafe { GetFileAttributesW(wide.as_ptr()) }
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn FlushFileBuffers(file: HANDLE) -> BOOL {
+    let mut io = iosb();
+    // SAFETY: plain ntdll call.
+    if succeeded(unsafe { NtFlushBuffersFile(file, &mut io) }) { TRUE } else { FALSE }
+}
+
+/// The byte offset an OVERLAPPED carries.
+///
+/// # Safety
+/// `overlapped` must point to an OVERLAPPED.
+unsafe fn overlapped_offset(overlapped: *const OVERLAPPED) -> i64 {
+    // SAFETY: caller contract.
+    unsafe {
+        let o = &(*overlapped).Anonymous.Anonymous;
+        (i64::from(o.OffsetHigh) << 32) | i64::from(o.Offset)
+    }
+}
+
+/// Locks are taken at once or not at all: waiting for one (no
+/// LOCKFILE_FAIL_IMMEDIATELY) is not implemented.
+///
+/// # Safety
+/// `overlapped` must point to an OVERLAPPED.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn LockFileEx(file: HANDLE, flags: u32, _reserved: u32, low: u32, high: u32, overlapped: *mut OVERLAPPED) -> BOOL {
+    if overlapped.is_null() {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    // SAFETY: caller contract.
+    let offset = unsafe { overlapped_offset(overlapped) };
+    let length = (i64::from(high) << 32) | i64::from(low);
+    let mut io = iosb();
+    let (fail_now, exclusive) = (u8::from(flags & LOCKFILE_FAIL_IMMEDIATELY != 0), u8::from(flags & LOCKFILE_EXCLUSIVE_LOCK != 0));
+    // SAFETY: valid pointers for the call.
+    let status = unsafe { NtLockFile(file, ptr::null_mut(), ptr::null(), ptr::null(), &mut io, &offset, &length, 0, fail_now, exclusive) };
+    if succeeded(status) { TRUE } else { FALSE }
+}
+
+/// # Safety
+/// `overlapped` must point to an OVERLAPPED.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn UnlockFileEx(file: HANDLE, _reserved: u32, low: u32, high: u32, overlapped: *mut OVERLAPPED) -> BOOL {
+    if overlapped.is_null() {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    // SAFETY: caller contract.
+    let offset = unsafe { overlapped_offset(overlapped) };
+    let length = (i64::from(high) << 32) | i64::from(low);
+    let mut io = iosb();
+    // SAFETY: valid pointers for the call.
+    if succeeded(unsafe { NtUnlockFile(file, &mut io, &offset, &length, 0) }) { TRUE } else { FALSE }
+}
+
+/// What kind of object a handle is on: a file, a character device (console or
+/// NUL) or a pipe.
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn GetFileType(file: HANDLE) -> FILE_TYPE {
+    let mut info = FILE_FS_DEVICE_INFORMATION { DeviceType: 0, Characteristics: 0 };
+    let mut io = iosb();
+    // SAFETY: valid buffer of the size given.
+    let status = unsafe { NtQueryVolumeInformationFile(file, &mut io, (&mut info as *mut FILE_FS_DEVICE_INFORMATION).cast(), size_of::<FILE_FS_DEVICE_INFORMATION>() as u32, FileFsDeviceInformation) };
+    if !succeeded(status) {
+        return FILE_TYPE_UNKNOWN;
+    }
+    set_last_error(ERROR_SUCCESS);
+    match info.DeviceType {
+        FILE_DEVICE_CONSOLE | FILE_DEVICE_NULL => FILE_TYPE_CHAR,
+        FILE_DEVICE_NAMED_PIPE => FILE_TYPE_PIPE,
+        FILE_DEVICE_DISK => FILE_TYPE_DISK,
+        _ => FILE_TYPE_UNKNOWN,
+    }
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn SetFileTime(_file: HANDLE, _created: *const FILETIME, _accessed: *const FILETIME, _written: *const FILETIME) -> BOOL {
+    not_implemented("kernel32.SetFileTime");
+    FALSE
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn GetOverlappedResult(_file: HANDLE, _overlapped: *const OVERLAPPED, _transferred: *mut u32, _wait: BOOL) -> BOOL {
+    not_implemented("kernel32.GetOverlappedResult");
+    FALSE
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn CreateFileMappingW(_file: HANDLE, _security: *const c_void, _protect: u32, _high: u32, _low: u32, _name: *const u16) -> HANDLE {
+    not_implemented("kernel32.CreateFileMappingW");
+    ptr::null_mut()
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn MapViewOfFile(_mapping: HANDLE, _access: u32, _high: u32, _low: u32, _bytes: usize) -> *mut c_void {
+    not_implemented("kernel32.MapViewOfFile");
+    ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn UnmapViewOfFile(_base: *const c_void) -> BOOL {
+    not_implemented("kernel32.UnmapViewOfFile");
+    FALSE
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn FlushViewOfFile(_base: *const c_void, _bytes: usize) -> BOOL {
+    not_implemented("kernel32.FlushViewOfFile");
+    FALSE
 }

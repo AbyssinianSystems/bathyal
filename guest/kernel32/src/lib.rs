@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::SystemServices::{EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE};
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 use windows_sys::Win32::System::Threading::{
-    CRITICAL_SECTION, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
+    CRITICAL_SECTION, SRWLOCK, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
 };
 
 #[path = "../../rt.rs"]
@@ -35,6 +35,11 @@ mod mem;
 mem_private!();
 
 mod files;
+mod heap;
+mod paths;
+mod system;
+mod text;
+mod time;
 
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
@@ -275,6 +280,27 @@ pub unsafe extern "system" fn EnterCriticalSection(section: *mut CRITICAL_SECTIO
 }
 
 /// # Safety
+/// `section` must be an initialized CRITICAL_SECTION.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn TryEnterCriticalSection(section: *mut CRITICAL_SECTION) -> BOOL {
+    let me = current_thread_id();
+    // SAFETY: caller-provided section.
+    unsafe {
+        let (lock, owner) = cs_parts(section);
+        if owner.load(Ordering::Relaxed) == me {
+            (*section).RecursionCount += 1;
+            return TRUE;
+        }
+        if lock.compare_exchange(CS_FREE, CS_HELD, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            return FALSE;
+        }
+        owner.store(me, Ordering::Relaxed);
+        (*section).RecursionCount = 1;
+    }
+    TRUE
+}
+
+/// # Safety
 /// `section` must be an initialized CRITICAL_SECTION owned by this thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn LeaveCriticalSection(section: *mut CRITICAL_SECTION) {
@@ -298,6 +324,60 @@ pub unsafe extern "system" fn LeaveCriticalSection(section: *mut CRITICAL_SECTIO
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DeleteCriticalSection(_section: *mut CRITICAL_SECTION) {
     // Nothing to release: Bathyal's sections own no kernel objects.
+}
+
+// Slim reader/writer locks, exclusive mode only so far. The lock is pointer-sized
+// and zero when free (SRWLOCK_INIT); Bathyal uses its low 32 bits as the word
+// waiters block on: 0 free, 1 held, 2 held with possible waiters.
+
+/// # Safety
+/// `lock` must point to an SRWLOCK.
+unsafe fn srw_word<'a>(lock: *mut SRWLOCK) -> &'a AtomicU32 {
+    // SAFETY: the lock is pointer-aligned, so its low half is u32-aligned.
+    unsafe { &*(lock as *const AtomicU32) }
+}
+
+/// # Safety
+/// `lock` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn InitializeSRWLock(lock: *mut SRWLOCK) {
+    // SAFETY: caller contract.
+    unsafe { *lock = SRWLOCK { Ptr: ptr::null_mut() } };
+}
+
+/// # Safety
+/// `lock` must be an initialized SRWLOCK.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn AcquireSRWLockExclusive(lock: *mut SRWLOCK) {
+    // SAFETY: caller contract.
+    let word = unsafe { srw_word(lock) };
+    if word.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while word.swap(2, Ordering::Acquire) != 0 {
+            // SAFETY: plain ntdll call on a live word.
+            unsafe { BathyalWaitOnAddress(word.as_ptr(), 2, ptr::null()) };
+        }
+    }
+}
+
+/// # Safety
+/// `lock` must be an initialized SRWLOCK.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn TryAcquireSRWLockExclusive(lock: *mut SRWLOCK) -> u8 {
+    // SAFETY: caller contract.
+    let word = unsafe { srw_word(lock) };
+    u8::from(word.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok())
+}
+
+/// # Safety
+/// `lock` must be an SRWLOCK this thread holds exclusively.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn ReleaseSRWLockExclusive(lock: *mut SRWLOCK) {
+    // SAFETY: caller contract.
+    let word = unsafe { srw_word(lock) };
+    if word.swap(0, Ordering::Release) == 2 {
+        // SAFETY: plain ntdll call on a live word.
+        unsafe { BathyalWakeAddress(word.as_ptr(), 1) };
+    }
 }
 
 // ---- Threads ----
@@ -373,6 +453,18 @@ pub extern "system" fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) ->
     let timeout_ptr = timeout.as_ref().map_or(ptr::null(), |t| t as *const i64);
     // SAFETY: plain ntdll call.
     wait_result(unsafe { NtWaitForSingleObject(handle, 0, timeout_ptr) })
+}
+
+/// Alertable waits are not implemented: Bathyal has no APCs yet.
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn WaitForSingleObjectEx(handle: HANDLE, milliseconds: u32, alertable: BOOL) -> WAIT_EVENT {
+    if alertable != FALSE {
+        not_implemented("kernel32.WaitForSingleObjectEx (alertable)");
+        return WAIT_FAILED;
+    }
+    WaitForSingleObject(handle, milliseconds)
 }
 
 /// # Safety
