@@ -1,0 +1,42 @@
+alloc 1 byte: yes
+alloc 64K aligned: yes
+alloc page readable and writable: yes
+query alloc: base+0x0 allocbase=base+0x0 allocprotect=0x4 size=0x1000 state=0x1000 protect=0x4 type=0x20000
+query past alloc page: base+0x1000 allocbase=null allocprotect=0x0 state=0x10000 protect=0x1 type=0x0
+reserve 1M: yes
+query reserved: base+0x0 allocbase=base+0x0 allocprotect=0x4 size=0x100000 state=0x2000 protect=0x0 type=0x20000
+commit returns rounded-down page: yes
+query reserved before commit: base+0x0 allocbase=base+0x0 allocprotect=0x4 size=0x3000 state=0x2000 protect=0x0 type=0x20000
+query committed: base+0x3000 allocbase=base+0x0 allocprotect=0x4 size=0x3000 state=0x1000 protect=0x4 type=0x20000
+query reserved after commit: base+0x6000 allocbase=base+0x0 allocprotect=0x4 size=0xfa000 state=0x2000 protect=0x0 type=0x20000
+protect first committed page read-only: ok
+old protect: 0x4
+query read-only page: base+0x3000 allocbase=base+0x0 allocprotect=0x4 size=0x1000 state=0x1000 protect=0x2 type=0x20000
+query page after it: base+0x4000 allocbase=base+0x0 allocprotect=0x4 size=0x2000 state=0x1000 protect=0x4 type=0x20000
+read-only page still readable: yes
+protect reserved page: failed err=487
+protect with protection 0: failed err=87
+protect with two base protections: failed err=87
+decommit first committed page: ok
+query decommitted page: base+0x3000 allocbase=base+0x0 allocprotect=0x4 size=0x1000 state=0x2000 protect=0x0 type=0x20000
+query reserved start after decommit: base+0x0 allocbase=base+0x0 allocprotect=0x4 size=0x4000 state=0x2000 protect=0x0 type=0x20000
+recommit: yes
+recommitted page is zero: yes
+release with nonzero size: failed err=87
+release not at base: failed err=487
+release: ok
+query released: base+0x0 allocbase=null allocprotect=0x0 state=0x10000 protect=0x1 type=0x0
+reserve at freed address: yes
+reserve overlapping a reservation: failed err=487
+reserve rounds address down to 64K: yes
+commit at unreserved address: failed err=487
+alloc with protection 0: failed err=87
+alloc with two base protections: failed err=87
+alloc with no allocation type: failed err=87
+alloc zero bytes: failed err=87
+free with invalid type: failed err=87
+commit-only alloc: yes
+query commit-only alloc: base+0x0 allocbase=base+0x0 allocprotect=0x2 size=0x2000 state=0x1000 protect=0x2 type=0x20000
+query image headers: base+0x0 allocbase=base+0x0 allocprotect=0x80 size=0x1000 state=0x1000 protect=0x2 type=0x1000000
+query image code: base+0x1000 allocbase=base+0x0 allocprotect=0x80 size=0x1000 state=0x1000 protect=0x20 type=0x1000000
+query image read-only data: base+0x2000 allocbase=base+0x0 allocprotect=0x80 size=0x2000 state=0x1000 protect=0x2 type=0x1000000

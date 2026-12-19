@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-cflags: -nostdlib -e entry -lkernel32 -fno-tree-loop-distribute-patterns
 //
 // Threads: CreateThread with a parameter, return value and ExitThread as exit codes,
 // thread ids, WaitForSingleObject with and without a timeout, STILL_ACTIVE, Sleep,

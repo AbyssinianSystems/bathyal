@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32 -lmsvcrt -O1
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-skip-32: uses x64 CONTEXT fields, and x86 exceptions are not implemented yet (M4)
 //
 // Frame-based handlers through MinGW-w64's __try1/__except1, which register a
 // scope with msvcrt's __C_specific_handler in the function's unwind data. The

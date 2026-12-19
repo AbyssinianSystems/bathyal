@@ -40,7 +40,7 @@ scripts/         build-tests.sh, diff-run.sh
 rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu    # once (rust-toolchain.toml lists both)
 cargo build --workspace                                        # host crates (bathyal binary)
 (cd guest && cargo build --release)                            # guest DLLs: run from guest/ so its .cargo/config.toml applies
-(cd guest && cargo build --release --target i686-pc-windows-gnu -p ntdll -p kernel32)  # 32-bit guest DLLs (msvcrt not ported yet)
+(cd guest && cargo build --release --target i686-pc-windows-gnu)  # 32-bit guest DLLs
 scripts/build-tests.sh                                         # MinGW test programs -> build/tests/*.exe
 scripts/diff-run.sh hello                                      # Bathyal vs tests/expected (what CI runs)
 scripts/diff-run.sh hello.32                                   # the same for the i686 build

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-cflags: -nostdlib -e entry -lkernel32 -fno-tree-loop-distribute-patterns
 //
 // Error paths of the M1 kernel32 functions: bad handles, zero lengths, and what
 // GetLastError and the "written" out-parameter hold afterwards. Uses only the five

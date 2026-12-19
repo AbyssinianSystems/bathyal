@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-cflags: -nostdlib -e entry -lkernel32 -fno-tree-loop-distribute-patterns
 //
 // Unnamed events, mutexes and semaphores: signaled state, auto and manual reset,
 // counts and limits, ownership, recursion and abandonment, WaitForSingleObject and

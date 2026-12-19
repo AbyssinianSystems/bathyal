@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-skip-32: uses x64 CONTEXT fields, and x86 exceptions are not implemented yet (M4)
 //
 // Vectored exception handlers: hardware exceptions (access violation on read and
 // write, illegal instruction, breakpoint, integer divide by zero) and RaiseException.

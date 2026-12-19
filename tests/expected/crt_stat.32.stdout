@@ -1,0 +1,22 @@
+data.txt     rc 0, mode 100666, size 300, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+DATA.TXT     rc 0, mode 100666, size 300, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+empty.bin    rc 0, mode 100666, size 0, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+run.bat      rc 0, mode 100777, size 10, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+tool.EXE     rc 0, mode 100777, size 20, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+script.cmd   rc 0, mode 100777, size 5, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+lib.com      rc 0, mode 100777, size 7, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+sub          rc 0, mode 040777, size 0, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+sub\inner.txt rc 0, mode 100666, size 42, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+sub/inner.txt rc 0, mode 100666, size 42, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+.            rc 0, mode 040777, size 0, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+sub\..\data.txt rc 0, mode 100666, size 300, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+sub\         rc -1, errno 2
+sub/         rc -1, errno 2
+missing.txt  rc -1, errno 2
+nodir\x.txt  rc -1, errno 2
+*.txt        rc -1, errno 2
+data.tx?     rc -1, errno 2
+             rc -1, errno 2
+w data.txt   rc 0, mode 100666, size 300, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+w sub        rc 0, mode 040777, size 0, nlink 1, dev 2, rdev 2, ino 0, uid 0, gid 0, times recent 1 1 1
+w missing    rc -1, errno 2

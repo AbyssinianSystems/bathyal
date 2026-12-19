@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -D__USE_MINGW_ANSI_STDIO=0 -fno-builtin
-// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // msvcrt's own fprintf (MinGW's ANSI stdio is off, so its formatter is not
 // linked in): integers with flags, widths, precisions and Microsoft's size

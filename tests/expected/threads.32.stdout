@@ -1,0 +1,22 @@
+created: yes
+wait infinite: 0
+exit code from return: 42
+thread id matches CreateThread's: yes
+thread id differs from main: yes
+wait again on an exited thread: 0
+close: yes
+wait on closed handle: 4294967295 error 6
+exit code from ExitThread: 7
+wait 0 on running thread: 258
+wait 20 ms on running thread: 258
+exit code while running: 259
+wait after release: 0
+exit code after release: 5
+TlsAlloc: yes
+TlsGetValue clears last error: yes
+thread TLS: starts empty (1), keeps its own (2): 3
+main TLS kept: yes
+TlsFree: yes
+critical section counter: 120000
+interlocked counter: 120000
+ExitProcess with a thread still running

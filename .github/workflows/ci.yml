@@ -22,17 +22,16 @@ jobs:
         run: cargo build --workspace --locked
 
       - name: Build guest DLLs
-        # The i686 msvcrt is not ported yet (docs/wow64.md); its ntdll and kernel32 are.
         run: |
           cd guest
           cargo build --release --locked
-          cargo build --release --locked --target i686-pc-windows-gnu -p ntdll -p kernel32
+          cargo build --release --locked --target i686-pc-windows-gnu
 
       - name: Clippy
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           (cd guest && cargo clippy --release --locked -- -D warnings)
-          (cd guest && cargo clippy --release --locked --target i686-pc-windows-gnu -p ntdll -p kernel32 -- -D warnings)
+          (cd guest && cargo clippy --release --locked --target i686-pc-windows-gnu -- -D warnings)
 
       - name: Unit tests
         run: cargo test --workspace --locked

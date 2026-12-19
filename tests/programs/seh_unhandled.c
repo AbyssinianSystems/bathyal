@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: not yet ported to i686 (M4)
+// bathyal-skip-32: uses x64 CONTEXT fields, and x86 exceptions are not implemented yet (M4)
 //
 // The top-level exception filter. With no handler, an exception reaches the filter
 // set by SetUnhandledExceptionFilter. EXCEPTION_CONTINUE_EXECUTION resumes with the

@@ -29,19 +29,19 @@ app32.exe -> kernel32.dll (i686) -> ntdll.dll (i686) -> thunk to the 64-bit ABI 
 
 ## Status
 
-`hello.32` (tests/programs/hello.c built for i686) matches Windows, as of 2026-12-19. In place:
+As of 2026-12-19, 15 of the 18 tests match Windows as 32-bit builds, sqlite included. The three SEH tests skip: their sources use x64 `CONTEXT` fields, and x86 exceptions are not implemented. In place:
 
 - PE32 loading below 2 GB (`nt/src/pe.rs`, `nt/src/loader.rs`), a 2 GB limit on the address space (`nt/src/vm.rs`), and `Platform::map_below`, which on Linux takes the lowest free gap in `/proc/self/maps`.
 - Thread setup: the 32-bit TEB with its `NT_TIB32`, client id and TLS slots, and a stdcall start frame (`nt/src/thread.rs`). The start block of a 32-bit process is an `abi::StartBlock32`, whose `ProcessInfo` gives the i686 ntdll what it needs to build the 32-bit PEB and process parameters (`guest/ntdll/src/process32.rs`).
 - Compatibility-mode entry, the signal trampolines, and `int 0x80` arguments in `platform-linux`.
-- The i686 ntdll's thunks (`guest/ntdll/src/wow64.rs`): each call's arguments are described by kind (value, handle, pointer-sized, `IO_STATUS_BLOCK`, `OBJECT_ATTRIBUTES`, `UNICODE_STRING`, handle array). The 64-bit structures come from windows-sys (`OBJECT_ATTRIBUTES64`, `IO_STATUS_BLOCK64`, `STRING64`).
+- The i686 ntdll's thunks (`guest/ntdll/src/wow64.rs`): each call's arguments are described by kind (value, handle, pointer-sized, `IO_STATUS_BLOCK`, `OBJECT_ATTRIBUTES`, `UNICODE_STRING`, handle array, `MEMORY_BASIC_INFORMATION`, and the rename and link information of `NtSetInformationFile`). The 64-bit structures come from windows-sys (`OBJECT_ATTRIBUTES64`, `IO_STATUS_BLOCK64`, `STRING64`, `MEMORY_BASIC_INFORMATION64`), except `FILE_RENAME_INFORMATION`, which windows-sys has only at the native size: its widened handle offset is written out, with asserts on the x86 field order.
+- The i686 msvcrt: the 32-byte `_iobuf`, `_iob` exported as data (32-bit MinGW programs index it directly), an x86 va_list in the printf engine (4-byte slots, 8 for doubles and 64-bit integers; `I`, `z` and `t` are pointer-sized), and the 32-bit-time functions MinGW's i686 default `time_t` uses (`time`, `_wstat`; `localtime`, `_findfirst` and `_findnext` are stubs, as their 64-bit versions are).
+- What MinGW's i686 startup code asks for: `GetModuleHandleA`/`W` are logged stubs that report `ERROR_MOD_NOT_FOUND` (right for `libgcc_s_dw2-1.dll`, which libgcc's frame registration looks for), and `setlocale` answers a query with "C", which libmingwex's code page lookup falls back to.
 
 Not yet, each logged as not implemented where it is reached:
 
-- 32-bit exceptions: `guest/ntdll/src/seh32.rs` only stubs the exports, and nt sets no dispatcher for a 32-bit process, so a fault ends it.
-- Calls whose structures differ by bitness and are not converted yet: `NtQuerySystemInformation`, `NtQueryVirtualMemory`, `NtContinue`, `NtRaiseException`.
-- The i686 msvcrt: its `FILE` layout is still the 64-bit one.
-- The other M1 to M3 tests as 32-bit builds: each carries `// bathyal-skip-32:` until ported.
+- 32-bit exceptions: `guest/ntdll/src/seh32.rs` keeps the top-level filter and stubs the rest, and nt sets no dispatcher for a 32-bit process, so a fault ends it. seh_frame, seh_unhandled and seh_vectored need this and an i686 port of their sources.
+- Calls whose structures differ by bitness and are not converted yet: `NtQuerySystemInformation` (so a 32-bit GetSystemInfo reports one processor), `NtContinue`, `NtRaiseException`, and `NtQueryVirtualMemory` classes other than MemoryBasicInformation.
 
 ## Done when
 

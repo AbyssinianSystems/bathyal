@@ -1,0 +1,31 @@
+-- exclusive lock on 10..20 through a
+lock: ok, error 0
+a reads 10..20: ok, read 10, error 0
+a writes 10..20: ok, wrote 10, error 0
+b reads 0..10: ok, read 10, error 0
+b reads 10..20: failed, read 0, error 33
+b reads 5..15: failed, read 0, error 33
+b reads 19..20: failed, read 0, error 33
+b writes 10..20: failed, wrote 0, error 33
+b writes 20..30: ok, wrote 10, error 0
+b reads 0..0: ok, read 0, error 0
+unlock: ok, error 0
+b reads 10..20 after unlock: ok, read 10, error 0
+-- shared lock on 10..20 through a
+lock: ok, error 0
+a reads 10..20: ok, read 10, error 0
+a writes 10..20: failed, wrote 0, error 33
+b reads 10..20: ok, read 10, error 0
+b writes 10..20: failed, wrote 0, error 33
+b writes 15..25: failed, wrote 0, error 33
+unlock: ok, error 0
+-- the file pointer path
+lock: ok, error 0
+b reads at its pointer: failed, read 0, error 33, pointer then 10
+unlock: ok, error 0
+-- waiting for a lock
+a locks 0..1: ok, error 0
+b waits until a unlocks: granted, freed first 1
+third handle locks 0..1: ok, error 0
+b waits until it closes: granted, freed first 1
+delete: ok, error 0

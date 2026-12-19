@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -Wno-array-bounds
-// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // M2: the M1 hello program, built with MinGW's default C runtime instead of
 // -nostdlib. The CRT startup code runs before main: it reads the TEB through GS,
