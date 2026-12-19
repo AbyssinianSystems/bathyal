@@ -8,9 +8,13 @@
 use core::arch::asm;
 use core::ffi::c_void;
 use core::ptr;
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, TRUE};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+    STATUS_TIMEOUT, STATUS_WAIT_0, TRUE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -18,7 +22,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::SystemServices::{EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE};
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
-use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, TEB};
+use windows_sys::Win32::System::Threading::{
+    CRITICAL_SECTION, INFINITE, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
+};
 
 #[path = "../../rt.rs"]
 mod rt;
@@ -67,6 +73,22 @@ unsafe extern "system" {
     fn RtlRemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
     fn BathyalSetUnhandledExceptionFilter(filter: LPTOP_LEVEL_EXCEPTION_FILTER) -> LPTOP_LEVEL_EXCEPTION_FILTER;
     fn BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS;
+    fn BathyalCreateThread(
+        start: usize,
+        argument: *const c_void,
+        flags: u32,
+        commit: usize,
+        reserve: usize,
+        handle: *mut HANDLE,
+        id: *mut u32,
+    ) -> NTSTATUS;
+    fn BathyalWaitOnAddress(address: *const u32, expected: u32, timeout: *const i64) -> NTSTATUS;
+    fn BathyalWakeAddress(address: *const u32, count: u32) -> NTSTATUS;
+    fn RtlExitUserThread(status: u32) -> !;
+    fn NtWaitForSingleObject(handle: HANDLE, alertable: u8, timeout: *const i64) -> NTSTATUS;
+    fn NtClose(handle: HANDLE) -> NTSTATUS;
+    fn NtQueryInformationThread(thread: HANDLE, class: u32, info: *mut c_void, length: u32, returned: *mut u32) -> NTSTATUS;
+    fn NtDelayExecution(alertable: u8, interval: *const i64) -> NTSTATUS;
 }
 
 /// Log on the host that a stubbed function was called, and set the last error as
@@ -186,9 +208,28 @@ fn current_thread_id() -> HANDLE {
     unsafe { (*teb()).Reserved1[abi::TEB_CLIENT_ID_SLOT + 1] }
 }
 
-// Critical sections. Bathyal runs one thread so far, so a section is never
-// contended; waiting arrives with threads (M2). Field values follow the documented
-// Vista-and-later layout: LockCount is -1 when free and -2 when held with no waiters.
+// Critical sections. Field values follow the documented Vista-and-later layout:
+// LockCount is -1 when free and -2 when held with no waiters. Bathyal uses LockCount
+// as the word waiters block on, and sets it to -6 (one waiter, in that layout) while
+// any thread may be waiting, without counting them. The spin count is ignored.
+
+const CS_FREE: u32 = -1i32 as u32;
+const CS_HELD: u32 = -2i32 as u32;
+const CS_CONTENDED: u32 = -6i32 as u32;
+
+/// The section's lock word and owner, as atomics.
+///
+/// # Safety
+/// `section` must point to a CRITICAL_SECTION.
+unsafe fn cs_parts<'a>(section: *mut CRITICAL_SECTION) -> (&'a AtomicU32, &'a AtomicPtr<c_void>) {
+    // SAFETY: both fields are naturally aligned inside the section.
+    unsafe {
+        (
+            &*(ptr::addr_of_mut!((*section).LockCount) as *const AtomicU32),
+            &*(ptr::addr_of_mut!((*section).OwningThread) as *const AtomicPtr<c_void>),
+        )
+    }
+}
 
 /// # Safety
 /// `section` must point to writable memory for a CRITICAL_SECTION.
@@ -208,18 +249,18 @@ pub unsafe extern "system" fn EnterCriticalSection(section: *mut CRITICAL_SECTIO
     let me = current_thread_id();
     // SAFETY: caller-provided section.
     unsafe {
-        let cs = &mut *section;
-        if cs.OwningThread == me {
-            cs.RecursionCount += 1;
+        let (lock, owner) = cs_parts(section);
+        if owner.load(Ordering::Relaxed) == me {
+            (*section).RecursionCount += 1;
             return;
         }
-        if !cs.OwningThread.is_null() {
-            // Held by another thread: impossible until Bathyal has threads.
-            not_implemented("kernel32.EnterCriticalSection (contended)");
+        if lock.compare_exchange(CS_FREE, CS_HELD, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            while lock.swap(CS_CONTENDED, Ordering::Acquire) != CS_FREE {
+                BathyalWaitOnAddress(lock.as_ptr(), CS_CONTENDED, ptr::null());
+            }
         }
-        cs.OwningThread = me;
-        cs.RecursionCount = 1;
-        cs.LockCount = -2;
+        owner.store(me, Ordering::Relaxed);
+        (*section).RecursionCount = 1;
     }
 }
 
@@ -229,12 +270,15 @@ pub unsafe extern "system" fn EnterCriticalSection(section: *mut CRITICAL_SECTIO
 pub unsafe extern "system" fn LeaveCriticalSection(section: *mut CRITICAL_SECTION) {
     // SAFETY: caller-provided section.
     unsafe {
-        let cs = &mut *section;
-        cs.RecursionCount -= 1;
-        if cs.RecursionCount <= 0 {
-            cs.RecursionCount = 0;
-            cs.OwningThread = ptr::null_mut();
-            cs.LockCount = -1;
+        let (lock, owner) = cs_parts(section);
+        (*section).RecursionCount -= 1;
+        if (*section).RecursionCount > 0 {
+            return;
+        }
+        (*section).RecursionCount = 0;
+        owner.store(ptr::null_mut(), Ordering::Relaxed);
+        if lock.swap(CS_FREE, Ordering::Release) == CS_CONTENDED {
+            BathyalWakeAddress(lock.as_ptr(), 1);
         }
     }
 }
@@ -243,13 +287,181 @@ pub unsafe extern "system" fn LeaveCriticalSection(section: *mut CRITICAL_SECTIO
 /// `section` must be an initialized CRITICAL_SECTION that no thread holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DeleteCriticalSection(_section: *mut CRITICAL_SECTION) {
-    // Nothing to release: Bathyal's sections own no kernel objects yet.
+    // Nothing to release: Bathyal's sections own no kernel objects.
+}
+
+// ---- Threads ----
+
+#[unsafe(no_mangle)]
+pub extern "system" fn SetLastError(error: u32) {
+    set_last_error(error);
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn TlsGetValue(_index: u32) -> *mut c_void {
-    not_implemented("kernel32.TlsGetValue");
-    ptr::null_mut()
+pub extern "system" fn GetCurrentThreadId() -> u32 {
+    current_thread_id() as usize as u32
+}
+
+/// # Safety
+/// `start` must be a thread start routine; `id` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateThread(
+    attributes: *const c_void,
+    stack_size: usize,
+    start: LPTHREAD_START_ROUTINE,
+    parameter: *const c_void,
+    flags: THREAD_CREATION_FLAGS,
+    id: *mut u32,
+) -> HANDLE {
+    if !attributes.is_null() || flags & !STACK_SIZE_PARAM_IS_A_RESERVATION != 0 {
+        not_implemented("kernel32.CreateThread with security attributes or creation flags");
+        return ptr::null_mut();
+    }
+    let Some(start) = start else {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return ptr::null_mut();
+    };
+    // The size is the commit, unless the flag makes it the reservation.
+    let (commit, reserve) = if flags & STACK_SIZE_PARAM_IS_A_RESERVATION != 0 { (0, stack_size) } else { (stack_size, 0) };
+    let mut handle: HANDLE = ptr::null_mut();
+    // SAFETY: plain ntdll call with valid out pointers.
+    let status = unsafe { BathyalCreateThread(start as usize, parameter, 0, commit, reserve, &mut handle, id) };
+    if succeeded(status) { handle } else { ptr::null_mut() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn ExitThread(code: u32) -> ! {
+    // SAFETY: plain ntdll call; does not return.
+    unsafe { RtlExitUserThread(code) }
+}
+
+/// # Safety
+/// `code` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetExitCodeThread(thread: HANDLE, code: *mut u32) -> BOOL {
+    // SAFETY: plain ntdll call; caller-provided out pointer.
+    let status = unsafe { NtQueryInformationThread(thread, abi::THREAD_INFO_BATHYAL_EXIT_STATUS, code.cast(), 4, ptr::null_mut()) };
+    if succeeded(status) { TRUE } else { FALSE }
+}
+
+/// An NT relative interval for `milliseconds`, or `None` for INFINITE.
+fn interval(milliseconds: u32) -> Option<i64> {
+    (milliseconds != INFINITE).then(|| -(i64::from(milliseconds) * 10_000))
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> WAIT_EVENT {
+    let timeout = interval(milliseconds);
+    let timeout_ptr = timeout.as_ref().map_or(ptr::null(), |t| t as *const i64);
+    // SAFETY: plain ntdll call.
+    let status = unsafe { NtWaitForSingleObject(handle, 0, timeout_ptr) };
+    match status {
+        STATUS_WAIT_0 => WAIT_OBJECT_0,
+        STATUS_TIMEOUT => WAIT_TIMEOUT,
+        _ => {
+            succeeded(status);
+            WAIT_FAILED
+        }
+    }
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn CloseHandle(handle: HANDLE) -> BOOL {
+    // SAFETY: plain ntdll call.
+    if succeeded(unsafe { NtClose(handle) }) { TRUE } else { FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Sleep(milliseconds: u32) {
+    let delay = interval(milliseconds).unwrap_or(i64::MIN);
+    loop {
+        // SAFETY: plain ntdll call.
+        unsafe { NtDelayExecution(0, &delay) };
+        if milliseconds != INFINITE {
+            return;
+        }
+    }
+}
+
+// TLS slots: the TEB's 64 TlsSlots; the expansion slots are not supported. Unlike
+// Windows, TlsAlloc and TlsFree clear the slot only in the calling thread.
+
+static TLS_IN_USE: AtomicU64 = AtomicU64::new(0);
+
+fn tls_slot(index: u32) -> Option<*mut *mut c_void> {
+    // SAFETY: the TEB is mapped and owned by this thread.
+    let slots = unsafe { &mut (*teb()).TlsSlots };
+    slots.get_mut(index as usize).map(|s| s as *mut *mut c_void)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn TlsAlloc() -> u32 {
+    let mut used = TLS_IN_USE.load(Ordering::Relaxed);
+    loop {
+        let index = (!used).trailing_zeros();
+        if index >= 64 {
+            set_last_error(ERROR_NO_MORE_ITEMS);
+            return TLS_OUT_OF_INDEXES;
+        }
+        match TLS_IN_USE.compare_exchange(used, used | 1 << index, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => {
+                if let Some(slot) = tls_slot(index) {
+                    // SAFETY: this thread's TEB slot.
+                    unsafe { *slot = ptr::null_mut() };
+                }
+                return index;
+            }
+            Err(now) => used = now,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn TlsFree(index: u32) -> BOOL {
+    if index >= 64 || TLS_IN_USE.fetch_and(!(1 << index), Ordering::AcqRel) & (1 << index) == 0 {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if let Some(slot) = tls_slot(index) {
+        // SAFETY: this thread's TEB slot.
+        unsafe { *slot = ptr::null_mut() };
+    }
+    TRUE
+}
+
+/// Clears the last error on success, as Windows does.
+#[unsafe(no_mangle)]
+pub extern "system" fn TlsGetValue(index: u32) -> *mut c_void {
+    match tls_slot(index) {
+        Some(slot) => {
+            set_last_error(ERROR_SUCCESS);
+            // SAFETY: this thread's TEB slot.
+            unsafe { *slot }
+        }
+        None => {
+            set_last_error(ERROR_INVALID_PARAMETER);
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn TlsSetValue(index: u32, value: *const c_void) -> BOOL {
+    match tls_slot(index) {
+        Some(slot) => {
+            // SAFETY: this thread's TEB slot.
+            unsafe { *slot = value.cast_mut() };
+            TRUE
+        }
+        None => {
+            set_last_error(ERROR_INVALID_PARAMETER);
+            FALSE
+        }
+    }
 }
 
 /// The current-process pseudo-handle.
@@ -349,7 +561,3 @@ pub unsafe extern "system" fn RaiseException(code: u32, flags: u32, count: u32, 
     unsafe { RtlRaiseException(&record) }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Sleep(_milliseconds: u32) {
-    not_implemented("kernel32.Sleep");
-}
