@@ -6,13 +6,15 @@
 //! number and its argument kinds (packed four bits each) to `thunk`. The thunk widens every argument
 //! to 64 bits (handles sign-extended, so the pseudo handles -1 and -2 stay -1 and -2),
 //! converts the structures whose layout depends on pointer size into their 64-bit
-//! form on its own stack, and traps with `int 0x80`: `eax` holds the call number and
-//! `edx` points at the 64-bit arguments. Afterwards it copies results back into the
+//! form on its own stack, and far-calls the host's 64-bit stub (ADR-011): `eax` holds
+//! the call number and `edx` points at the 64-bit arguments; the stub runs `syscall`
+//! as a 64-bit ntdll stub would. Afterwards it copies results back into the
 //! caller's 32-bit structures. Everything a 32-bit process owns lies below 2 GB, so
 //! a 32-bit pointer is also a valid 64-bit one.
 
 use core::arch::naked_asm;
 use core::mem::{offset_of, size_of, zeroed, MaybeUninit};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Wdk::Foundation::{OBJECT_ATTRIBUTES, OBJECT_ATTRIBUTES64};
 use windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION;
@@ -107,14 +109,37 @@ fn sign_extend(v: u32) -> u64 {
     v as i32 as i64 as u64
 }
 
-/// Trap into Bathyal with a call number and its 64-bit arguments.
+/// The far pointer to the host's 64-bit system call stub (nt/src/wow64_stub.rs):
+/// its 32-bit offset in the low half, the 64-bit code selector above it, as
+/// `call fword ptr` reads them.
+static SYSCALL_STUB: AtomicU64 = AtomicU64::new(0);
+
+/// The 64-bit user code selector the stub runs under.
+const CS64: u64 = 0x33;
+
+/// Record where the stub is. Called once at process start, before any NT call.
+pub fn set_syscall_stub(address: u64) {
+    SYSCALL_STUB.store((CS64 << 32) | (address & 0xffff_ffff), Ordering::Release);
+}
+
+/// Make an NT call with a call number and its 64-bit arguments, through the stub.
 ///
 /// # Safety
-/// `args` must hold the call's arguments in Bathyal's 64-bit ABI.
+/// `args` must hold the call's arguments in Bathyal's 64-bit ABI, MAX_ARGS of them.
 unsafe fn trap(number: u32, args: *const u64) -> NTSTATUS {
     let status: i32;
-    // SAFETY: caller contract; Bathyal answers the trap and returns the status in eax.
-    unsafe { core::arch::asm!("int 0x80", inlateout("eax") number as i32 => status, in("edx") args, options(nostack)) };
+    // SAFETY: caller contract. The stub runs the call in 64-bit mode and far-returns
+    // with the status in eax; `syscall` clobbers ecx, and the stub reuses edx. It
+    // uses the stack below esp.
+    unsafe {
+        core::arch::asm!(
+            "call fword ptr [{stub}]",
+            stub = in(reg) SYSCALL_STUB.as_ptr(),
+            inlateout("eax") number as i32 => status,
+            inlateout("edx") args => _,
+            lateout("ecx") _,
+        )
+    };
     status
 }
 
@@ -366,7 +391,8 @@ wow64_calls! {
 
 /// Report STATUS_NOT_IMPLEMENTED for `what`, through the host's log.
 pub fn not_implemented(what: &str) -> NTSTATUS {
-    let args = [what.as_ptr() as usize as u64, what.len() as u64];
+    let mut args = [0u64; MAX_ARGS];
+    args[..2].copy_from_slice(&[what.as_ptr() as usize as u64, what.len() as u64]);
     // SAFETY: BathyalNotImplemented takes a string pointer and length.
     let _ = unsafe { trap(abi::NT_BATHYAL_NOT_IMPLEMENTED, args.as_ptr()) };
     STATUS_NOT_IMPLEMENTED

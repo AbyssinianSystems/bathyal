@@ -171,6 +171,9 @@ pub struct ProcessInfo {
     pub image_path: [u64; 2],
     pub command_line: [u64; 2],
     pub current_directory: [u64; 2],
+    /// The 64-bit system call stub the ntdll far-calls through CS 0x33, below 4 GB
+    /// (nt/src/wow64_stub.rs).
+    pub syscall_stub: u64,
 }
 
 /// What a 32-bit process's `BathyalProcessStart` receives: the start block, then the

@@ -21,12 +21,13 @@
 //! `bathyal_guest_exited` on that saved stack, so the host thread finishes normally.
 //!
 //! A 32-bit guest thread (WoW64, `docs/wow64.md`) runs in compatibility mode (code
-//! selector 0x23) with FS based at its 32-bit TEB. Its ntdll traps with `int 0x80`,
-//! which Syscall User Dispatch also turns into SIGSYS. glibc keeps its thread pointer
-//! in FS, so every signal enters through a trampoline: if the interrupted code ran in
-//! compatibility mode, it saves the guest FS base and loads the host one (kept at the
-//! base of the thread's signal stack), and restores the guest's before returning to
-//! it. This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
+//! selector 0x23) with FS based at its 32-bit TEB. Its ntdll far-calls a 64-bit stub
+//! that runs `syscall` (ADR-011), so its calls arrive as 64-bit ones, from code
+//! running under CS 0x33 but still with the guest's FS base. glibc keeps its thread
+//! pointer in FS, so every signal enters through a trampoline: if the FS base is not
+//! the host's (kept at the base of the thread's signal stack), it saves the guest's
+//! and loads the host's, and restores the guest's before returning to the guest.
+//! This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
 
 use core::arch::global_asm;
 use core::cell::Cell;
@@ -51,10 +52,9 @@ const USER32_CS: u64 = 0x23;
 const USER_CS: u64 = 0x33;
 /// `AT_HWCAP2` bit for user-mode FSGSBASE (Linux uapi asm/hwcap2.h).
 const HWCAP2_FSGSBASE: libc::c_ulong = 1 << 1;
-/// Offset in `ucontext_t` of the saved code selector: the low 16 bits of
-/// `gregs[REG_CSGSFS]`.
-const CS_OFFSET: usize =
-    core::mem::offset_of!(libc::ucontext_t, uc_mcontext) + core::mem::offset_of!(libc::mcontext_t, gregs) + 8 * libc::REG_CSGSFS as usize;
+/// Offset in `ucontext_t` of the saved instruction pointer.
+const RIP_OFFSET: usize =
+    core::mem::offset_of!(libc::ucontext_t, uc_mcontext) + core::mem::offset_of!(libc::mcontext_t, gregs) + 8 * libc::REG_RIP as usize;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SIGNAL_STACK_SIZE: usize = 256 * 1024;
 
@@ -67,6 +67,9 @@ thread_local! {
     static HOST_RSP: Cell<u64> = const { Cell::new(0) };
     /// This thread's guest TEB.
     static TEB: Cell<u64> = const { Cell::new(0) };
+    /// Whether this thread's guest code is 32-bit, so a replaced context resumes in
+    /// compatibility mode.
+    static WOW64: Cell<bool> = const { Cell::new(false) };
 }
 
 fn set_selector(value: u8) {
@@ -162,7 +165,8 @@ global_asm!(
 
 // Signal trampolines: trampoline(sig, info, ucontext) calls the Rust handler between
 // the FS swaps described in the module note. The host FS base is the first word of
-// the signal stack, which is aligned to its size.
+// the signal stack, which is aligned to its size. A guest that runs with the host's
+// FS base (every 64-bit guest) needs no swap.
 macro_rules! signal_trampoline {
     ($name:literal, $handler:ident) => {
         global_asm!(
@@ -173,29 +177,31 @@ macro_rules! signal_trampoline {
             "sub rsp, 8",
             "xor r12d, r12d",
             "mov rbx, rdx",
-            "movzx eax, word ptr [rdx + {cs}]",
-            "cmp eax, {cs32}",
-            "jne 2f",
-            "rdfsbase r12",
+            "rdfsbase rcx",
             "mov rax, rsp",
             "and rax, {mask}",
             "mov rax, [rax]",
+            "cmp rcx, rax",
+            "je 2f",
+            "mov r12, rcx",
             "wrfsbase rax",
             "2:",
             "call {handler}",
+            // Back to the guest's FS base, unless the guest thread ended and the
+            // signal returns into the host.
             "test r12, r12",
             "jz 3f",
-            "movzx eax, word ptr [rbx + {cs}]",
-            "cmp eax, {cs32}",
-            "jne 3f",
+            "lea rax, [rip + {exited}]",
+            "cmp [rbx + {rip}], rax",
+            "je 3f",
             "wrfsbase r12",
             "3:",
             "add rsp, 8",
             "pop r12",
             "pop rbx",
             "ret",
-            cs = const CS_OFFSET,
-            cs32 = const USER32_CS,
+            rip = const RIP_OFFSET,
+            exited = sym bathyal_guest_exited,
             mask = const !(SIGNAL_STACK_SIZE - 1),
             handler = sym $handler,
         );
@@ -289,6 +295,13 @@ impl SyscallFrame for Frame<'_> {
 
     fn set_context(&mut self, context: &GuestContext) {
         write_context(self.uc, context);
+        if WOW64.with(Cell::get) {
+            // The call came through the 64-bit stub; a 32-bit context resumes in
+            // compatibility mode, where the trampoline restores the guest FS base.
+            let g = &mut self.uc.uc_mcontext.gregs;
+            let csgsfs = g[libc::REG_CSGSFS as usize] as u64;
+            g[libc::REG_CSGSFS as usize] = ((csgsfs & !0xffff) | USER32_CS) as libc::greg_t;
+        }
         self.resumed = true;
     }
 
@@ -297,13 +310,6 @@ impl SyscallFrame for Frame<'_> {
     }
 
     fn arg(&self, index: usize) -> u64 {
-        if compat_mode(self.uc) {
-            // A 32-bit ntdll passes `edx` pointing at its arguments, widened to u64.
-            let args = self.uc.uc_mcontext.gregs[libc::REG_RDX as usize] as u64 & 0xffff_ffff;
-            // SAFETY: the guest ntdll's argument array, on its stack. A bad pointer
-            // faults here, in Bathyal, and ends the process.
-            return unsafe { ptr::read_unaligned((args + 8 * index as u64) as *const u64) };
-        }
         match index {
             0 => self.uc.uc_mcontext.gregs[libc::REG_R10 as usize] as u64,
             1 => self.uc.uc_mcontext.gregs[libc::REG_RDX as usize] as u64,
@@ -516,6 +522,7 @@ impl LinuxPlatform {
             self.log(format_args!("32-bit programs need the FSGSBASE instructions (Linux 5.9 or later on a CPU with them)"));
             return ready(Err(errno_error(libc::ENOSYS)));
         }
+        WOW64.with(|w| w.set(entry.teb32 != 0));
         let stack = match self.prepare_thread(entry.teb) {
             Ok(stack) => stack,
             Err(e) => return ready(Err(e)),

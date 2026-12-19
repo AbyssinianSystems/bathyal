@@ -185,6 +185,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/ntdll/src/seh32.rs` | Original |
 | `guest/ntdll/src/vectored.rs` | Original |
 | `nt/src/exception32.rs` | Original |
+| `nt/src/wow64_stub.rs` | Original |
 | `guest/kernel32/forwards-x86.def` | Original |
 | `tests/expected/hello.32.exitcode` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
 | `tests/expected/hello.32.stdout` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
