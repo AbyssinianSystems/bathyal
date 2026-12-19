@@ -29,7 +29,7 @@ app32.exe -> kernel32.dll (i686) -> ntdll.dll (i686) -> thunk to the 64-bit ABI 
 
 ## Status
 
-As of 2026-12-19, 15 of the 18 tests match Windows as 32-bit builds, sqlite included. The three SEH tests skip: their sources use x64 `CONTEXT` fields, and x86 exceptions are not implemented. In place:
+As of 2026-12-19, all 18 tests match Windows as 32-bit builds, sqlite and the three SEH tests included, and CI fails if any test skips its 32-bit build. In place:
 
 - PE32 loading below 2 GB (`nt/src/pe.rs`, `nt/src/loader.rs`), a 2 GB limit on the address space (`nt/src/vm.rs`), and `Platform::map_below`, which on Linux takes the lowest free gap in `/proc/self/maps`.
 - Thread setup: the 32-bit TEB with its `NT_TIB32`, client id and TLS slots, and a stdcall start frame (`nt/src/thread.rs`). The start block of a 32-bit process is an `abi::StartBlock32`, whose `ProcessInfo` gives the i686 ntdll what it needs to build the 32-bit PEB and process parameters (`guest/ntdll/src/process32.rs`).
