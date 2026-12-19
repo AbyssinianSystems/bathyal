@@ -24,7 +24,9 @@ use core::ptr;
 use core::sync::atomic::{AtomicU8, Ordering};
 use std::io::Write;
 
-use platform::{Error, FaultKind, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame};
+use platform::{
+    Access, Error, FaultKind, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame,
+};
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
 const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
@@ -71,26 +73,78 @@ struct KernelSigaction {
     mask: u64,
 }
 
+/// Where each `GuestContext::gpr` register lives in `gregs`.
+const GPR: [libc::c_int; 16] = [
+    libc::REG_RAX, libc::REG_RCX, libc::REG_RDX, libc::REG_RBX, libc::REG_RSP, libc::REG_RBP, libc::REG_RSI, libc::REG_RDI,
+    libc::REG_R8, libc::REG_R9, libc::REG_R10, libc::REG_R11, libc::REG_R12, libc::REG_R13, libc::REG_R14, libc::REG_R15,
+];
+
+fn read_context(uc: &libc::ucontext_t) -> GuestContext {
+    let g = &uc.uc_mcontext.gregs;
+    let mut c = GuestContext::default();
+    for (slot, &reg) in c.gpr.iter_mut().zip(GPR.iter()) {
+        *slot = g[reg as usize] as u64;
+    }
+    c.rip = g[libc::REG_RIP as usize] as u64;
+    c.rflags = g[libc::REG_EFL as usize] as u64;
+    if !uc.uc_mcontext.fpregs.is_null() {
+        // SAFETY: the kernel's FPU state starts with the 512-byte FXSAVE image.
+        unsafe { ptr::copy_nonoverlapping(uc.uc_mcontext.fpregs.cast::<u8>(), c.fxsave.as_mut_ptr(), 512) };
+    }
+    c
+}
+
+fn write_context(uc: &mut libc::ucontext_t, c: &GuestContext) {
+    let g = &mut uc.uc_mcontext.gregs;
+    for (&value, &reg) in c.gpr.iter().zip(GPR.iter()) {
+        g[reg as usize] = value as libc::greg_t;
+    }
+    g[libc::REG_RIP as usize] = c.rip as libc::greg_t;
+    // Only the flags user mode may change: CF PF AF ZF SF TF DF OF, and AC, ID.
+    const USER_FLAGS: u64 = 0x0024_0dd5;
+    let old = g[libc::REG_EFL as usize] as u64;
+    g[libc::REG_EFL as usize] = ((old & !USER_FLAGS) | (c.rflags & USER_FLAGS)) as libc::greg_t;
+    if !uc.uc_mcontext.fpregs.is_null() {
+        // SAFETY: as in read_context. MXCSR reserved bits are cleared so sigreturn
+        // does not reject the state.
+        unsafe {
+            ptr::copy_nonoverlapping(c.fxsave.as_ptr(), uc.uc_mcontext.fpregs.cast::<u8>(), 512);
+            (*uc.uc_mcontext.fpregs).mxcsr &= 0xffff;
+        }
+    }
+}
+
 /// A guest system call as found in the SIGSYS signal context.
 struct Frame<'a> {
-    gregs: &'a [libc::greg_t; 23],
+    uc: &'a mut libc::ucontext_t,
+    /// Set when the handler replaced the whole register state.
+    resumed: bool,
 }
 
 impl SyscallFrame for Frame<'_> {
+    fn context(&self) -> GuestContext {
+        read_context(self.uc)
+    }
+
+    fn set_context(&mut self, context: &GuestContext) {
+        write_context(self.uc, context);
+        self.resumed = true;
+    }
+
     fn number(&self) -> u32 {
-        self.gregs[libc::REG_RAX as usize] as u32
+        self.uc.uc_mcontext.gregs[libc::REG_RAX as usize] as u32
     }
 
     fn arg(&self, index: usize) -> u64 {
         match index {
-            0 => self.gregs[libc::REG_R10 as usize] as u64,
-            1 => self.gregs[libc::REG_RDX as usize] as u64,
-            2 => self.gregs[libc::REG_R8 as usize] as u64,
-            3 => self.gregs[libc::REG_R9 as usize] as u64,
+            0 => self.uc.uc_mcontext.gregs[libc::REG_R10 as usize] as u64,
+            1 => self.uc.uc_mcontext.gregs[libc::REG_RDX as usize] as u64,
+            2 => self.uc.uc_mcontext.gregs[libc::REG_R8 as usize] as u64,
+            3 => self.uc.uc_mcontext.gregs[libc::REG_R9 as usize] as u64,
             _ => {
                 // At the `syscall` in an ntdll stub, [rsp] is the stub's return address
                 // and [rsp+8..0x28] is the caller's shadow space; argument 4 follows.
-                let rsp = self.gregs[libc::REG_RSP as usize] as u64;
+                let rsp = self.uc.uc_mcontext.gregs[libc::REG_RSP as usize] as u64;
                 let addr = rsp + 0x28 + 8 * (index as u64 - 4);
                 // SAFETY: the guest stack is mapped; a bad guest rsp faults here, which
                 // M2 turns into a guest exception.
@@ -106,18 +160,18 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
 
     // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
     let uc = unsafe { &mut *(context as *mut libc::ucontext_t) };
-    let status = {
-        let frame = Frame { gregs: &uc.uc_mcontext.gregs };
-        // SAFETY: HANDLER is set before the guest starts and only used on this thread.
-        match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
-            Some(handler) => handler.syscall(&frame),
-            None => {
-                let _ = writeln!(std::io::stderr(), "bathyal: SIGSYS with no handler");
-                unsafe { libc::_exit(127) }
-            }
+    let mut frame = Frame { uc, resumed: false };
+    // SAFETY: HANDLER is set before the guest starts and only used on this thread.
+    let status = match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
+        Some(handler) => handler.syscall(&mut frame),
+        None => {
+            let _ = writeln!(std::io::stderr(), "bathyal: SIGSYS with no handler");
+            unsafe { libc::_exit(127) }
         }
     };
-    uc.uc_mcontext.gregs[libc::REG_RAX as usize] = status as libc::greg_t;
+    if !frame.resumed {
+        frame.uc.uc_mcontext.gregs[libc::REG_RAX as usize] = status as libc::greg_t;
+    }
 
     // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
     SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
@@ -158,7 +212,7 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         return;
     }
     // SAFETY: the kernel passes valid siginfo and ucontext to an SA_SIGINFO handler.
-    let (info, uc) = unsafe { (&*info, &*(context as *const libc::ucontext_t)) };
+    let (info, uc) = unsafe { (&*info, &mut *(context as *mut libc::ucontext_t)) };
     let kind = match sig {
         libc::SIGSEGV | libc::SIGBUS => FaultKind::AccessViolation,
         libc::SIGILL => FaultKind::IllegalInstruction,
@@ -171,12 +225,23 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         pc: uc.uc_mcontext.gregs[libc::REG_RIP as usize] as u64,
         // SAFETY: si_addr is valid for these signals.
         address: unsafe { info.si_addr() } as u64,
+        // The page fault error code: bit 1 is a write, bit 4 an instruction fetch.
+        access: match uc.uc_mcontext.gregs[libc::REG_ERR as usize] {
+            e if e & 0x10 != 0 => Access::Execute,
+            e if e & 0x2 != 0 => Access::Write,
+            _ => Access::Read,
+        },
     };
+    let mut context = read_context(uc);
     // SAFETY: HANDLER is set before the guest starts and only used on this thread.
     match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
-        Some(handler) => handler.fault(&fault),
+        Some(handler) => handler.fault(&fault, &mut context),
         None => unsafe { libc::_exit(127) },
     }
+    write_context(uc, &context);
+
+    // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
 }
 
 fn last_error() -> Error {

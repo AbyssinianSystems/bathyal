@@ -6,22 +6,25 @@
 //! and fail with `STATUS_NOT_IMPLEMENTED`.
 //!
 //! Guest pointers are used directly: guest and Bathyal share one address space. They
-//! are not yet validated; a bad pointer faults in Bathyal. M2 adds probing so it
-//! becomes `STATUS_ACCESS_VIOLATION` instead.
+//! are not yet validated; a bad pointer faults in Bathyal rather than returning
+//! `STATUS_ACCESS_VIOLATION`.
 
 use alloc::vec::Vec;
 use core::slice;
 
-use platform::{FaultKind, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
+use core::ptr;
+
+use platform::{GuestContext, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
 use windows_sys::Win32::Foundation::{
-    NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
-    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
+    NTSTATUS, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
     STATUS_INFO_LENGTH_MISMATCH, STATUS_UNHANDLED_EXCEPTION,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 
 use crate::abi;
+use crate::exception;
 use crate::handles::{Handles, Object, CURRENT_PROCESS};
 use crate::vm::AddressSpace;
 
@@ -29,11 +32,58 @@ pub struct Nt<P: Platform + 'static> {
     platform: &'static P,
     handles: Handles,
     vm: AddressSpace,
+    /// Guest ntdll's `BathyalExceptionDispatcher`, and the lowest usable address of
+    /// the thread's stack. Until set, faults end the process.
+    dispatcher: u64,
+    stack_limit: u64,
 }
 
 impl<P: Platform> Nt<P> {
     pub fn new(platform: &'static P, handles: Handles, vm: AddressSpace) -> Self {
-        Self { platform, handles, vm }
+        Self { platform, handles, vm, dispatcher: 0, stack_limit: 0 }
+    }
+
+    /// Where exceptions are delivered for the (one) guest thread.
+    pub fn set_exception_target(&mut self, dispatcher: u64, stack_limit: u64) {
+        (self.dispatcher, self.stack_limit) = (dispatcher, stack_limit);
+    }
+
+    /// End the process for an exception nothing handled, as Windows does with the
+    /// exception code as the exit code.
+    fn unhandled(&self, code: NTSTATUS, address: u64, why: &str) -> ! {
+        self.platform.log(format_args!("unhandled exception {:#x} at {address:#x}: {why}", code as u32));
+        self.platform.exit(code as u32)
+    }
+
+    /// NtContinue(Context, TestAlert)
+    fn continue_(&mut self, f: &mut dyn SyscallFrame) -> NTSTATUS {
+        let (context, alert) = (f.arg(0) as *const CONTEXT, f.arg(1));
+        if context.is_null() {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if alert != 0 {
+            return self.not_implemented(format_args!("NtContinue with TestAlert"));
+        }
+        let mut regs = f.context();
+        // SAFETY: guest pointer; see the module note on validation.
+        exception::apply_windows(&unsafe { ptr::read_unaligned(context) }, &mut regs);
+        f.set_context(&regs);
+        STATUS_SUCCESS
+    }
+
+    /// NtRaiseException(ExceptionRecord, Context, FirstChance). Guest ntdll raises
+    /// with FirstChance FALSE once dispatch found no handler: the process ends.
+    fn raise_exception(&mut self, f: &mut dyn SyscallFrame) -> NTSTATUS {
+        let (record, context, first) = (f.arg(0) as *const EXCEPTION_RECORD, f.arg(1), f.arg(2) as u8);
+        if record.is_null() || context == 0 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if first != 0 {
+            return self.not_implemented(format_args!("NtRaiseException first chance"));
+        }
+        // SAFETY: guest pointer; see the module note on validation.
+        let record = unsafe { ptr::read_unaligned(record) };
+        self.unhandled(record.ExceptionCode, record.ExceptionAddress as u64, "no handler")
     }
 
     /// Virtual memory calls act on the current process only, so far.
@@ -213,24 +263,23 @@ impl<P: Platform> Nt<P> {
 }
 
 impl<P: Platform> GuestHandler for Nt<P> {
-    /// Stopgap until structured exceptions (M2): report the fault and end the
-    /// process with its exception code, as an unhandled exception does on Windows.
-    fn fault(&mut self, fault: &GuestFault) -> ! {
-        let code = match fault.kind {
-            FaultKind::AccessViolation => STATUS_ACCESS_VIOLATION,
-            FaultKind::IllegalInstruction => STATUS_ILLEGAL_INSTRUCTION,
-            FaultKind::IntegerDivideByZero => STATUS_INTEGER_DIVIDE_BY_ZERO,
-            FaultKind::Breakpoint => STATUS_BREAKPOINT,
-            FaultKind::Other(_) => STATUS_UNHANDLED_EXCEPTION,
+    /// Turn the fault into a Windows exception and hand it to guest ntdll.
+    fn fault(&mut self, fault: &GuestFault, regs: &mut GuestContext) {
+        let Some(record) = exception::fault_record(fault, regs) else {
+            self.platform.log(format_args!("guest fault {:?} at {:#x}: no Windows exception for it", fault.kind, fault.pc));
+            self.unhandled(STATUS_UNHANDLED_EXCEPTION, fault.pc, "untranslated fault");
         };
-        self.platform.log(format_args!(
-            "unhandled guest fault {:?} at pc {:#x}, address {:#x}: exiting with {:#x} (exception dispatch is not implemented)",
-            fault.kind, fault.pc, fault.address, code as u32
-        ));
-        self.platform.exit(code as u32)
+        if self.dispatcher == 0 {
+            self.unhandled(record.ExceptionCode, fault.pc, "before exception dispatch was set up");
+        }
+        let context = exception::to_windows(regs);
+        // SAFETY: the stack from its limit up is the guest thread's own memory.
+        if unsafe { exception::deliver(&record, &context, regs, self.dispatcher, self.stack_limit) }.is_err() {
+            self.unhandled(record.ExceptionCode, fault.pc, "no stack left to dispatch it");
+        }
     }
 
-    fn syscall(&mut self, f: &dyn SyscallFrame) -> u64 {
+    fn syscall(&mut self, f: &mut dyn SyscallFrame) -> u64 {
         let status = match f.number() {
             abi::NT_TERMINATE_PROCESS => self.terminate_process(f.arg(0), f.arg(1) as u32),
             abi::NT_WRITE_FILE => self.write_file(f),
@@ -239,6 +288,8 @@ impl<P: Platform> GuestHandler for Nt<P> {
             abi::NT_FREE_VIRTUAL_MEMORY => status(self.free_virtual_memory(f)),
             abi::NT_PROTECT_VIRTUAL_MEMORY => status(self.protect_virtual_memory(f)),
             abi::NT_QUERY_VIRTUAL_MEMORY => status(self.query_virtual_memory(f)),
+            abi::NT_CONTINUE => self.continue_(f),
+            abi::NT_RAISE_EXCEPTION => self.raise_exception(f),
             abi::NT_BATHYAL_NOT_IMPLEMENTED => self.guest_not_implemented(f.arg(0), f.arg(1) as usize),
             n => self.not_implemented(format_args!("system call {n:#x}")),
         };
@@ -298,7 +349,7 @@ mod tests {
     }
 
     fn call(nt: &mut Nt<MockPlatform>, number: u32, args: Vec<u64>) -> NTSTATUS {
-        nt.syscall(&Call { number, args }) as u32 as NTSTATUS
+        nt.syscall(&mut Call { number, args, ..Call::default() }) as u32 as NTSTATUS
     }
 
     fn iosb() -> Box<IO_STATUS_BLOCK> {
@@ -405,5 +456,28 @@ mod tests {
     fn terminate_current_process_exits_with_the_full_code() {
         let (mut nt, _) = nt(false);
         call(&mut nt, abi::NT_TERMINATE_PROCESS, vec![u64::MAX, 0x1234_5678]);
+    }
+
+    #[test]
+    fn continue_resumes_with_the_given_context() {
+        let (mut nt, _) = nt(false);
+        let mut regs = platform::GuestContext::default();
+        regs.gpr[platform::GuestContext::RSP] = 0x8000;
+        let mut context = crate::exception::to_windows(&regs);
+        (context.Rip, context.Rsp, context.Rbx) = (0x1234, 0x9000, 7);
+        let mut call = Call { number: abi::NT_CONTINUE, args: vec![&context as *const _ as u64, 0], regs, resumed: None };
+        nt.syscall(&mut call);
+        let resumed = call.resumed.expect("NtContinue replaces the registers");
+        assert_eq!((resumed.rip, resumed.gpr[platform::GuestContext::RSP], resumed.gpr[3]), (0x1234, 0x9000, 7));
+    }
+
+    #[test]
+    #[should_panic(expected = "exit(3221225477)")]
+    fn second_chance_exception_exits_with_its_code() {
+        let (mut nt, _) = nt(false);
+        let mut record: windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD = unsafe { core::mem::zeroed() };
+        record.ExceptionCode = windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
+        let context = crate::exception::to_windows(&platform::GuestContext::default());
+        call(&mut nt, abi::NT_RAISE_EXCEPTION, vec![&record as *const _ as u64, &context as *const _ as u64, 0]);
     }
 }

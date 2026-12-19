@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use platform::{Error, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
+use platform::{Error, GuestContext, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
 
 pub const PAGE: usize = 0x1000;
 
@@ -81,12 +81,24 @@ impl Platform for MockPlatform {
 }
 
 /// A system call with its arguments held in a list.
+#[derive(Default)]
 pub struct Call {
     pub number: u32,
     pub args: Vec<u64>,
+    /// The registers the call sees, and what the handler resumed with, if anything.
+    pub regs: GuestContext,
+    pub resumed: Option<GuestContext>,
 }
 
 impl SyscallFrame for Call {
+    fn context(&self) -> GuestContext {
+        self.regs
+    }
+
+    fn set_context(&mut self, context: &GuestContext) {
+        self.resumed = Some(*context);
+    }
+
     fn number(&self) -> u32 {
         self.number
     }

@@ -67,6 +67,36 @@ pub trait SyscallFrame {
     fn number(&self) -> u32;
     /// Argument `index`, counted from zero.
     fn arg(&self, index: usize) -> u64;
+    /// The guest's registers at the `syscall` instruction (`rip` is after it).
+    fn context(&self) -> GuestContext;
+    /// Resume the guest with `context` instead of returning from the system call:
+    /// every register, `rax` included, comes from `context`.
+    fn set_context(&mut self, context: &GuestContext);
+}
+
+/// The guest's user-mode register state.
+#[derive(Clone, Copy)]
+#[repr(C, align(16))]
+pub struct GuestContext {
+    /// rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8 to r15: the order x86 numbers them.
+    pub gpr: [u64; 16],
+    pub rip: u64,
+    pub rflags: u64,
+    /// The FXSAVE image: x87 state, MXCSR and the XMM registers.
+    pub fxsave: [u8; 512],
+}
+
+impl GuestContext {
+    pub const RAX: usize = 0;
+    pub const RCX: usize = 1;
+    pub const RDX: usize = 2;
+    pub const RSP: usize = 4;
+}
+
+impl Default for GuestContext {
+    fn default() -> Self {
+        Self { gpr: [0; 16], rip: 0, rflags: 0, fxsave: [0; 512] }
+    }
 }
 
 /// What kind of processor fault guest code took.
@@ -80,24 +110,35 @@ pub enum FaultKind {
     Other(i32),
 }
 
+/// What an access violation tried to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Execute,
+}
+
 /// A processor fault in guest code.
 #[derive(Clone, Copy, Debug)]
 pub struct GuestFault {
     pub kind: FaultKind,
-    /// Address of the faulting instruction.
+    /// Address of the faulting instruction. For a breakpoint, the address after the
+    /// `int3`: x86 reports it as a trap, after the instruction.
     pub pc: u64,
     /// The inaccessible address, for access violations.
     pub address: u64,
+    /// What the access violation tried to do.
+    pub access: Access,
 }
 
 /// Receives what guest code raises: system calls and faults.
 pub trait GuestHandler {
     /// A system call. Returns the NTSTATUS the guest sees in `rax`.
-    fn syscall(&mut self, frame: &dyn SyscallFrame) -> u64;
+    fn syscall(&mut self, frame: &mut dyn SyscallFrame) -> u64;
 
-    /// A fault in guest code. Until structured exceptions exist (M2), this ends the
-    /// process.
-    fn fault(&mut self, fault: &GuestFault) -> !;
+    /// A fault in guest code, with the guest's registers at the fault. The guest
+    /// resumes with `context` as the handler leaves it.
+    fn fault(&mut self, fault: &GuestFault, context: &mut GuestContext);
 }
 
 pub trait Platform {

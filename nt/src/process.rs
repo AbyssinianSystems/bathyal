@@ -27,6 +27,8 @@ const MAX_STACK: usize = 256 * 1024 * 1024;
 
 /// Guest ntdll's process start routine (see `abi::StartBlock`).
 const PROCESS_START: &str = "BathyalProcessStart";
+/// Guest ntdll's exception dispatcher (see `exception`).
+const EXCEPTION_DISPATCHER: &str = "BathyalExceptionDispatcher";
 
 /// Process and main-thread ids. Windows ids are multiples of 4; the values are
 /// otherwise arbitrary while Bathyal runs one process.
@@ -73,6 +75,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     let ntdll = loader.load_system("ntdll.dll").map_err(StartError::Load)?;
     let exe_index = loader.load_exe(exe_name, exe).map_err(StartError::Load)?;
     let start_routine = loader.export_address(ntdll, PROCESS_START).map_err(StartError::Load)?;
+    let dispatcher = loader.export_address(ntdll, EXCEPTION_DISPATCHER).map_err(StartError::Load)?;
 
     let mut handles = Handles::default();
     let std_handles = [
@@ -205,5 +208,6 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     unsafe { *(rsp as *mut u64) = 0 };
 
     let nt: &'static mut Nt<P> = Box::leak(Box::new(Nt::new(platform, handles, vm)));
+    nt.set_exception_target(dispatcher as u64, stack_limit as u64);
     platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp as u64, teb: teb as u64, arg0: block as u64 }, nt)
 }

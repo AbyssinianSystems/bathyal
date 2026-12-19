@@ -15,6 +15,8 @@ pub const NT_ALLOCATE_VIRTUAL_MEMORY: u32 = 0x0004;
 pub const NT_FREE_VIRTUAL_MEMORY: u32 = 0x0005;
 pub const NT_PROTECT_VIRTUAL_MEMORY: u32 = 0x0006;
 pub const NT_QUERY_VIRTUAL_MEMORY: u32 = 0x0007;
+pub const NT_CONTINUE: u32 = 0x0008;
+pub const NT_RAISE_EXCEPTION: u32 = 0x0009;
 
 /// Device type of console handles: `FILE_DEVICE_CONSOLE` (windows-sys
 /// `Win32::System::Ioctl`, repeated here because this file has no dependencies).
