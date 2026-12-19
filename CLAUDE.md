@@ -79,11 +79,13 @@ cargo clippy --workspace -- -D warnings
 
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
-Current milestone: **M3** (real console app). Scope: whatever a real tool needs beyond M2 (SQLite shell or 7-Zip CLI). Done when the tool completes a real workload with output matching Windows. The tool is not chosen yet; its test programs are not written yet.
+Current milestone: **M3** (real console app). Scope: whatever a real tool needs beyond M2 (SQLite shell or 7-Zip CLI). Done when the tool completes a real workload with output matching Windows. The tool is the SQLite shell. Closed Dec 18, 2026 (see below); M4 starts when Rihoj says so.
 
 M1 (hello console) closed Dec 18, 2026: `hello.exe` (built `-nostdlib`) matches Windows output and exit code 42 in CI. Details: `docs/handoff.md`, M1 note.
 
 M2 (NT core) closed Dec 18, 2026: all 13 console tests (`hello_crt`, `crt_basic`, `critsec`, `errors`, `exit_code`, `vmem`, `seh_vectored`, `seh_frame`, `seh_unhandled`, `threads`, `sync`, `files`, `hello`) match Windows output and exit codes in CI. `ntsync` is not used: neither WSL2's kernel nor the CI runner has it, so waits use futexes. Limits: `docs/syscalls.md`.
+
+M3 (real console app) closed Dec 18, 2026: the unmodified SQLite 3.55.0 shell (`tests/programs/sqlite.c`, fetched and hash-checked by `scripts/fetch-sqlite.sh`) runs a 48-line session from `tests/programs/sqlite.stdin` (a 2000-row database file, transactions, CSV export and import, column, list, box and line modes, an integrity check, JSON) and matches Windows output byte for byte and exit code 0 in CI, with the 13 M2 tests. Drive C: is the working directory until M7. Limits: `docs/syscalls.md`.
 
 ## Open decisions
 
