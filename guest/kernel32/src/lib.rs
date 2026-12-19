@@ -55,6 +55,10 @@ unsafe extern "system" {
         output: *mut c_void,
         output_length: u32,
     ) -> NTSTATUS;
+    fn NtAllocateVirtualMemory(process: HANDLE, base: *mut *mut c_void, zero_bits: usize, size: *mut usize, kind: u32, protect: u32) -> NTSTATUS;
+    fn NtFreeVirtualMemory(process: HANDLE, base: *mut *mut c_void, size: *mut usize, kind: u32) -> NTSTATUS;
+    fn NtProtectVirtualMemory(process: HANDLE, base: *mut *mut c_void, size: *mut usize, protect: u32, old: *mut u32) -> NTSTATUS;
+    fn NtQueryVirtualMemory(process: HANDLE, base: *const c_void, class: u32, info: *mut c_void, length: usize, returned: *mut usize) -> NTSTATUS;
     fn RtlNtStatusToDosError(status: NTSTATUS) -> u32;
     fn BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS;
 }
@@ -242,16 +246,56 @@ pub extern "system" fn TlsGetValue(_index: u32) -> *mut c_void {
     ptr::null_mut()
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn VirtualProtect(_address: *const c_void, _size: usize, _protect: u32, _old: *mut u32) -> BOOL {
-    not_implemented("kernel32.VirtualProtect");
-    FALSE
+/// The current-process pseudo-handle.
+const CURRENT_PROCESS: HANDLE = -1isize as HANDLE;
+
+/// Set the last error from `status` and return whether it is success.
+fn succeeded(status: NTSTATUS) -> bool {
+    if status < 0 {
+        // SAFETY: plain ntdll call.
+        set_last_error(unsafe { RtlNtStatusToDosError(status) });
+        false
+    } else {
+        true
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn VirtualQuery(_address: *const c_void, _buffer: *mut MEMORY_BASIC_INFORMATION, _length: usize) -> usize {
-    not_implemented("kernel32.VirtualQuery");
-    0
+pub extern "system" fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void {
+    let (mut base, mut size) = (address, size);
+    // SAFETY: plain ntdll call with local out-parameters.
+    let status = unsafe { NtAllocateVirtualMemory(CURRENT_PROCESS, &mut base, 0, &mut size, kind, protect) };
+    if succeeded(status) { base } else { ptr::null_mut() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> BOOL {
+    let (mut base, mut size) = (address, size);
+    // SAFETY: plain ntdll call with local out-parameters.
+    let status = unsafe { NtFreeVirtualMemory(CURRENT_PROCESS, &mut base, &mut size, kind) };
+    if succeeded(status) { TRUE } else { FALSE }
+}
+
+/// # Safety
+/// `old` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> BOOL {
+    let (mut base, mut size) = (address, size);
+    // SAFETY: plain ntdll call; `old` is the caller's.
+    let status = unsafe { NtProtectVirtualMemory(CURRENT_PROCESS, &mut base, &mut size, protect, old) };
+    if succeeded(status) { TRUE } else { FALSE }
+}
+
+/// Returns the bytes written to `buffer`, or 0 on failure.
+///
+/// # Safety
+/// `buffer` must hold `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn VirtualQuery(address: *const c_void, buffer: *mut MEMORY_BASIC_INFORMATION, length: usize) -> usize {
+    let mut returned = 0;
+    // SAFETY: plain ntdll call; class 0 is MemoryBasicInformation.
+    let status = unsafe { NtQueryVirtualMemory(CURRENT_PROCESS, address, 0, buffer.cast(), length, &mut returned) };
+    if succeeded(status) { returned } else { 0 }
 }
 
 /// The process-wide top-level exception filter. Recorded only: exception dispatch,
