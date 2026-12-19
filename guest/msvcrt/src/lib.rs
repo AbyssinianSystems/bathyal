@@ -19,6 +19,12 @@ mod rt;
 mod mem;
 mem_exports!();
 
+mod heap;
+mod misc;
+mod printf;
+mod stdio;
+mod string;
+
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     fn BathyalNotImplemented(name: *const u8, len: usize) -> i32;
@@ -32,12 +38,6 @@ unsafe extern "system" {
 fn not_implemented(name: &str) {
     // SAFETY: plain ntdll call with a valid string.
     unsafe { BathyalNotImplemented(name.as_ptr(), name.len()) };
-}
-
-/// Opaque C runtime FILE.
-#[repr(C)]
-pub struct FILE {
-    _private: [u8; 0],
 }
 
 type Handler = Option<unsafe extern "C" fn()>;
@@ -154,7 +154,7 @@ fn split_args(line: &[u16], out: &mut [u8]) -> Option<(usize, usize)> {
     Some((argc, len))
 }
 
-/// An empty environment block until environment variables exist (M2/M7).
+/// An empty environment block until environment variables exist.
 static mut EMPTY_ENV: [*mut u8; 1] = [ptr::null_mut()];
 
 /// Fill argc, argv and envp for main. Wildcard expansion is not supported.
@@ -172,14 +172,14 @@ pub unsafe extern "C" fn __getmainargs(argc: *mut i32, argv: *mut *mut *mut u8, 
     let capacity = line.len() * 2 + 2;
     // SAFETY: heap access; the strings and the argv array live for the process.
     unsafe {
-        let strings = heap::alloc(capacity);
+        let strings = heap::alloc(capacity, false).cast::<u8>();
         if strings.is_null() {
             return -1;
         }
         let Some((count, _)) = split_args(line, core::slice::from_raw_parts_mut(strings, capacity)) else {
             return -1;
         };
-        let vector = heap::alloc((count + 1) * core::mem::size_of::<*mut u8>()) as *mut *mut u8;
+        let vector = heap::alloc((count + 1) * core::mem::size_of::<*mut u8>(), false) as *mut *mut u8;
         if vector.is_null() {
             return -1;
         }
@@ -243,9 +243,15 @@ pub extern "C" fn _onexit(handler: Handler) -> Handler {
     handler
 }
 
-/// Run the registered exit functions, newest first, without ending the process.
+/// Run the registered exit functions, newest first, then flush every stream,
+/// without ending the process.
 #[unsafe(no_mangle)]
 pub extern "C" fn _cexit() {
+    run_onexit();
+    stdio::flush_all();
+}
+
+fn run_onexit() {
     // SAFETY: one thread so far. A handler may register more; they run too.
     unsafe {
         while ONEXIT_COUNT > 0 {
@@ -286,163 +292,3 @@ pub extern "C" fn signal(_sig: i32, _handler: usize) -> usize {
 }
 
 
-// ---- memory and strings ----
-
-/// Bathyal's C heap, until the NT heap (RtlAllocateHeap) exists: first-fit over a
-/// free list, bump allocation from a fixed arena otherwise. Blocks are 16-byte
-/// aligned, with a 16-byte header holding the block size. One thread so far, so no
-/// locking yet.
-mod heap {
-    use core::ptr;
-
-    const ARENA_SIZE: usize = 16 * 1024 * 1024;
-    const ALIGN: usize = 16;
-    const HEADER: usize = 16;
-
-    #[repr(C, align(16))]
-    struct Arena([u8; ARENA_SIZE]);
-
-    static mut ARENA: Arena = Arena([0; ARENA_SIZE]);
-    static mut NEXT: usize = 0;
-    /// Free blocks: the first word of a free block's payload links to the next.
-    static mut FREE: *mut u8 = ptr::null_mut();
-
-    unsafe fn size_of_block(payload: *mut u8) -> usize {
-        // SAFETY: every payload is preceded by its header.
-        unsafe { *(payload.sub(HEADER) as *const usize) }
-    }
-
-    pub unsafe fn alloc(size: usize) -> *mut u8 {
-        let Some(size) = size.max(1).checked_add(ALIGN - 1).map(|s| s & !(ALIGN - 1)) else {
-            return ptr::null_mut();
-        };
-        // SAFETY: single-threaded access to the heap statics.
-        unsafe {
-            // First fit from the free list.
-            let mut link = ptr::addr_of_mut!(FREE);
-            while !(*link).is_null() {
-                let block = *link;
-                if size_of_block(block) >= size {
-                    *link = *(block as *mut *mut u8);
-                    return block;
-                }
-                link = block as *mut *mut u8;
-            }
-            // Otherwise from the arena.
-            let next = NEXT;
-            let Some(end) = next.checked_add(HEADER + size) else { return ptr::null_mut() };
-            if end > ARENA_SIZE {
-                return ptr::null_mut();
-            }
-            NEXT = end;
-            let header = (ptr::addr_of_mut!(ARENA) as *mut u8).add(next);
-            *(header as *mut usize) = size;
-            header.add(HEADER)
-        }
-    }
-
-    pub unsafe fn free(block: *mut u8) {
-        if block.is_null() {
-            return;
-        }
-        // SAFETY: block came from alloc; single-threaded access.
-        unsafe {
-            *(block as *mut *mut u8) = FREE;
-            FREE = block;
-        }
-    }
-}
-
-/// # Safety
-/// Plain C allocation.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
-    // SAFETY: heap access.
-    unsafe { heap::alloc(size).cast() }
-}
-
-/// # Safety
-/// Plain C allocation.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn calloc(count: usize, size: usize) -> *mut c_void {
-    let Some(total) = count.checked_mul(size) else { return ptr::null_mut() };
-    // SAFETY: heap access; the new block has room for `total` bytes. Reused blocks
-    // are not zero, so clear it.
-    unsafe {
-        let p = heap::alloc(total);
-        if !p.is_null() {
-            ptr::write_bytes(p, 0, total);
-        }
-        p.cast()
-    }
-}
-
-/// # Safety
-/// `block` must be null or come from malloc or calloc, and not be freed already.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free(block: *mut c_void) {
-    // SAFETY: caller contract.
-    unsafe { heap::free(block.cast()) }
-}
-
-// String functions read through read_volatile so LLVM cannot recognize the loops
-// and compile them into calls to the very functions being defined.
-
-/// # Safety
-/// `s` must be a NUL-terminated string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn strlen(s: *const u8) -> usize {
-    let mut n = 0;
-    // SAFETY: caller contract.
-    while unsafe { ptr::read_volatile(s.add(n)) } != 0 {
-        n += 1;
-    }
-    n
-}
-
-/// Compare at most `n` bytes as unsigned chars, stopping after a NUL.
-///
-/// # Safety
-/// `a` and `b` must be readable up to `n` bytes or their NUL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn strncmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    for i in 0..n {
-        // SAFETY: caller contract.
-        let (x, y) = unsafe { (ptr::read_volatile(a.add(i)), ptr::read_volatile(b.add(i))) };
-        if x != y {
-            return i32::from(x) - i32::from(y);
-        }
-        if x == 0 {
-            break;
-        }
-    }
-    0
-}
-
-// ---- stdio ----
-
-#[unsafe(no_mangle)]
-pub extern "C" fn __iob_func() -> *mut FILE {
-    not_implemented("msvcrt.__iob_func");
-    ptr::null_mut()
-}
-
-/// Variadic in C. The extra arguments are not read, so a fixed signature is
-/// call-compatible under the Windows x64 convention.
-#[unsafe(no_mangle)]
-pub extern "C" fn fprintf(_stream: *mut FILE, _format: *const u8) -> i32 {
-    not_implemented("msvcrt.fprintf");
-    -1
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn vfprintf(_stream: *mut FILE, _format: *const u8, _args: *mut c_void) -> i32 {
-    not_implemented("msvcrt.vfprintf");
-    -1
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fwrite(_buffer: *const c_void, _size: usize, _count: usize, _stream: *mut FILE) -> usize {
-    not_implemented("msvcrt.fwrite");
-    0
-}

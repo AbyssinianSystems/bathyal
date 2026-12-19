@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! errno, the runtime's internal locks, locale queries, environment, time, threads,
+//! assertions, and the functions programs import that Bathyal does not support yet.
+//!
+//! Original, from Microsoft's C runtime documentation. The environment is empty
+//! until environment variables exist. Locale is always "C".
+
+use core::ffi::c_void;
+use core::ptr;
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::System::Threading::CRITICAL_SECTION;
+
+use crate::not_implemented;
+
+#[link(name = "kernel32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn TlsAlloc() -> u32;
+    fn TlsGetValue(index: u32) -> *mut c_void;
+    fn TlsSetValue(index: u32, value: *const c_void) -> i32;
+    fn GetCurrentProcessId() -> u32;
+    fn GetSystemTimeAsFileTime(out: *mut FILETIME);
+    fn InitializeCriticalSection(section: *mut CRITICAL_SECTION);
+    fn EnterCriticalSection(section: *mut CRITICAL_SECTION);
+    fn LeaveCriticalSection(section: *mut CRITICAL_SECTION);
+    fn CreateThread(security: *const c_void, stack: usize, start: usize, argument: *mut c_void, flags: u32, id: *mut u32) -> HANDLE;
+    fn ExitThread(code: u32) -> !;
+    fn GetFileAttributesW(name: *const u16) -> u32;
+}
+
+const FILE_ATTRIBUTE_READONLY: u32 = windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+const ENOENT: i32 = 2;
+const EACCES: i32 = 13;
+
+pub const EBADF: i32 = 9;
+pub const EINVAL: i32 = 22;
+pub const ERANGE: i32 = 34;
+
+// ---- errno, per thread ----
+
+/// TLS index of each thread's errno block, allocated on first use.
+static ERRNO_INDEX: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn errno_slot() -> *mut i32 {
+    let mut index = ERRNO_INDEX.load(Ordering::Acquire);
+    if index == u32::MAX {
+        // SAFETY: plain kernel32 call.
+        let new = unsafe { TlsAlloc() };
+        index = match ERRNO_INDEX.compare_exchange(u32::MAX, new, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => new,
+            Err(existing) => existing,
+        };
+    }
+    // SAFETY: a valid TLS index; the block lives as long as the thread.
+    unsafe {
+        let mut slot = TlsGetValue(index).cast::<i32>();
+        if slot.is_null() {
+            slot = crate::heap::alloc(8, true).cast();
+            TlsSetValue(index, slot.cast());
+        }
+        slot
+    }
+}
+
+pub fn set_errno(value: i32) {
+    // SAFETY: this thread's errno block.
+    unsafe { *errno_slot() = value };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _errno() -> *mut i32 {
+    errno_slot()
+}
+
+// ---- the runtime's numbered locks (_lock, _unlock) ----
+
+const LOCKS: usize = 64;
+/// 0 uninitialized, 1 initializing, 2 ready.
+static LOCK_STATE: [AtomicU8; LOCKS] = [const { AtomicU8::new(0) }; LOCKS];
+static mut LOCK_SECTIONS: [CRITICAL_SECTION; LOCKS] = unsafe { core::mem::zeroed() };
+
+fn section(number: i32) -> Option<*mut CRITICAL_SECTION> {
+    let n = usize::try_from(number).ok().filter(|&n| n < LOCKS)?;
+    // SAFETY: an element of a static array.
+    let cs = unsafe { (&raw mut LOCK_SECTIONS).cast::<CRITICAL_SECTION>().add(n) };
+    loop {
+        match LOCK_STATE[n].compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => {
+                // SAFETY: only this thread initializes it.
+                unsafe { InitializeCriticalSection(cs) };
+                LOCK_STATE[n].store(2, Ordering::Release);
+                return Some(cs);
+            }
+            Err(2) => return Some(cs),
+            Err(_) => core::hint::spin_loop(),
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _lock(number: i32) {
+    if let Some(cs) = section(number) {
+        // SAFETY: an initialized section.
+        unsafe { EnterCriticalSection(cs) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _unlock(number: i32) {
+    if let Some(cs) = section(number) {
+        // SAFETY: an initialized section this thread holds.
+        unsafe { LeaveCriticalSection(cs) };
+    }
+}
+
+// ---- locale: always "C" ----
+
+/// struct lconv, as the C standard defines it.
+#[repr(C)]
+pub struct Lconv {
+    decimal_point: *const u8,
+    thousands_sep: *const u8,
+    grouping: *const u8,
+    int_curr_symbol: *const u8,
+    currency_symbol: *const u8,
+    mon_decimal_point: *const u8,
+    mon_thousands_sep: *const u8,
+    mon_grouping: *const u8,
+    positive_sign: *const u8,
+    negative_sign: *const u8,
+    int_frac_digits: u8,
+    frac_digits: u8,
+    p_cs_precedes: u8,
+    p_sep_by_space: u8,
+    n_cs_precedes: u8,
+    n_sep_by_space: u8,
+    p_sign_posn: u8,
+    n_sign_posn: u8,
+}
+
+// SAFETY: read-only after construction.
+unsafe impl Sync for Lconv {}
+
+const NO_VALUE: u8 = 127; // CHAR_MAX
+static C_LCONV: Lconv = Lconv {
+    decimal_point: c".".as_ptr().cast(),
+    thousands_sep: c"".as_ptr().cast(),
+    grouping: c"".as_ptr().cast(),
+    int_curr_symbol: c"".as_ptr().cast(),
+    currency_symbol: c"".as_ptr().cast(),
+    mon_decimal_point: c"".as_ptr().cast(),
+    mon_thousands_sep: c"".as_ptr().cast(),
+    mon_grouping: c"".as_ptr().cast(),
+    positive_sign: c"".as_ptr().cast(),
+    negative_sign: c"".as_ptr().cast(),
+    int_frac_digits: NO_VALUE,
+    frac_digits: NO_VALUE,
+    p_cs_precedes: NO_VALUE,
+    p_sep_by_space: NO_VALUE,
+    n_cs_precedes: NO_VALUE,
+    n_sep_by_space: NO_VALUE,
+    p_sign_posn: NO_VALUE,
+    n_sign_posn: NO_VALUE,
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn localeconv() -> *const Lconv {
+    &C_LCONV
+}
+
+/// The "C" locale has no code page.
+#[unsafe(no_mangle)]
+pub extern "C" fn ___lc_codepage_func() -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ___mb_cur_max_func() -> i32 {
+    1
+}
+
+// ---- environment, process, time ----
+
+/// The environment is empty until environment variables exist.
+#[unsafe(no_mangle)]
+pub extern "C" fn getenv(_name: *const u8) -> *mut u8 {
+    ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _putenv(_assignment: *const u8) -> i32 {
+    not_implemented("msvcrt._putenv");
+    -1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _getpid() -> i32 {
+    // SAFETY: plain kernel32 call.
+    unsafe { GetCurrentProcessId() as i32 }
+}
+
+/// Seconds since 1970-01-01 UTC.
+///
+/// # Safety
+/// `out` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _time64(out: *mut i64) -> i64 {
+    let mut ft = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: valid out pointer.
+    unsafe { GetSystemTimeAsFileTime(&mut ft) };
+    let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    let seconds = (ticks.saturating_sub(116_444_736_000_000_000) / 10_000_000) as i64;
+    if !out.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *out = seconds };
+    }
+    seconds
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _localtime64(_time: *const i64) -> *mut c_void {
+    not_implemented("msvcrt._localtime64 (no time zones yet)");
+    ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn strftime(_out: *mut u8, _max: usize, _format: *const u8, _time: *const c_void) -> usize {
+    not_implemented("msvcrt.strftime");
+    0
+}
+
+/// Threads through CreateThread; the start routine's convention is the same on x64.
+///
+/// # Safety
+/// `start` must be a thread start routine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _beginthreadex(security: *const c_void, stack: u32, start: usize, argument: *mut c_void, flags: u32, id: *mut u32) -> usize {
+    // SAFETY: caller contract.
+    unsafe { CreateThread(security, stack as usize, start, argument, flags, id) as usize }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _endthreadex(code: u32) -> ! {
+    // SAFETY: plain kernel32 call.
+    unsafe { ExitThread(code) }
+}
+
+/// # Safety
+/// The strings must be NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _assert(expression: *const u8, file: *const u8, line: u32) -> ! {
+    // SAFETY: caller contract.
+    unsafe { crate::stdio::report_assertion(expression, file, line) };
+    crate::abort()
+}
+
+/// Whether a file exists (mode 0) and, for mode 2 or 6, is not read-only.
+///
+/// # Safety
+/// `path` must be a NUL-terminated UTF-16 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _waccess(path: *const u16, mode: i32) -> i32 {
+    if mode & !6 != 0 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    // SAFETY: caller contract.
+    let attributes = unsafe { GetFileAttributesW(path) };
+    if attributes == u32::MAX {
+        set_errno(ENOENT);
+        return -1;
+    }
+    if mode & 2 != 0 && attributes & FILE_ATTRIBUTE_READONLY != 0 {
+        set_errno(EACCES);
+        return -1;
+    }
+    0
+}
+
+/// Narrow names are ASCII until code pages exist.
+///
+/// # Safety
+/// `path` must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _access(path: *const u8, mode: i32) -> i32 {
+    let mut wide = [0u16; 261];
+    for (i, w) in wide.iter_mut().enumerate() {
+        // SAFETY: caller contract; stops at the NUL.
+        let b = unsafe { *path.add(i) };
+        if b >= 0x80 {
+            not_implemented("msvcrt._access: a name beyond ASCII");
+            set_errno(EINVAL);
+            return -1;
+        }
+        *w = u16::from(b);
+        if b == 0 {
+            // SAFETY: `wide` is NUL-terminated.
+            return unsafe { _waccess(wide.as_ptr(), mode) };
+        }
+    }
+    set_errno(ENOENT);
+    -1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn strerror(_errnum: i32) -> *const u8 {
+    not_implemented("msvcrt.strerror");
+    c"Unknown error".as_ptr().cast()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn system(_command: *const u8) -> i32 {
+    not_implemented("msvcrt.system");
+    -1
+}
+
+macro_rules! unsupported {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty = $value:expr;)*) => {$(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name($($arg: $ty),*) -> $ret {
+            $(let _ = $arg;)*
+            not_implemented(concat!("msvcrt.", stringify!($name)));
+            $value
+        }
+    )*};
+}
+
+unsupported! {
+    _wpopen(command: *const u16, mode: *const u16) -> *mut c_void = ptr::null_mut();
+    _pclose(stream: *mut c_void) -> i32 = -1;
+    _unlink(path: *const u8) -> i32 = -1;
+    _wunlink(path: *const u16) -> i32 = -1;
+    _wmkdir(path: *const u16) -> i32 = -1;
+    _wchmod(path: *const u16, mode: i32) -> i32 = -1;
+    _stat64(path: *const u8, buf: *mut c_void) -> i32 = -1;
+    _wstat64(path: *const u16, buf: *mut c_void) -> i32 = -1;
+    _fstat64(fd: i32, buf: *mut c_void) -> i32 = -1;
+    _findfirst64(pattern: *const u8, data: *mut c_void) -> isize = -1;
+    _findnext64(handle: isize, data: *mut c_void) -> i32 = -1;
+    _findclose(handle: isize) -> i32 = -1;
+    _fullpath(out: *mut u8, path: *const u8, size: usize) -> *mut u8 = ptr::null_mut();
+    _wfullpath(out: *mut u16, path: *const u16, size: usize) -> *mut u16 = ptr::null_mut();
+}
