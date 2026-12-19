@@ -29,7 +29,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, Error, FaultKind, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame,
 };
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
@@ -311,7 +311,33 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
 }
 
 fn last_error() -> Error {
-    Error { code: std::io::Error::last_os_error().raw_os_error().unwrap_or(-1) }
+    errno_error(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1))
+}
+
+fn errno_error(code: i32) -> Error {
+    let kind = match code {
+        libc::ENOENT => ErrorKind::NotFound,
+        libc::EEXIST => ErrorKind::AlreadyExists,
+        libc::ENOTDIR => ErrorKind::NotADirectory,
+        libc::EISDIR => ErrorKind::IsADirectory,
+        libc::ENOTEMPTY => ErrorKind::DirectoryNotEmpty,
+        libc::EACCES | libc::EPERM => ErrorKind::PermissionDenied,
+        _ => ErrorKind::Other,
+    };
+    Error::new(kind, code)
+}
+
+fn io_error(e: std::io::Error) -> Error {
+    errno_error(e.raw_os_error().unwrap_or(-1))
+}
+
+fn info(m: &std::fs::Metadata) -> FileInfo {
+    FileInfo { directory: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() } }
+}
+
+/// A host path as a C string; an interior NUL cannot name a file.
+fn c_path(path: &str) -> Result<std::ffi::CString> {
+    std::ffi::CString::new(path).map_err(|_| Error::new(ErrorKind::NotFound, libc::ENOENT))
 }
 
 fn prot_bits(prot: Protection) -> libc::c_int {
@@ -438,7 +464,7 @@ impl Platform for LinuxPlatform {
                 // Kernels before 4.17 treat MAP_FIXED_NOREPLACE as a hint.
                 // SAFETY: p was just mapped with length len.
                 unsafe { libc::munmap(p, len) };
-                return Err(Error { code: libc::EEXIST });
+                return Err(errno_error(libc::EEXIST));
             }
         }
         Ok(p.cast())
@@ -540,8 +566,8 @@ impl Platform for LinuxPlatform {
             .spawn(move || platform.run_on_this_thread(entry, |r| {
                 let _ = tx.send(r);
             }))
-            .map_err(|e| Error { code: e.raw_os_error().unwrap_or(libc::EAGAIN) })?;
-        rx.recv().unwrap_or(Err(Error { code: libc::EAGAIN }))
+            .map_err(io_error)?;
+        rx.recv().unwrap_or(Err(errno_error(libc::EAGAIN)))
     }
 
     fn current_teb(&self) -> u64 {
@@ -576,5 +602,91 @@ impl Platform for LinuxPlatform {
             return;
         }
         std::thread::sleep(std::time::Duration::from_nanos(ns));
+    }
+
+    fn open_file(&self, path: &str, write: bool, create_new: bool, truncate: bool) -> Result<HostFile> {
+        use std::os::fd::IntoRawFd;
+        let file = std::fs::OpenOptions::new().read(true).write(write || create_new).create_new(create_new).truncate(truncate).open(path).map_err(io_error)?;
+        // Directories open read-only on Linux; the NT personality wants files only.
+        if file.metadata().map_err(io_error)?.is_dir() {
+            return Err(errno_error(libc::EISDIR));
+        }
+        Ok(HostFile(file.into_raw_fd() as u64))
+    }
+
+    fn close_file(&self, file: HostFile) {
+        // SAFETY: the fd came from open_file and is closed once.
+        unsafe { libc::close(file.0 as libc::c_int) };
+    }
+
+    fn read_at(&self, file: HostFile, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        // SAFETY: buf is valid for its length.
+        let n = unsafe { libc::pread(file.0 as libc::c_int, buf.as_mut_ptr().cast(), buf.len(), offset as libc::off_t) };
+        if n < 0 { Err(last_error()) } else { Ok(n as usize) }
+    }
+
+    fn write_at(&self, file: HostFile, offset: u64, buf: &[u8]) -> Result<usize> {
+        // SAFETY: buf is valid for its length.
+        let n = unsafe { libc::pwrite(file.0 as libc::c_int, buf.as_ptr().cast(), buf.len(), offset as libc::off_t) };
+        if n < 0 { Err(last_error()) } else { Ok(n as usize) }
+    }
+
+    fn file_size(&self, file: HostFile) -> Result<u64> {
+        // SAFETY: plain fstat into a zeroed struct.
+        unsafe {
+            let mut st: libc::stat = core::mem::zeroed();
+            if libc::fstat(file.0 as libc::c_int, &mut st) != 0 {
+                return Err(last_error());
+            }
+            Ok(st.st_size as u64)
+        }
+    }
+
+    fn set_file_size(&self, file: HostFile, size: u64) -> Result<()> {
+        // SAFETY: plain ftruncate.
+        if unsafe { libc::ftruncate(file.0 as libc::c_int, size as libc::off_t) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn file_info(&self, path: &str) -> Result<FileInfo> {
+        std::fs::metadata(path).map(|m| info(&m)).map_err(io_error)
+    }
+
+    fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            // Follow symbolic links, as file_info does; skip dangling ones.
+            let Ok(m) = std::fs::metadata(entry.path()) else { continue };
+            entries.push(DirEntry { name: entry.file_name().to_string_lossy().into_owned(), info: info(&m) });
+        }
+        Ok(entries)
+    }
+
+    fn create_dir(&self, path: &str) -> Result<()> {
+        std::fs::create_dir(path).map_err(io_error)
+    }
+
+    fn remove_file(&self, path: &str) -> Result<()> {
+        std::fs::remove_file(path).map_err(io_error)
+    }
+
+    fn remove_dir(&self, path: &str) -> Result<()> {
+        std::fs::remove_dir(path).map_err(io_error)
+    }
+
+    fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
+        if replace {
+            return std::fs::rename(from, to).map_err(io_error);
+        }
+        let (from, to) = (c_path(from)?, c_path(to)?);
+        // SAFETY: valid C strings; renameat2 with RENAME_NOREPLACE fails if `to` exists.
+        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+        if rc != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 }

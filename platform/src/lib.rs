@@ -11,6 +11,11 @@
 
 #![no_std]
 
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use core::fmt;
 use core::sync::atomic::AtomicU32;
 
@@ -24,16 +29,53 @@ pub enum Protection {
     ReadWriteExecute,
 }
 
-/// A host error, carrying the backend's native error number for diagnostics.
+/// A host error: what kind it is, for the NT personality, and the backend's native
+/// error number, for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
+    pub kind: ErrorKind,
     pub code: i32,
+}
+
+/// The host failures the NT personality tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    NotFound,
+    AlreadyExists,
+    /// A path component that should be a directory is not one.
+    NotADirectory,
+    IsADirectory,
+    DirectoryNotEmpty,
+    PermissionDenied,
+    Other,
+}
+
+impl Error {
+    pub const fn new(kind: ErrorKind, code: i32) -> Self {
+        Self { kind, code }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "host error {}", self.code)
+        write!(f, "host error {} ({:?})", self.code, self.kind)
     }
+}
+
+/// An open host file, as the backend numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostFile(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub directory: bool,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub info: FileInfo,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -202,4 +244,40 @@ pub trait Platform: Sync {
 
     /// Sleep for `ns` nanoseconds; 0 gives up the processor once.
     fn sleep(&self, ns: u64);
+
+    // Files. Paths are host paths: components joined by `/`, relative to the
+    // process's working directory. Case and name rules are the backend's; the NT
+    // personality applies Windows' on top.
+
+    /// Open an existing regular file, or with `create_new` create one that must not
+    /// exist. Opens for writing too when `write` is set; `truncate` empties it.
+    fn open_file(&self, path: &str, write: bool, create_new: bool, truncate: bool) -> Result<HostFile>;
+
+    fn close_file(&self, file: HostFile);
+
+    /// Read at `offset`; returns 0 at end of file.
+    fn read_at(&self, file: HostFile, offset: u64, buf: &mut [u8]) -> Result<usize>;
+
+    fn write_at(&self, file: HostFile, offset: u64, buf: &[u8]) -> Result<usize>;
+
+    fn file_size(&self, file: HostFile) -> Result<u64>;
+
+    /// Extend with zeros or truncate.
+    fn set_file_size(&self, file: HostFile, size: u64) -> Result<()>;
+
+    /// What is at `path`, following symbolic links.
+    fn file_info(&self, path: &str) -> Result<FileInfo>;
+
+    /// A directory's entries, without `.` and `..`, in no particular order.
+    fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>>;
+
+    fn create_dir(&self, path: &str) -> Result<()>;
+
+    fn remove_file(&self, path: &str) -> Result<()>;
+
+    /// Remove an empty directory.
+    fn remove_dir(&self, path: &str) -> Result<()>;
+
+    /// Rename; with `replace` false, fail if `to` exists.
+    fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()>;
 }
