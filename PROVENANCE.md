@@ -127,6 +127,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/seh_vectored.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_vectored.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/programs/seh_common.h` | Original |
+| `tests/programs/seh_context.c` | Original |
 | `tests/programs/seh_frame.c` | Original |
 | `tests/programs/seh_unhandled.c` | Original |
 | `tests/programs/seh_vectored.c` | Original |
