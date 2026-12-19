@@ -560,6 +560,22 @@ pub unsafe extern "C" fn fputs(text: *const u8, f: *mut FILE) -> i32 {
     if put_bytes(s, bytes) == bytes.len() { 0 } else { EOF }
 }
 
+/// `text` and a newline to stdout.
+///
+/// # Safety
+/// `text` must be NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn puts(text: *const u8) -> i32 {
+    // SAFETY: _iob[1] is stdout; caller contract for `text`.
+    unsafe {
+        let out = iob().add(1);
+        if fputs(text, out) == EOF {
+            return EOF;
+        }
+        fputc(i32::from(b'\n'), out)
+    }
+}
+
 /// # Safety
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]

@@ -151,7 +151,9 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         STATUS_INVALID_HANDLE | STATUS_OBJECT_TYPE_MISMATCH => ERROR_INVALID_HANDLE,
         STATUS_SEMAPHORE_LIMIT_EXCEEDED => ERROR_TOO_MANY_POSTS,
         STATUS_MUTANT_NOT_OWNED => ERROR_NOT_OWNER,
-        windows_sys::Win32::Foundation::STATUS_LOCK_NOT_GRANTED => windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION,
+        windows_sys::Win32::Foundation::STATUS_LOCK_NOT_GRANTED | windows_sys::Win32::Foundation::STATUS_FILE_LOCK_CONFLICT => {
+            windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION
+        }
         windows_sys::Win32::Foundation::STATUS_RANGE_NOT_LOCKED => windows_sys::Win32::Foundation::ERROR_NOT_LOCKED,
         windows_sys::Win32::Foundation::STATUS_PIPE_BROKEN => windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE,
         STATUS_OBJECT_NAME_NOT_FOUND | STATUS_NO_SUCH_FILE => ERROR_FILE_NOT_FOUND,

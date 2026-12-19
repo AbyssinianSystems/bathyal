@@ -8,8 +8,8 @@
 //! and `..` stops at the root. Each component is found without regard to case, as on
 //! Windows: the exact name first, then a scan of its directory. Share modes,
 //! timestamps and attributes other than directory and archive are not kept.
-//! Byte-range locks are kept per file object and checked against each other, but
-//! reads and writes do not check them.
+//! Byte-range locks are kept per file object and checked
+//! against each other and against reads and writes, as Windows does.
 
 // windows-sys spells the information classes as NT does (FileBasicInformation),
 // and they are matched on as constants.
@@ -24,7 +24,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use platform::{Error, ErrorKind, FileInfo, HostFile, Platform, StreamKind, SyscallFrame};
 use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
 use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
-use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
+use windows_sys::Win32::Foundation::{STATUS_FILE_LOCK_CONFLICT, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
 use windows_sys::Win32::Storage::FileSystem::FILE_DEVICE_DISK;
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -194,10 +194,11 @@ impl<P: Platform> Nt<P> {
     /// *ByteOffset, *Length, Key, FailImmediately, ExclusiveLock). Windows' rules: an
     /// exclusive lock may not overlap any other lock, a shared one may not overlap an
     /// exclusive lock held through another file object. Zero-length locks never
-    /// conflict. Waiting for a lock is not implemented.
+    /// conflict. A conflict is STATUS_LOCK_NOT_GRANTED; a caller that may wait
+    /// (FailImmediately FALSE) waits in `Shared` and tries again.
     pub fn lock_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
-        let (handle, event, apc, iosb, offset, length, fail_now, exclusive) =
-            (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6), f.arg(8) as u8 != 0, f.arg(9) as u8 != 0);
+        let (handle, event, apc, iosb, offset, length, exclusive) =
+            (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6), f.arg(9) as u8 != 0);
         if event != 0 || apc != 0 {
             return Err(self.not_implemented(format_args!("NtLockFile with event or APC")));
         }
@@ -206,9 +207,6 @@ impl<P: Platform> Nt<P> {
         let owner = Arc::as_ptr(&file) as usize;
         let conflict = self.locks.iter().any(|l| l.overlaps(&file.path, offset, length) && (exclusive || (l.exclusive && l.owner != owner)));
         if conflict {
-            if !fail_now {
-                return Err(self.not_implemented(format_args!("NtLockFile waiting for a lock")));
-            }
             return Err(STATUS_LOCK_NOT_GRANTED);
         }
         self.locks.push(ByteLock { path: file.path.clone(), owner, offset, length, exclusive });
@@ -229,6 +227,7 @@ impl<P: Platform> Nt<P> {
         let index = self.locks.iter().position(|l| mine(&l) && l.exclusive).or_else(|| self.locks.iter().position(|l| mine(&l)));
         let Some(index) = index else { return Err(STATUS_RANGE_NOT_LOCKED) };
         self.locks.remove(index);
+        self.signal();
         crate::syscalls::complete_ok(iosb);
         Ok(())
     }
@@ -236,7 +235,19 @@ impl<P: Platform> Nt<P> {
     /// Drop every lock a closing file object holds.
     pub fn release_locks(&mut self, file: &File) {
         let owner = file as *const File as usize;
+        let before = self.locks.len();
         self.locks.retain(|l| l.owner != owner);
+        if self.locks.len() != before {
+            self.signal();
+        }
+    }
+
+    /// Whether reading or writing `length` bytes at `offset` through `file` runs into
+    /// a lock, as Windows checks it: a read conflicts with another file object's
+    /// exclusive lock, a write also with any shared lock, the writer's own included.
+    fn lock_conflict(&self, file: &File, offset: u64, length: u64, write: bool) -> bool {
+        let owner = file as *const File as usize;
+        self.locks.iter().any(|l| l.overlaps(&file.path, offset, length) && ((l.exclusive && l.owner != owner) || (write && !l.exclusive)))
     }
 
     fn range(offset: u64, length: u64) -> Result<(u64, u64), NTSTATUS> {
@@ -480,6 +491,9 @@ impl<P: Platform> Nt<P> {
             return STATUS_ACCESS_DENIED;
         }
         let start = offset.unwrap_or_else(|| file.position.load(Ordering::Relaxed));
+        if self.lock_conflict(file, start, length as u64, false) {
+            return STATUS_FILE_LOCK_CONFLICT;
+        }
         // SAFETY: guest pointer and length; see the syscalls module note on validation.
         let buf = unsafe { crate::syscalls::guest_slice_mut(buffer, length) };
         let mut done = 0;
@@ -504,6 +518,9 @@ impl<P: Platform> Nt<P> {
             return STATUS_ACCESS_DENIED;
         }
         let start = offset.unwrap_or_else(|| file.position.load(Ordering::Relaxed));
+        if self.lock_conflict(file, start, bytes.len() as u64, true) {
+            return STATUS_FILE_LOCK_CONFLICT;
+        }
         let mut done = 0;
         while done < bytes.len() {
             match self.platform.write_at(file.host, start + done as u64, &bytes[done..]) {

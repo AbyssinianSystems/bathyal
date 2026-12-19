@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use core::ptr;
 
 use platform::{GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
-use windows_sys::Win32::Foundation::{
+use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED, 
     NTSTATUS, STATUS_DATATYPE_MISALIGNMENT, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE,
     STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_MUTANT_NOT_OWNED,
     STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION,
@@ -81,7 +81,7 @@ impl<P: Platform> Nt<P> {
     }
 
     /// Wake every waiter to recheck its objects.
-    fn signal(&self) {
+    pub(crate) fn signal(&self) {
         self.generation.fetch_add(1, Ordering::Release);
         self.platform.wake(&self.generation, u32::MAX);
     }
@@ -655,7 +655,6 @@ impl<P: Platform> Nt<P> {
             abi::NT_QUERY_PERFORMANCE_COUNTER => self.query_performance_counter(f),
             abi::NT_QUERY_SYSTEM_INFORMATION => self.query_system_information(f),
             abi::NT_FLUSH_BUFFERS_FILE => status(self.flush_buffers_file(f)),
-            abi::NT_LOCK_FILE => status(self.lock_file(f)),
             abi::NT_UNLOCK_FILE => status(self.unlock_file(f)),
             abi::NT_QUERY_VOLUME_INFORMATION_FILE => status(self.query_volume_information_file(f)),
             abi::NT_SET_EVENT => status(self.set_event(f, true)),
@@ -784,6 +783,24 @@ impl<P: Platform> Shared<P> {
         STATUS_SUCCESS
     }
 
+    /// NtLockFile: try under the lock; when the range is taken and the caller may
+    /// wait, wait for the next unlock or close anywhere and try again.
+    fn lock_file(&self, f: &dyn SyscallFrame) -> NTSTATUS {
+        let fail_now = f.arg(8) as u8 != 0;
+        loop {
+            let seen = {
+                let mut nt = self.nt.lock(self.platform);
+                match nt.lock_file(f) {
+                    Err(STATUS_LOCK_NOT_GRANTED) if !fail_now => {}
+                    result => return status(result),
+                }
+                // Read under the lock: an unlock bumps it before waking.
+                self.generation.load(Ordering::Acquire)
+            };
+            self.platform.wait(&self.generation, seen, None);
+        }
+    }
+
     /// BathyalWaitOnAddress(Address, Expected, *Timeout)
     fn wait_on_address(&self, f: &dyn SyscallFrame) -> NTSTATUS {
         let (address, expected, timeout) = (f.arg(0), f.arg(1) as u32, f.arg(2));
@@ -832,6 +849,7 @@ impl<P: Platform> GuestHandler for Shared<P> {
             abi::NT_DELAY_EXECUTION => self.delay_execution(f),
             abi::NT_BATHYAL_WAIT_ON_ADDRESS => self.wait_on_address(f),
             abi::NT_BATHYAL_WAKE_ADDRESS => self.wake_address(f),
+            abi::NT_LOCK_FILE => self.lock_file(f),
             _ => self.nt.lock(self.platform).syscall(f),
         };
         // NTSTATUS is 32 bits; the guest reads eax.
