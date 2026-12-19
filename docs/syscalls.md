@@ -39,10 +39,18 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0008 | `NtContinue` | Restores what `ContextFlags` names: control, integer, floating point; no `TestAlert` |
 | 0x0009 | `NtRaiseException` | Second chance only (guest ntdll found no handler): logs and exits with the code |
 | 0x000A | `NtTerminateThread` | Current thread (-2) only; the last thread to end ends the process with its status |
-| 0x000B | `NtWaitForSingleObject` | Threads only; relative or no timeout; alertable waits behave as plain ones (no APCs yet) |
+| 0x000B | `NtWaitForSingleObject` | Threads, events, mutants, semaphores; relative or no timeout; alertable waits behave as plain ones (no APCs yet) |
 | 0x000C | `NtClose` | Any handle; the pseudo handles -1 and -2 succeed and stay valid |
 | 0x000D | `NtQueryInformationThread` | Bathyal-private class 0x1000 only: the exit status (`GetExitCodeThread`) |
 | 0x000E | `NtDelayExecution` | Relative intervals; zero yields |
+| 0x000F | `NtCreateEvent` | Unnamed only (no object attributes) |
+| 0x0010 | `NtSetEvent` | |
+| 0x0011 | `NtResetEvent` | |
+| 0x0012 | `NtCreateMutant` | Unnamed only |
+| 0x0013 | `NtReleaseMutant` | |
+| 0x0014 | `NtCreateSemaphore` | Unnamed only |
+| 0x0015 | `NtReleaseSemaphore` | |
+| 0x0016 | `NtWaitForMultipleObjects` | Up to 64 handles, wait any or all; same limits as `NtWaitForSingleObject` |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -74,13 +82,13 @@ Limits: `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses
 
 Each guest thread runs on its own host thread, with its own Syscall User Dispatch selector byte, signal stack and GS base; one handler object answers every thread. `BathyalCreateThread` allocates the thread's stack, TEB (with room for Bathyal's private area) and a copy of the executable's implicit TLS block, then the platform starts it in guest ntdll's `BathyalThreadStart(start, argument)` (the role `RtlUserThreadStart` plays on Windows). That runs every TLS callback and DLL entry point with `DLL_THREAD_ATTACH`, then the start routine, then `RtlExitUserThread` with its return value, which runs them with `DLL_THREAD_DETACH` and calls `NtTerminateThread`. The ended thread's host thread returns from its guest entry and finishes; its stack, TEB and TLS block are released.
 
-NT state (handles, address space, threads) sits behind one lock built on the platform's wait and wake. Waits and sleeps run outside it. A thread object's end is a word that waiters block on (a futex on Linux). kernel32 critical sections block through `BathyalWaitOnAddress`, so they need no kernel object. `tests/programs/threads.c` covers what is implemented.
+NT state (handles, address space, threads, events, mutants, semaphores) sits behind one lock built on the platform's wait and wake. Waits and sleeps run outside it. A wait checks and acquires its objects under the lock, so waiting for all of several objects takes them at once or not at all; otherwise it blocks on a process-wide generation word (a futex on Linux) that every signal, release and thread exit bumps. Every waiter wakes to recheck on each change: simple and correct, not fast. A mutant whose owner has ended is abandoned: the next wait takes it and reports `WAIT_ABANDONED`. `tests/programs/sync.c` covers events, mutexes and semaphores. kernel32 critical sections block through `BathyalWaitOnAddress`, so they need no kernel object. `tests/programs/threads.c` covers what is implemented.
 
-Limits: no suspended creation, security attributes or `TerminateThread` of another thread; waits cover thread handles only, one at a time; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
+Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
 
 ## Known limits
 
-- msvcrt's heap and `_onexit` list assume one thread: a multithreaded program that uses the C runtime can corrupt them. `ntsync` is not used yet: thread waits and critical sections use futexes.
+- msvcrt's heap and `_onexit` list assume one thread: a multithreaded program that uses the C runtime can corrupt them. `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.
 - Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. M2.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.

@@ -26,6 +26,7 @@ None yet.
 | Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
 | Thread exit codes from return and ExitThread, STILL_ACTIVE (259) while running, wait results (0, WAIT_TIMEOUT 258, WAIT_FAILED with error 6 on a closed handle), TlsGetValue clearing the last error, ExitProcess ending running threads | nt/src/syscalls.rs, guest/kernel32 | Observed on Windows 11 via tests/programs/threads.c |
 | DLL_THREAD_ATTACH and DLL_THREAD_DETACH notifications; CRITICAL_SECTION LockCount with waiters (-2 minus 4 per waiter) | guest/ntdll/src/thread.rs, guest/kernel32 | Microsoft documentation (DllMain; debugger documentation on displaying a critical section) |
+| Event, mutex and semaphore results: auto and manual reset, wait-any index and wait-all behavior, WAIT_ABANDONED (128) after the owner exits, errors 6 (wrong object type), 87, 288 (not owner), 298 (too many posts) | nt/src/objects.rs, nt/src/syscalls.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/sync.c |
 | TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
 
 ## Files
@@ -117,3 +118,7 @@ None yet.
 | `tests/programs/threads.c` | Original |
 | `tests/expected/threads.exitcode` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
+| `nt/src/objects.rs` | Original |
+| `tests/programs/sync.c` | Original |
+| `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
+| `tests/expected/sync.stdout` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
