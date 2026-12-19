@@ -1,0 +1,7 @@
+first write to 0x30
+filter: code=0xc0000005 flags=0x0 params=0x2 0x1 0x30
+  continuing past the instruction
+continued
+second write to 0x40
+filter: code=0xc0000005 flags=0x0 params=0x2 0x1 0x40
+  executing handler: the process ends
