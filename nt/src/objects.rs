@@ -50,7 +50,7 @@ fn ready(object: &Object, me: u64, alive: &dyn Fn(u64) -> bool) -> bool {
             owner == 0 || owner == me || !alive(owner)
         }
         Object::Thread(t) => t.has_ended(),
-        Object::Std(_) => false,
+        Object::Std(_) | Object::File(_) | Object::Directory(_) => false,
     }
 }
 
@@ -77,7 +77,7 @@ fn acquire(object: &Object, me: u64) -> bool {
             m.recursion.store(1, Relaxed);
             owner != 0
         }
-        Object::Thread(_) | Object::Std(_) => false,
+        _ => false,
     }
 }
 

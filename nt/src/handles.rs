@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The process handle table: host standard streams, threads and sync objects so far.
+//! The process handle table: host standard streams, threads, sync objects, files and
+//! directories so far.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use platform::StdStream;
 
+use crate::files::{Directory, File};
 use crate::objects::{Event, Mutant, Semaphore};
 use crate::thread::Thread;
 
@@ -16,6 +18,8 @@ pub enum Object {
     Event(Arc<Event>),
     Mutant(Arc<Mutant>),
     Semaphore(Arc<Semaphore>),
+    File(Arc<File>),
+    Directory(Arc<Directory>),
 }
 
 /// `NtCurrentProcess()`: the pseudo handle -1.

@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod abi;
 mod exception;
+mod files;
 mod handles;
 mod loader;
 mod objects;

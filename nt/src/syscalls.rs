@@ -50,8 +50,8 @@ pub struct ThreadSetup {
 
 /// The process state, behind [`Shared`]'s lock.
 pub struct Nt<P: Platform + 'static> {
-    platform: &'static P,
-    handles: Handles,
+    pub(crate) platform: &'static P,
+    pub(crate) handles: Handles,
     vm: AddressSpace,
     /// Guest ntdll's `BathyalExceptionDispatcher`. Until set, faults end the process.
     dispatcher: u64,
@@ -308,6 +308,13 @@ impl<P: Platform> Nt<P> {
             return STATUS_SUCCESS;
         }
         match self.handles.remove(handle) {
+            Some(Object::File(file)) => {
+                // The last reference: waits never hold files, so no other clone outlives this.
+                if let Some(file) = Arc::into_inner(file) {
+                    self.platform.close_file(file.host);
+                }
+                STATUS_SUCCESS
+            }
             Some(_) => STATUS_SUCCESS,
             None => STATUS_INVALID_HANDLE,
         }
@@ -459,7 +466,7 @@ impl<P: Platform> Nt<P> {
         Ok(())
     }
 
-    fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
+    pub(crate) fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
         self.platform.log(format_args!("{what}: STATUS_NOT_IMPLEMENTED"));
         STATUS_NOT_IMPLEMENTED
     }
@@ -487,15 +494,24 @@ impl<P: Platform> Nt<P> {
     /// Length, ByteOffset, Key)
     fn write_file(&mut self, f: &dyn SyscallFrame) -> NTSTATUS {
         let (handle, event, apc, iosb, buffer, length, offset) = (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6) as u32, f.arg(7));
-        if event != 0 || apc != 0 || offset != 0 {
-            return self.not_implemented(format_args!("NtWriteFile with event, APC or byte offset"));
+        if event != 0 || apc != 0 {
+            return self.not_implemented(format_args!("NtWriteFile with event or APC"));
         }
-        let Some(Object::Std(stream)) = self.handles.get(handle) else {
-            return STATUS_INVALID_HANDLE;
-        };
+        let object = self.handles.get(handle);
         if iosb == 0 || (buffer == 0 && length != 0) {
-            return STATUS_INVALID_PARAMETER;
+            return if object.is_some() { STATUS_INVALID_PARAMETER } else { STATUS_INVALID_HANDLE };
         }
+        let stream = match object {
+            Some(Object::Std(stream)) if offset == 0 => stream,
+            Some(Object::Std(_)) => return self.not_implemented(format_args!("NtWriteFile to a standard stream with a byte offset")),
+            Some(Object::File(file)) => {
+                // SAFETY: guest pointers; see the module note on validation.
+                let (bytes, at) = unsafe { (guest_slice(buffer, length as usize), byte_offset(offset)) };
+                return self.write_file_object(&file, bytes, at, iosb);
+            }
+            Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
+            None => return STATUS_INVALID_HANDLE,
+        };
         // SAFETY: guest pointer and length; see the module note on validation.
         let bytes = unsafe { guest_slice(buffer, length as usize) };
         let (status, written) = match self.platform.write_std(stream, bytes) {
@@ -508,6 +524,27 @@ impl<P: Platform> Nt<P> {
         // SAFETY: guest pointer; see the module note on validation.
         unsafe { complete(iosb, status, written) };
         status
+    }
+
+    /// NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
+    /// Length, ByteOffset, Key). Files only; standard input is not readable yet.
+    fn read_file(&mut self, f: &dyn SyscallFrame) -> NTSTATUS {
+        let (handle, event, apc, iosb, buffer, length, offset) = (f.arg(0), f.arg(1), f.arg(2), f.arg(4), f.arg(5), f.arg(6) as u32, f.arg(7));
+        if event != 0 || apc != 0 {
+            return self.not_implemented(format_args!("NtReadFile with event or APC"));
+        }
+        let file = match self.handles.get(handle) {
+            Some(Object::File(file)) => file,
+            Some(Object::Std(_)) => return self.not_implemented(format_args!("NtReadFile from a standard stream")),
+            Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
+            None => return STATUS_INVALID_HANDLE,
+        };
+        if iosb == 0 || (buffer == 0 && length != 0) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        // SAFETY: guest pointer; see the module note on validation.
+        let at = unsafe { byte_offset(offset) };
+        self.read_file_object(&file, buffer, length as usize, at, iosb)
     }
 
     /// NtDeviceIoControlFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
@@ -583,6 +620,13 @@ impl<P: Platform> Nt<P> {
             abi::NT_QUERY_INFORMATION_THREAD => status(self.query_information_thread(f)),
             abi::NT_BATHYAL_CREATE_THREAD => status(self.create_thread(f)),
             abi::NT_CREATE_EVENT => status(self.create_event(f)),
+            abi::NT_CREATE_FILE => status(self.create_file(f)),
+            abi::NT_OPEN_FILE => status(self.open_file(f)),
+            abi::NT_READ_FILE => self.read_file(f),
+            abi::NT_QUERY_INFORMATION_FILE => status(self.query_information_file(f)),
+            abi::NT_SET_INFORMATION_FILE => status(self.set_information_file(f)),
+            abi::NT_QUERY_DIRECTORY_FILE => status(self.query_directory_file(f)),
+            abi::NT_DELETE_FILE => status(self.delete_file(f)),
             abi::NT_SET_EVENT => status(self.set_event(f, true)),
             abi::NT_RESET_EVENT => status(self.set_event(f, false)),
             abi::NT_CREATE_MUTANT => status(self.create_mutant(f)),
@@ -647,7 +691,9 @@ impl<P: Platform> Shared<P> {
             let nt = self.nt.lock(self.platform);
             for &h in handles {
                 match nt.handles.get(h) {
-                    Some(Object::Std(_)) => return self.not_implemented(format_args!("waiting on a standard stream")),
+                    Some(Object::Std(_) | Object::File(_) | Object::Directory(_)) => {
+                        return self.not_implemented(format_args!("waiting on a file or standard stream"))
+                    }
                     Some(o) => objects.push(o),
                     None => return STATUS_INVALID_HANDLE,
                 }
@@ -762,11 +808,38 @@ impl<P: Platform> GuestHandler for Shared<P> {
     }
 }
 
+/// An I/O call's ByteOffset: `None` for none, or for "use the file pointer"
+/// (FILE_USE_FILE_POINTER_POSITION, -2 in its high part).
+///
+/// # Safety
+/// `offset` must be null or point to an i64.
+unsafe fn byte_offset(offset: u64) -> Option<u64> {
+    if offset == 0 {
+        return None;
+    }
+    // SAFETY: caller contract.
+    let value = unsafe { ptr::read_unaligned(offset as *const i64) };
+    u64::try_from(value).ok()
+}
+
 fn status(result: Result<(), NTSTATUS>) -> NTSTATUS {
     result.err().unwrap_or(STATUS_SUCCESS)
 }
 
-unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
+#[cfg(test)]
+pub(crate) fn tests_status(result: Result<(), NTSTATUS>) -> NTSTATUS {
+    status(result)
+}
+
+pub(crate) unsafe fn guest_slice_mut<'a>(addr: u64, len: usize) -> &'a mut [u8] {
+    if len == 0 {
+        return &mut [];
+    }
+    // SAFETY: the caller vouches for the guest range.
+    unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) }
+}
+
+pub(crate) unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
     if len == 0 {
         return &[];
     }
@@ -774,7 +847,7 @@ unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
     unsafe { slice::from_raw_parts(addr as *const u8, len) }
 }
 
-unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {
+pub(crate) unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {
     let iosb = iosb as *mut IO_STATUS_BLOCK;
     // SAFETY: the caller vouches for the guest pointer.
     unsafe {

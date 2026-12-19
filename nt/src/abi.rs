@@ -30,6 +30,13 @@ pub const NT_RELEASE_MUTANT: u32 = 0x0013;
 pub const NT_CREATE_SEMAPHORE: u32 = 0x0014;
 pub const NT_RELEASE_SEMAPHORE: u32 = 0x0015;
 pub const NT_WAIT_FOR_MULTIPLE_OBJECTS: u32 = 0x0016;
+pub const NT_CREATE_FILE: u32 = 0x0017;
+pub const NT_OPEN_FILE: u32 = 0x0018;
+pub const NT_READ_FILE: u32 = 0x0019;
+pub const NT_QUERY_INFORMATION_FILE: u32 = 0x001A;
+pub const NT_SET_INFORMATION_FILE: u32 = 0x001B;
+pub const NT_QUERY_DIRECTORY_FILE: u32 = 0x001C;
+pub const NT_DELETE_FILE: u32 = 0x001D;
 
 /// Most handles one wait takes (`MAXIMUM_WAIT_OBJECTS`, repeated here because this
 /// file has no dependencies).

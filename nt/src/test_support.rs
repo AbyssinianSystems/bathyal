@@ -11,7 +11,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use platform::{Error, GuestContext, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
+use platform::{DirEntry, Error, ErrorKind, FileInfo, HostFile, GuestContext, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
 
 /// A recorded list, shared between threads.
 pub struct Record<T>(Mutex<Vec<T>>);
@@ -48,6 +48,71 @@ pub struct MockPlatform {
     pub teb: AtomicU64,
     /// The monotonic clock, advanced by sleep and wait.
     pub now: AtomicU64,
+    /// A case-sensitive in-memory file system: host path to node. The working
+    /// directory is the empty path and always exists.
+    pub fs: Mutex<std::collections::BTreeMap<String, Node>>,
+    /// Open files: index is the HostFile number, value its path.
+    pub open: Record<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Dir,
+    File(Vec<u8>),
+}
+
+fn fail<T>(kind: ErrorKind) -> platform::Result<T> {
+    Err(Error::new(kind, 0))
+}
+
+/// "a/./b" and "./a" to "a/b" and "a"; "." to "".
+fn normalize(path: &str) -> String {
+    path.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+impl MockPlatform {
+    fn node(&self, path: &str) -> platform::Result<Node> {
+        let path = normalize(path);
+        if path.is_empty() {
+            return Ok(Node::Dir);
+        }
+        let fs = self.fs.lock().unwrap();
+        // A file where a directory is expected, as Linux reports it.
+        let mut prefix = String::new();
+        for part in path.split('/').collect::<Vec<_>>().split_last().unwrap().1 {
+            prefix = if prefix.is_empty() { String::from(*part) } else { alloc::format!("{prefix}/{part}") };
+            match fs.get(&prefix) {
+                Some(Node::Dir) => {}
+                Some(Node::File(_)) => return fail(ErrorKind::NotADirectory),
+                None => return fail(ErrorKind::NotFound),
+            }
+        }
+        fs.get(&path).cloned().ok_or(Error::new(ErrorKind::NotFound, 0))
+    }
+
+    /// Fail unless the parent directory of `path` exists.
+    fn parent_exists(&self, path: &str) -> platform::Result<()> {
+        match self.node(parent(&normalize(path)))? {
+            Node::Dir => Ok(()),
+            Node::File(_) => fail(ErrorKind::NotADirectory),
+        }
+    }
+
+    fn path_of(&self, file: HostFile) -> String {
+        self.open.borrow()[file.0 as usize].clone().expect("an open file")
+    }
+
+    pub fn add(&self, path: &str, node: Node) {
+        self.fs.lock().unwrap().insert(String::from(path), node);
+    }
+
+    pub fn contents(&self, path: &str) -> Option<Node> {
+        self.fs.lock().unwrap().get(path).cloned()
+    }
 }
 
 impl Platform for MockPlatform {
@@ -58,7 +123,7 @@ impl Platform for MockPlatform {
     fn map(&self, at: Option<usize>, len: usize, _prot: Protection) -> platform::Result<*mut u8> {
         if at.is_some() {
             // Every preferred base is "taken", so every load relocates.
-            return Err(Error { code: 17 });
+            return Err(Error::new(ErrorKind::AlreadyExists, 17));
         }
         let layout = std::alloc::Layout::from_size_align(len, 0x10000).unwrap();
         // SAFETY: non-zero size. Leaked: tests are short-lived.
@@ -133,6 +198,138 @@ impl Platform for MockPlatform {
 
     fn sleep(&self, ns: u64) {
         self.now.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    fn open_file(&self, path: &str, _write: bool, create_new: bool, truncate: bool) -> platform::Result<HostFile> {
+        let path = normalize(path);
+        match self.node(&path) {
+            Ok(Node::Dir) => return fail(if create_new { ErrorKind::AlreadyExists } else { ErrorKind::IsADirectory }),
+            Ok(Node::File(_)) if create_new => return fail(ErrorKind::AlreadyExists),
+            Ok(Node::File(_)) => {
+                if truncate {
+                    self.add(&path, Node::File(Vec::new()));
+                }
+            }
+            Err(e) if e.kind == ErrorKind::NotFound && create_new => {
+                self.parent_exists(&path)?;
+                self.add(&path, Node::File(Vec::new()));
+            }
+            Err(e) => return Err(e),
+        }
+        let mut open = self.open.borrow_mut();
+        open.push(Some(path));
+        Ok(HostFile(open.len() as u64 - 1))
+    }
+
+    fn close_file(&self, file: HostFile) {
+        self.open.borrow_mut()[file.0 as usize] = None;
+    }
+
+    fn read_at(&self, file: HostFile, offset: u64, buf: &mut [u8]) -> platform::Result<usize> {
+        let Some(Node::File(data)) = self.contents(&self.path_of(file)) else { return fail(ErrorKind::Other) };
+        let start = (offset as usize).min(data.len());
+        let n = buf.len().min(data.len() - start);
+        buf[..n].copy_from_slice(&data[start..start + n]);
+        Ok(n)
+    }
+
+    fn write_at(&self, file: HostFile, offset: u64, buf: &[u8]) -> platform::Result<usize> {
+        let path = self.path_of(file);
+        let Some(Node::File(mut data)) = self.contents(&path) else { return fail(ErrorKind::Other) };
+        let end = offset as usize + buf.len();
+        if data.len() < end {
+            data.resize(end, 0);
+        }
+        data[offset as usize..end].copy_from_slice(buf);
+        self.add(&path, Node::File(data));
+        Ok(buf.len())
+    }
+
+    fn file_size(&self, file: HostFile) -> platform::Result<u64> {
+        match self.contents(&self.path_of(file)) {
+            Some(Node::File(data)) => Ok(data.len() as u64),
+            _ => fail(ErrorKind::Other),
+        }
+    }
+
+    fn set_file_size(&self, file: HostFile, size: u64) -> platform::Result<()> {
+        let path = self.path_of(file);
+        let Some(Node::File(mut data)) = self.contents(&path) else { return fail(ErrorKind::Other) };
+        data.resize(size as usize, 0);
+        self.add(&path, Node::File(data));
+        Ok(())
+    }
+
+    fn file_info(&self, path: &str) -> platform::Result<FileInfo> {
+        Ok(match self.node(path)? {
+            Node::Dir => FileInfo { directory: true, size: 0 },
+            Node::File(data) => FileInfo { directory: false, size: data.len() as u64 },
+        })
+    }
+
+    fn read_dir(&self, path: &str) -> platform::Result<Vec<DirEntry>> {
+        let dir = normalize(path);
+        if self.node(&dir)? != Node::Dir {
+            return fail(ErrorKind::NotADirectory);
+        }
+        let fs = self.fs.lock().unwrap();
+        Ok(fs
+            .iter()
+            .filter(|(p, _)| parent(p) == dir && !p.is_empty())
+            .map(|(p, n)| DirEntry {
+                name: String::from(p.rsplit('/').next().unwrap()),
+                info: match n {
+                    Node::Dir => FileInfo { directory: true, size: 0 },
+                    Node::File(d) => FileInfo { directory: false, size: d.len() as u64 },
+                },
+            })
+            .collect())
+    }
+
+    fn create_dir(&self, path: &str) -> platform::Result<()> {
+        let path = normalize(path);
+        if self.node(&path).is_ok() {
+            return fail(ErrorKind::AlreadyExists);
+        }
+        self.parent_exists(&path)?;
+        self.add(&path, Node::Dir);
+        Ok(())
+    }
+
+    fn remove_file(&self, path: &str) -> platform::Result<()> {
+        let path = normalize(path);
+        match self.node(&path)? {
+            Node::Dir => fail(ErrorKind::IsADirectory),
+            Node::File(_) => {
+                self.fs.lock().unwrap().remove(&path);
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_dir(&self, path: &str) -> platform::Result<()> {
+        let path = normalize(path);
+        if self.node(&path)? != Node::Dir {
+            return fail(ErrorKind::NotADirectory);
+        }
+        if !self.read_dir(&path)?.is_empty() {
+            return fail(ErrorKind::DirectoryNotEmpty);
+        }
+        self.fs.lock().unwrap().remove(&path);
+        Ok(())
+    }
+
+    fn rename(&self, from: &str, to: &str, replace: bool) -> platform::Result<()> {
+        let (from, to) = (normalize(from), normalize(to));
+        let node = self.node(&from)?;
+        self.parent_exists(&to)?;
+        if !replace && self.node(&to).is_ok() {
+            return fail(ErrorKind::AlreadyExists);
+        }
+        let mut fs = self.fs.lock().unwrap();
+        fs.remove(&from);
+        fs.insert(to, node);
+        Ok(())
     }
 }
 
