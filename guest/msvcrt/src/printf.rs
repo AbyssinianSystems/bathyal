@@ -4,9 +4,11 @@
 //!
 //! Original, from the C standard and Microsoft's documentation of the format
 //! specification syntax, including its size prefixes (I, I32, I64, h, l, ll) and
-//! its %p (uppercase hex, 16 digits). Floating point uses core's correctly rounded
-//! formatting. Infinities, NaNs and %n are not implemented; %S, %ls and %C are
-//! ASCII only.
+//! its %p (uppercase hex, 16 digits). Floating point follows what msvcrt prints on
+//! Windows (tests/programs/crt_printf.c): 17 correctly rounded significant digits,
+//! then zeros; rounding half up from those digits; exponents of at least three
+//! digits; infinities and NaNs as `1.#INF`, `-1.#IND`, `1.#QNAN`. %n is not
+//! implemented; %S, %ls and %C are ASCII only.
 
 use core::fmt::Write;
 
@@ -44,16 +46,22 @@ struct Spec {
 
 /// A fixed buffer that core::fmt writes into.
 struct Buf {
-    bytes: [u8; 400],
+    bytes: [u8; 1024],
     len: usize,
 }
 
 impl Buf {
     fn new() -> Self {
-        Self { bytes: [0; 400], len: 0 }
+        Self { bytes: [0; 1024], len: 0 }
     }
     fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+    fn push(&mut self, c: u8) {
+        if let Some(b) = self.bytes.get_mut(self.len) {
+            *b = c;
+            self.len += 1;
+        }
     }
 }
 
@@ -129,25 +137,6 @@ fn integer(out: &mut dyn Sink, spec: &Spec, value: u64, negative: bool, base: u6
     emit(out, spec, prefix, body.as_bytes(), spec.zero && !spec.left && spec.precision.is_none());
 }
 
-/// Rewrite core's exponent ("e5", "e-5") in C's form ("e+05", "e-05").
-fn c_exponent(buf: &Buf, upper: bool) -> Buf {
-    let s = buf.as_bytes();
-    let mut out = Buf::new();
-    let Some(e) = s.iter().position(|&c| c == b'e') else {
-        let _ = out.write_str(core::str::from_utf8(s).unwrap_or(""));
-        return out;
-    };
-    let _ = out.write_str(core::str::from_utf8(&s[..e]).unwrap_or(""));
-    let _ = out.write_str(if upper { "E" } else { "e" });
-    let (sign, digits) = if s[e + 1] == b'-' { ("-", &s[e + 2..]) } else { ("+", &s[e + 1..]) };
-    let _ = out.write_str(sign);
-    if digits.len() < 2 {
-        let _ = out.write_str("0");
-    }
-    let _ = out.write_str(core::str::from_utf8(digits).unwrap_or(""));
-    out
-}
-
 /// Remove trailing zeros after a decimal point, and the point if nothing follows.
 fn strip_zeros(buf: &mut Buf) {
     let s = &buf.bytes[..buf.len];
@@ -168,46 +157,156 @@ fn strip_zeros(buf: &mut Buf) {
     buf.len = end + tail_len;
 }
 
-fn float(out: &mut dyn Sink, spec: &Spec, value: f64, conv: u8) {
-    if !value.is_finite() {
-        not_implemented("msvcrt printf of an infinity or NaN");
-        return;
+/// A decimal digit string: the value is `d[0].d[1]d[2]... x 10^exp`, digits past
+/// `n` are zero. msvcrt's infinities and NaNs are strings like `1#INF` here, so its
+/// printing and "rounding" of them fall out of the same code.
+struct Digits {
+    d: [u8; 24],
+    n: usize,
+    exp: i32,
+}
+
+impl Digits {
+    fn at(&self, i: i32) -> u8 {
+        usize::try_from(i).ok().filter(|&i| i < self.n).map_or(b'0', |i| self.d[i])
     }
+
+    /// The 17 significant digits msvcrt works from, correctly rounded.
+    fn of(v: f64) -> Self {
+        let mut digits = Self { d: [b'0'; 24], n: 0, exp: 0 };
+        if v == 0.0 {
+            return digits;
+        }
+        let mut raw = Buf::new();
+        let _ = write!(raw, "{v:.16e}");
+        let text = raw.as_bytes();
+        let e = text.iter().position(|&c| c == b'e').unwrap_or(text.len());
+        for &c in text[..e].iter().filter(|c| c.is_ascii_digit()) {
+            digits.d[digits.n] = c;
+            digits.n += 1;
+        }
+        digits.exp = core::str::from_utf8(&text[e + 1..]).ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+        digits
+    }
+
+    /// msvcrt's text for an infinity or NaN: `#IND` is the x64 default NaN (sign
+    /// set, quiet bit only), other quiet NaNs are `#QNAN`, signaling ones `#SNAN`.
+    fn special(v: f64) -> Self {
+        let bits = v.to_bits();
+        let mantissa = bits & ((1 << 52) - 1);
+        let text: &[u8] = if v.is_infinite() {
+            b"1#INF"
+        } else if v.is_sign_negative() && mantissa == 1 << 51 {
+            b"1#IND"
+        } else if mantissa & (1 << 51) != 0 {
+            b"1#QNAN"
+        } else {
+            b"1#SNAN"
+        };
+        let mut digits = Self { d: [b'0'; 24], n: text.len(), exp: 0 };
+        digits.d[..text.len()].copy_from_slice(text);
+        digits
+    }
+
+    /// Keep `k` leading digits, rounding half up on the next one as msvcrt does
+    /// (a letter just moves to the next letter).
+    fn round(&mut self, k: i32) {
+        if k >= self.n as i32 {
+            return;
+        }
+        if k < 0 {
+            self.n = 0;
+            return;
+        }
+        let k = k as usize;
+        let up = self.d[k] >= b'5';
+        self.n = k;
+        if !up {
+            return;
+        }
+        let mut i = k;
+        loop {
+            if i == 0 {
+                // Carried out of the first digit: 9.99 becomes 10.0.
+                self.d.copy_within(0..k, 1);
+                self.d[0] = b'1';
+                self.n = k + 1;
+                self.exp += 1;
+                return;
+            }
+            i -= 1;
+            if self.d[i] == b'9' {
+                self.d[i] = b'0';
+            } else {
+                self.d[i] += 1;
+                self.n = k;
+                return;
+            }
+        }
+    }
+
+    fn fixed(&mut self, precision: usize, alt: bool, out: &mut Buf) {
+        self.round(self.exp + 1 + precision as i32);
+        if self.exp >= 0 {
+            for i in 0..=self.exp {
+                out.push(self.at(i));
+            }
+        } else {
+            out.push(b'0');
+        }
+        if precision > 0 || alt {
+            out.push(b'.');
+        }
+        for j in 1..=precision as i32 {
+            out.push(self.at(self.exp + j));
+        }
+    }
+
+    fn exponential(&mut self, precision: usize, alt: bool, upper: bool, out: &mut Buf) {
+        self.round(precision as i32 + 1);
+        out.push(self.at(0));
+        if precision > 0 || alt {
+            out.push(b'.');
+        }
+        for j in 1..=precision as i32 {
+            out.push(self.at(j));
+        }
+        out.push(if upper { b'E' } else { b'e' });
+        // An all-zero value has exponent 0.
+        let exp = if self.n == 0 || self.d[..self.n].iter().all(|&c| c == b'0') { 0 } else { self.exp };
+        out.push(if exp < 0 { b'-' } else { b'+' });
+        let _ = write!(out, "{:03}", exp.unsigned_abs());
+    }
+}
+
+fn float(out: &mut dyn Sink, spec: &Spec, value: f64, conv: u8) {
     let negative = value.is_sign_negative();
-    let v = value.abs();
-    let precision = spec.precision.unwrap_or(6);
+    let mut digits = if value.is_finite() { Digits::of(value.abs()) } else { Digits::special(value) };
+    let mut precision = spec.precision.unwrap_or(6);
+    if precision > MAX_PRECISION {
+        not_implemented("msvcrt printf of a float with a precision over 512");
+        precision = MAX_PRECISION;
+    }
     let upper = conv.is_ascii_uppercase();
     let mut body = Buf::new();
     match conv | 0x20 {
-        b'f' => {
-            let _ = write!(body, "{v:.precision$}");
-        }
-        b'e' => {
-            let mut raw = Buf::new();
-            let _ = write!(raw, "{v:.precision$e}");
-            body = c_exponent(&raw, upper);
-        }
+        b'f' => digits.fixed(precision, spec.alt, &mut body),
+        b'e' => digits.exponential(precision, spec.alt, upper, &mut body),
         _ => {
-            // %g: %e's exponent X at precision P - 1 decides: P > X >= -4 uses %f
-            // with P - 1 - X digits, otherwise %e with P - 1.
-            let p = if precision == 0 { 1 } else { precision };
-            let mut raw = Buf::new();
-            let _ = write!(raw, "{:.*e}", p - 1, v);
-            let e = raw.as_bytes().iter().position(|&c| c == b'e').unwrap();
-            let exponent: i32 = core::str::from_utf8(&raw.as_bytes()[e + 1..]).ok().and_then(|x| x.parse().ok()).unwrap_or(0);
-            if (p as i32) > exponent && exponent >= -4 {
-                let digits = (p as i32 - 1 - exponent) as usize;
-                let _ = write!(body, "{v:.digits$}");
+            // %g: with P significant digits and X the exponent they give, P > X >= -4
+            // prints as %f with P - 1 - X decimals, otherwise as %e with P - 1.
+            let p = precision.max(1);
+            digits.round(p as i32);
+            let x = digits.exp;
+            if (p as i32) > x && x >= -4 {
+                digits.fixed((p as i32 - 1 - x) as usize, spec.alt, &mut body);
             } else {
-                body = c_exponent(&raw, upper);
+                digits.exponential(p - 1, spec.alt, upper, &mut body);
             }
             if !spec.alt {
                 strip_zeros(&mut body);
             }
         }
-    }
-    if spec.alt && precision == 0 && conv | 0x20 != b'g' && !body.as_bytes().contains(&b'.') {
-        let _ = body.write_str(".");
     }
     let prefix: &[u8] = if negative {
         b"-"
@@ -220,6 +319,9 @@ fn float(out: &mut dyn Sink, spec: &Spec, value: f64, conv: u8) {
     };
     emit(out, spec, prefix, body.as_bytes(), spec.zero && !spec.left);
 }
+
+/// Bathyal's limit, which keeps a float's text within `Buf`.
+const MAX_PRECISION: usize = 512;
 
 /// Format `format` with `args` into `out`.
 ///
