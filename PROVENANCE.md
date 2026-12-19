@@ -272,3 +272,5 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `LICENSES/MIT.txt` | MIT License text (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
 | `scripts/mingw-packages.txt` | Original |
 | `.github/dependabot.yml` | Original |
+| `scripts/check-toolchain-age.sh` | Original |
+| `.github/workflows/toolchain-age.yml` | Original |

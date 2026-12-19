@@ -54,6 +54,7 @@ cargo clippy --workspace -- -D warnings
 - `scripts/build-tests.sh` also builds each test for i686 as `build/tests/NAME.32.exe`, with expected output in `tests/expected/NAME.32.*`. `// bathyal-skip-32: REASON` skips that build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
 - A test Bathyal cannot pass yet carries `// bathyal-pending: REASON`. Its Windows output is still captured and committed; CI reports it PENDING, and fails once it passes so the line gets removed.
 - `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`, or `guest/target/i686-pc-windows-gnu/release` for a 32-bit program. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
+- `rust-toolchain.toml` pins Rust. Bump it alone, in its own PR, whenever `.github/workflows/toolchain-age.yml` (weekly) reports the pin more than two releases behind stable. `scripts/mingw-packages.txt` pins MinGW; keep WSL on the same versions.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
 
 ## Rules
