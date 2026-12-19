@@ -116,6 +116,8 @@ Limits: no share modes, read-only or hidden attributes, and times cannot be set;
 
 Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names, device names and `SetCurrentDirectoryW` are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
 
+On Linux every path resolves inside the working directory with `openat2(RESOLVE_IN_ROOT)` (ADR-017): a symbolic link whose target is absolute or climbs past the root stays on drive C:, as if the directory were `/`.
+
 This keeps every test's files inside the empty directory the harness gives it, on both sides.
 
 ## C runtime
