@@ -104,6 +104,18 @@ type InitFn = unsafe extern "system" fn(module: usize, reason: u32, reserved: us
 type EntryFn = unsafe extern "system" fn(peb: usize) -> u32;
 type TerminateFn = unsafe extern "system" fn(process: isize, status: i32) -> i32;
 
+/// The x87 control word every Windows thread starts with: all exceptions masked,
+/// round to nearest, 53-bit precision (observed on Windows 11 via
+/// tests/programs/seh_context.c, as 64-bit and 32-bit builds). Linux starts threads
+/// at 0x37f (64-bit precision), so each guest thread sets it before any program code.
+const INITIAL_FPU_CONTROL: u16 = 0x27f;
+
+fn set_initial_fpu_control() {
+    let control = INITIAL_FPU_CONTROL;
+    // SAFETY: loads the x87 control word from a local.
+    unsafe { core::arch::asm!("fldcw [{}]", in(reg) &control, options(nostack, readonly)) };
+}
+
 fn terminate(status: i32) -> ! {
     // SAFETY: NtTerminateProcess is a stub with this Windows signature.
     unsafe {
@@ -122,6 +134,7 @@ fn terminate(status: i32) -> ! {
 /// `block` must be the start block Bathyal built for this process.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
+    set_initial_fpu_control();
     thread::set_start_block(block);
     // A 32-bit process builds its 32-bit PEB and process parameters first.
     // SAFETY: a 32-bit process's block is a StartBlock32.
