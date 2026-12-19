@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// bathyal-pending: TranslateMessage does not produce WM_CHAR yet (M5)
-// bathyal-pending-32: TranslateMessage does not produce WM_CHAR yet (M5)
 //
 // M5: keyboard messages through TranslateMessage. The test posts WM_KEYDOWN,
 // WM_KEYUP and WM_SYSKEYDOWN to a hidden window and pumps them with
