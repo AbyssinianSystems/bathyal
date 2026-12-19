@@ -33,3 +33,4 @@ These mirror the org's BDR rules.
 | [ADR-013](ADR-013-guest-environment-block.md) | Guest Environment From Fixed Defaults and --env | Approved |
 | [ADR-014](ADR-014-msvcrt-in-rust.md) | Guest msvcrt in Original Rust, Only What Tests Call | Approved |
 | [ADR-015](ADR-015-drive-c-is-the-working-directory.md) | Drive C: Is the Working Directory Until M7 | Approved |
+| [ADR-016](ADR-016-window-state-in-guest-user32.md) | Window State in Guest user32; Tests Drive Their Own Input | Approved |

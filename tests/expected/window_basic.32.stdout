@@ -1,0 +1,38 @@
+RegisterClassExW: ok
+atom in 0xC000-0xFFFF: 1
+RegisterClassExW again: error 1410
+GetClassInfoExW: ok
+GetClassInfoExW wndproc matches: 1
+CreateWindowExW
+  WM_NCCREATE name="Bathyal M5" style=00cf0000 exstyle=00000100 x=100 y=100 cx=320 cy=240 parent=0
+  WM_CREATE
+  WM_PARENTNOTIFY event=0001 id=101
+  WM_CREATE: button created
+CreateWindowExW: ok
+window text: 10 "Bathyal M5"
+IsWindow: 1 IsWindowVisible: 0
+button GetParent matches: 1
+button GetDlgCtrlID: 101
+button GetDlgItem matches: 1
+button class: 6 "Button"
+button text: 5 "Click"
+button GetClientRect: ok
+button client: 0 0 100 30
+button IsWindowVisible: 0
+pump after create
+SendMessageW BM_CLICK
+  WM_COMMAND id=101 code=0 from_button=1
+SendMessageW BM_CLICK returned
+pump after BM_CLICK
+  WM_USER 1
+PostMessageW WM_LBUTTONDOWN, WM_LBUTTONUP
+pump after posted click
+  WM_USER 2
+  WM_COMMAND id=101 code=0 from_button=1
+SendMessageW WM_CLOSE
+  WM_CLOSE
+  WM_DESTROY
+  WM_NCDESTROY
+SendMessageW WM_CLOSE returned
+after close IsWindow: 0 button IsWindow: 0
+GetMessageW: 0 wParam 7

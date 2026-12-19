@@ -130,6 +130,12 @@ msvcrt's stdio (`guest/msvcrt/src/stdio.rs`) has a file descriptor table over ke
 
 Limits: a descriptor used directly is not locked; the environment is empty; the ANSI and OEM code pages are ASCII only (UTF-8 conversions are complete); `strftime`, `_localtime64`, `_fstat64`, `system`, `_popen` and the `_find` family log `STATUS_NOT_IMPLEMENTED`; `printf` caps float precision at 512; console control events are never delivered.
 
+## Windows (M5)
+
+Guest user32 (`guest/user32`) keeps window classes, windows and per-thread message queues in-process, with no system calls of its own (ADR-016). Window procedures run on the calling thread: `SendMessageW` calls them directly, and `DispatchMessageW` calls them for posted messages. `GetMessageW` waits on the thread queue's event. `CreateWindowExW` sends `WM_NCCREATE`, `WM_CREATE` and, for a child, `WM_PARENTNOTIFY` to the parent; `DestroyWindow` sends `WM_DESTROY` parent first and `WM_NCDESTROY` children first. The built-in `Button` class handles push buttons: `BM_CLICK` sends a press and release to the button, and a release inside it sends the parent `WM_COMMAND` with `BN_CLICKED` (`tests/programs/window_basic.c`).
+
+Limits: no window is shown on screen yet, and there is no painting, keyboard translation, timers or cross-thread `SendMessageW`. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
+
 ## Known limits
 
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.

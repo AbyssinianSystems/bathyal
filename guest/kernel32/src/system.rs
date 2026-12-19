@@ -130,11 +130,21 @@ pub extern "system" fn FormatMessageW(_flags: u32, _source: *const c_void, _id: 
     0
 }
 
-/// Not implemented: no module list is kept after process start. Reports
-/// ERROR_MOD_NOT_FOUND, which is the right answer for a DLL that is not loaded, as
-/// MinGW's i686 startup code asks about libgcc_s_dw2-1.dll.
+/// The executable's load address from the PEB, for GetModuleHandle(NULL).
+fn image_base() -> HMODULE {
+    // SAFETY: Bathyal builds the TEB and PEB before guest code runs.
+    unsafe { (*(*teb()).ProcessEnvironmentBlock).Reserved3[abi::PEB_IMAGE_BASE_SLOT] }
+}
+
+/// NULL gives the executable's load address. A named module is not implemented: no
+/// module list is kept after process start. It reports ERROR_MOD_NOT_FOUND, which is
+/// the right answer for a DLL that is not loaded, as MinGW's i686 startup code asks
+/// about libgcc_s_dw2-1.dll.
 #[unsafe(no_mangle)]
-pub extern "system" fn GetModuleHandleA(_name: *const u8) -> HMODULE {
+pub extern "system" fn GetModuleHandleA(name: *const u8) -> HMODULE {
+    if name.is_null() {
+        return image_base();
+    }
     not_implemented("kernel32.GetModuleHandleA");
     set_last_error(ERROR_MOD_NOT_FOUND);
     ptr::null_mut()
@@ -142,7 +152,10 @@ pub extern "system" fn GetModuleHandleA(_name: *const u8) -> HMODULE {
 
 /// As GetModuleHandleA.
 #[unsafe(no_mangle)]
-pub extern "system" fn GetModuleHandleW(_name: *const u16) -> HMODULE {
+pub extern "system" fn GetModuleHandleW(name: *const u16) -> HMODULE {
+    if name.is_null() {
+        return image_base();
+    }
     not_implemented("kernel32.GetModuleHandleW");
     set_last_error(ERROR_MOD_NOT_FOUND);
     ptr::null_mut()

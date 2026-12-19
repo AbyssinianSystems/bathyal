@@ -47,6 +47,7 @@ pub unsafe fn build_peb(block: *const abi::StartBlock32) {
         let dos_path = (&raw mut params.Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>();
         dos_path.write(string(info.current_directory));
         (*peb()).ProcessParameters = params;
+        (*peb()).Reserved3[abi::PEB_IMAGE_BASE_SLOT] = info.image_base as usize as *mut _;
         (*(crate::rt::teb() as *mut TEB)).ProcessEnvironmentBlock = peb();
     }
 }

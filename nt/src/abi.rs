@@ -99,6 +99,10 @@ pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = (FILE_DEVICE_CONSOLE << 16) | (0x80
 /// match Windows' private layout but not verified against it.
 pub const PARAMS_STD_HANDLE_SLOT: usize = 2;
 
+/// Index into `PEB.Reserved3` holding `ImageBaseAddress` (PEB offset 0x10 on x64,
+/// 0x8 on x86): the executable's load address, as GetModuleHandle(NULL) returns it.
+pub const PEB_IMAGE_BASE_SLOT: usize = 1;
+
 /// Index into `TEB.Reserved2` holding `LastErrorValue` (TEB offset 0x68).
 pub const TEB_LAST_ERROR_SLOT: usize = 0;
 
@@ -174,6 +178,8 @@ pub struct ProcessInfo {
     /// The 64-bit system call stub the ntdll far-calls through CS 0x33, below 4 GB
     /// (nt/src/wow64_stub.rs).
     pub syscall_stub: u64,
+    /// The executable's load address, for the 32-bit PEB's ImageBaseAddress.
+    pub image_base: u64,
 }
 
 /// What a 32-bit process's `BathyalProcessStart` receives: the start block, then the
