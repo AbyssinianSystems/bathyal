@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-pending: structured exception dispatch is not implemented yet
 //
 // The top-level exception filter. With no handler, an exception reaches the filter
 // set by SetUnhandledExceptionFilter. EXCEPTION_CONTINUE_EXECUTION resumes with the

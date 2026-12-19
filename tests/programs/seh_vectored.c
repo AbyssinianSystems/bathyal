@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-pending: structured exception dispatch is not implemented yet
 //
 // Vectored exception handlers: hardware exceptions (access violation on read and
 // write, illegal instruction, breakpoint, integer divide by zero) and RaiseException.

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32 -lmsvcrt -O1
-// bathyal-pending: structured exception dispatch is not implemented yet
 //
 // Frame-based handlers through MinGW-w64's __try1/__except1, which register a
 // scope with msvcrt's __C_specific_handler in the function's unwind data. The
