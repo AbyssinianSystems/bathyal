@@ -386,7 +386,9 @@ fn install_handler(signal: libc::c_int, handler: usize) -> Result<()> {
         // Block everything but the fault signals, so a fault inside a handler (a bad
         // guest pointer, say) reaches on_fault and is reported. With a fault signal
         // blocked, the kernel kills the process without running any handler.
-        mask: !FAULT_SIGNALS.iter().fold(0u64, |m, &s| m | 1 << (s - 1)),
+        // SIGINT and SIGTERM also stay open: a guest blocked in a wait is inside the
+        // SIGSYS handler, and with them blocked Ctrl+C or kill could not end it.
+        mask: !FAULT_SIGNALS.iter().chain(&[libc::SIGINT, libc::SIGTERM]).fold(0u64, |m, &s| m | 1 << (s - 1)),
     };
     // SAFETY: action is a valid kernel sigaction; the mask is 8 bytes.
     let rc = unsafe { libc::syscall(libc::SYS_rt_sigaction, signal, &action as *const KernelSigaction, ptr::null_mut::<KernelSigaction>(), 8usize) };
