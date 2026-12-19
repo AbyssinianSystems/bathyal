@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-    STATUS_TIMEOUT, STATUS_WAIT_0, TRUE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    TRUE, WAIT_EVENT, WAIT_FAILED,
 };
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::SystemServices::{EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE};
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 use windows_sys::Win32::System::Threading::{
-    CRITICAL_SECTION, INFINITE, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
+    CRITICAL_SECTION, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
 };
 
 #[path = "../../rt.rs"]
@@ -89,6 +89,14 @@ unsafe extern "system" {
     fn NtClose(handle: HANDLE) -> NTSTATUS;
     fn NtQueryInformationThread(thread: HANDLE, class: u32, info: *mut c_void, length: u32, returned: *mut u32) -> NTSTATUS;
     fn NtDelayExecution(alertable: u8, interval: *const i64) -> NTSTATUS;
+    fn NtCreateEvent(handle: *mut HANDLE, access: u32, attributes: *const c_void, kind: u32, initial: u8) -> NTSTATUS;
+    fn NtSetEvent(handle: HANDLE, previous: *mut i32) -> NTSTATUS;
+    fn NtResetEvent(handle: HANDLE, previous: *mut i32) -> NTSTATUS;
+    fn NtCreateMutant(handle: *mut HANDLE, access: u32, attributes: *const c_void, owned: u8) -> NTSTATUS;
+    fn NtReleaseMutant(handle: HANDLE, previous: *mut i32) -> NTSTATUS;
+    fn NtCreateSemaphore(handle: *mut HANDLE, access: u32, attributes: *const c_void, initial: i32, maximum: i32) -> NTSTATUS;
+    fn NtReleaseSemaphore(handle: HANDLE, count: i32, previous: *mut i32) -> NTSTATUS;
+    fn NtWaitForMultipleObjects(count: u32, handles: *const HANDLE, wait_type: u32, alertable: u8, timeout: *const i64) -> NTSTATUS;
 }
 
 /// Log on the host that a stubbed function was called, and set the last error as
@@ -349,6 +357,12 @@ fn interval(milliseconds: u32) -> Option<i64> {
     (milliseconds != INFINITE).then(|| -(i64::from(milliseconds) * 10_000))
 }
 
+/// A wait's NTSTATUS as a Win32 wait result: the success codes share their values
+/// (WAIT_OBJECT_0 + n, WAIT_ABANDONED_0 + n, WAIT_TIMEOUT).
+fn wait_result(status: NTSTATUS) -> WAIT_EVENT {
+    if succeeded(status) { status as u32 } else { WAIT_FAILED }
+}
+
 // A HANDLE is an opaque value here, never dereferenced.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
@@ -356,15 +370,103 @@ pub extern "system" fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) ->
     let timeout = interval(milliseconds);
     let timeout_ptr = timeout.as_ref().map_or(ptr::null(), |t| t as *const i64);
     // SAFETY: plain ntdll call.
-    let status = unsafe { NtWaitForSingleObject(handle, 0, timeout_ptr) };
-    match status {
-        STATUS_WAIT_0 => WAIT_OBJECT_0,
-        STATUS_TIMEOUT => WAIT_TIMEOUT,
-        _ => {
-            succeeded(status);
-            WAIT_FAILED
-        }
+    wait_result(unsafe { NtWaitForSingleObject(handle, 0, timeout_ptr) })
+}
+
+/// # Safety
+/// `handles` must hold `count` handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn WaitForMultipleObjects(count: u32, handles: *const HANDLE, all: BOOL, milliseconds: u32) -> WAIT_EVENT {
+    let timeout = interval(milliseconds);
+    let timeout_ptr = timeout.as_ref().map_or(ptr::null(), |t| t as *const i64);
+    let wait_type = if all != FALSE { 0 } else { 1 };
+    // SAFETY: plain ntdll call; caller-provided array.
+    wait_result(unsafe { NtWaitForMultipleObjects(count, handles, wait_type, 0, timeout_ptr) })
+}
+
+// ---- Events, mutexes, semaphores (unnamed only, default security) ----
+
+/// Refuse what Bathyal does not support yet: security attributes and names.
+fn unnamed(call: &str, attributes: *const c_void, name: *const u16) -> bool {
+    if attributes.is_null() && name.is_null() {
+        return true;
     }
+    not_implemented(call);
+    false
+}
+
+/// Return a new handle, or null with the last error set.
+fn created(status: NTSTATUS, handle: HANDLE) -> HANDLE {
+    if succeeded(status) { handle } else { ptr::null_mut() }
+}
+
+/// # Safety
+/// `name` must be null (named events are not supported).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateEventW(attributes: *const c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE {
+    if !unnamed("kernel32.CreateEventW with attributes or a name", attributes, name) {
+        return ptr::null_mut();
+    }
+    let mut handle = ptr::null_mut();
+    let kind = if manual != FALSE { 0 } else { 1 };
+    // SAFETY: plain ntdll call with a valid out pointer.
+    created(unsafe { NtCreateEvent(&mut handle, EVENT_ALL_ACCESS, ptr::null(), kind, u8::from(initial != FALSE)) }, handle)
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn SetEvent(event: HANDLE) -> BOOL {
+    // SAFETY: plain ntdll call.
+    if succeeded(unsafe { NtSetEvent(event, ptr::null_mut()) }) { TRUE } else { FALSE }
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn ResetEvent(event: HANDLE) -> BOOL {
+    // SAFETY: plain ntdll call.
+    if succeeded(unsafe { NtResetEvent(event, ptr::null_mut()) }) { TRUE } else { FALSE }
+}
+
+/// # Safety
+/// `name` must be null (named mutexes are not supported).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateMutexW(attributes: *const c_void, owned: BOOL, name: *const u16) -> HANDLE {
+    if !unnamed("kernel32.CreateMutexW with attributes or a name", attributes, name) {
+        return ptr::null_mut();
+    }
+    let mut handle = ptr::null_mut();
+    // SAFETY: plain ntdll call with a valid out pointer.
+    created(unsafe { NtCreateMutant(&mut handle, MUTEX_ALL_ACCESS, ptr::null(), u8::from(owned != FALSE)) }, handle)
+}
+
+// A HANDLE is an opaque value here, never dereferenced.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn ReleaseMutex(mutex: HANDLE) -> BOOL {
+    // SAFETY: plain ntdll call.
+    if succeeded(unsafe { NtReleaseMutant(mutex, ptr::null_mut()) }) { TRUE } else { FALSE }
+}
+
+/// # Safety
+/// `name` must be null (named semaphores are not supported).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateSemaphoreW(attributes: *const c_void, initial: i32, maximum: i32, name: *const u16) -> HANDLE {
+    if !unnamed("kernel32.CreateSemaphoreW with attributes or a name", attributes, name) {
+        return ptr::null_mut();
+    }
+    let mut handle = ptr::null_mut();
+    // SAFETY: plain ntdll call with a valid out pointer.
+    created(unsafe { NtCreateSemaphore(&mut handle, SEMAPHORE_ALL_ACCESS, ptr::null(), initial, maximum) }, handle)
+}
+
+/// # Safety
+/// `previous` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn ReleaseSemaphore(semaphore: HANDLE, count: i32, previous: *mut i32) -> BOOL {
+    // SAFETY: plain ntdll call; caller-provided out pointer.
+    if succeeded(unsafe { NtReleaseSemaphore(semaphore, count, previous) }) { TRUE } else { FALSE }
 }
 
 // A HANDLE is an opaque value here, never dereferenced.
