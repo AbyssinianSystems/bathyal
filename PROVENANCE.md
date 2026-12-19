@@ -47,6 +47,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Window creation and destruction messages and their order, the `WS_EX_WINDOWEDGE` added for a framed window, duplicate class error 1410, class atoms from 0xC000, the `Button` class name, synchronous `BN_CLICKED` from `BM_CLICK` and from a posted click, no `WM_PARENTNOTIFY` for a posted button press | guest/user32 | Observed on Windows 11 via tests/programs/window_basic.c, as 64-bit and 32-bit builds; message and API contracts from Microsoft documentation |
 | msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
+| `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it | nt/src/guest.rs, guest/ntdll | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes). To be checked by the Windows capture of tests/programs/bad_pointers.c |
 | SQLite shell output for the M3 workload, including CRLF in text mode and LF in box mode | tests/expected/sqlite.stdout | Observed on Windows 11 via tests/programs/sqlite.c |
 
 ## Files
@@ -234,3 +235,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/window_basic.stdout` | Captured on Windows 11 from tests/programs/window_basic.c (scripts/diff-run.sh --capture window_basic) |
 | `tests/expected/window_basic.32.exitcode` | Captured on Windows 11 from tests/programs/window_basic.c built for i686 (scripts/diff-run.sh --capture window_basic.32) |
 | `tests/expected/window_basic.32.stdout` | Captured on Windows 11 from tests/programs/window_basic.c built for i686 (scripts/diff-run.sh --capture window_basic.32) |
+| `.github/dependabot.yml` | Original |
+| `SECURITY.md` | Original |
+| `docs/security.md` | Original |
+| `docs/adr/ADR-017-drive-c-resolved-in-root.md` | Original |
+| `docs/adr/ADR-018-guest-memory-through-the-platform.md` | Original |
+| `nt/src/guest.rs` | Original |
+| `tests/programs/bad_pointers.c` | Original |
