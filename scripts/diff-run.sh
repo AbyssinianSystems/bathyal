@@ -10,6 +10,8 @@
 # TEST is a name (hello), a source (tests/programs/hello.c) or an exe (build/tests/hello.exe).
 # Expected results live in tests/expected/TEST.stdout and tests/expected/TEST.exitcode.
 # Stdout is captured through a pipe on both sides, so neither side has a console.
+# If tests/programs/TEST.stdin exists, it is the program's standard input on both
+# sides (a file, as with `program < TEST.stdin`); otherwise stdin is inherited.
 # Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
 # through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
@@ -37,6 +39,7 @@ bathyal=${BATHYAL_BIN:-$root/target/debug/bathyal}
 expected="$root/tests/expected"
 [ -f "$exe" ] || { echo "missing $exe: run scripts/build-tests.sh" >&2; exit 2; }
 
+stdin="$root/tests/programs/$name.stdin"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -51,6 +54,11 @@ run_windows() {
     dir="$(wslpath "$wintemp")/bathyal-$$"
     mkdir -p "$dir"
     cp "$exe" "$dir/"
+    local redirect=""
+    if [ -f "$stdin" ]; then
+        cp "$stdin" "$dir/$name.stdin"
+        redirect=" < $name.stdin"
+    fi
     # WSL interop keeps only 8 bits of the exit code, so run through cmd.exe and
     # print ERRORLEVEL (signed 32-bit) to stderr; stdout stays a pipe.
     local winexe
@@ -59,7 +67,7 @@ run_windows() {
         *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
     esac
     # Run from the exe's own fresh directory, so tests that create files do so there.
-    (cd "$dir" && cmd.exe /v:on /c "$winexe & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
     rm -rf "$dir"
     local code
     code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')
@@ -81,7 +89,11 @@ run_bathyal() {
     mkdir "$work/cwd"
     local status
     set +e
-    (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe") | cat >"$1"
+    if [ -f "$stdin" ]; then
+        (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe" <"$stdin") | cat >"$1"
+    else
+        (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe") | cat >"$1"
+    fi
     status=${PIPESTATUS[0]}
     set -e
     if [ -s "$work/bathyal.code" ]; then
