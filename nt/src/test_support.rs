@@ -284,10 +284,14 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
+    fn handle_info(&self, file: HostFile) -> platform::Result<FileInfo> {
+        self.file_info(&self.path_of(file))
+    }
+
     fn file_info(&self, path: &str) -> platform::Result<FileInfo> {
         Ok(match self.node(path)? {
-            Node::Dir => FileInfo { directory: true, size: 0 },
-            Node::File(data) => FileInfo { directory: false, size: data.len() as u64 },
+            Node::Dir => FileInfo { directory: true, ..FileInfo::default() },
+            Node::File(data) => FileInfo { directory: false, size: data.len() as u64, ..FileInfo::default() },
         })
     }
 
@@ -303,8 +307,8 @@ impl Platform for MockPlatform {
             .map(|(p, n)| DirEntry {
                 name: String::from(p.rsplit('/').next().unwrap()),
                 info: match n {
-                    Node::Dir => FileInfo { directory: true, size: 0 },
-                    Node::File(d) => FileInfo { directory: false, size: d.len() as u64 },
+                    Node::Dir => FileInfo { directory: true, ..FileInfo::default() },
+                    Node::File(d) => FileInfo { directory: false, size: d.len() as u64, ..FileInfo::default() },
                 },
             })
             .collect())

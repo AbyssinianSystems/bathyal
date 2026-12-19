@@ -6,9 +6,9 @@
 //! relative ones; both lead from the host working directory, which is the root of
 //! drive C: until the C: drive prefix (M7). Components are separated by `\` or `/`,
 //! and `..` stops at the root. Each component is found without regard to case, as on
-//! Windows: the exact name first, then a scan of its directory. Share modes,
-//! timestamps and attributes other than directory and archive are not kept.
-//! Byte-range locks are kept per file object and checked
+//! Windows: the exact name first, then a scan of its directory. Times come from the
+//! host and cannot be set. Share modes and attributes other than directory and
+//! archive are not kept. Byte-range locks are kept per file object and checked
 //! against each other and against reads and writes, as Windows does.
 
 // windows-sys spells the information classes as NT does (FileBasicInformation),
@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use platform::{Error, ErrorKind, FileInfo, HostFile, Platform, StreamKind, SyscallFrame};
+use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StreamKind, SyscallFrame};
 use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
 use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
 use windows_sys::Win32::Foundation::{STATUS_FILE_LOCK_CONFLICT, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
@@ -103,6 +103,11 @@ pub struct Resolved {
     pub host: String,
     /// What is there, or `None` if the last component does not exist (its parent does).
     pub info: Option<FileInfo>,
+}
+
+/// Unix nanoseconds as a FILETIME (100 ns units since 1601).
+fn filetime(ns: i64) -> i64 {
+    ns.div_euclid(100) + crate::system::UNIX_EPOCH_AS_FILETIME as i64
 }
 
 /// A host failure as Windows reports it for a file call.
@@ -544,6 +549,14 @@ impl<P: Platform> Nt<P> {
             Object::Directory(_) => (None, true),
             _ => return Err(STATUS_OBJECT_TYPE_MISMATCH),
         };
+        let times = || -> Result<FileTimes, NTSTATUS> {
+            let found = match &object {
+                Object::File(file) => self.platform.handle_info(file.host),
+                Object::Directory(dir) => self.platform.file_info(&dir.path),
+                _ => unreachable!(),
+            };
+            found.map(|i| i.times).map_err(|e| host_status(self.platform, "times", e))
+        };
         let size = match &file {
             Some(file) => self.platform.file_size(file.host).map_err(|e| host_status(self.platform, "size", e))?,
             None => 0,
@@ -551,8 +564,16 @@ impl<P: Platform> Nt<P> {
         let written = match class {
             FileBasicInformation => {
                 let attributes = if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+                let t = times()?;
+                let basic = FILE_BASIC_INFORMATION {
+                    CreationTime: filetime(t.created),
+                    LastAccessTime: filetime(t.accessed),
+                    LastWriteTime: filetime(t.modified),
+                    ChangeTime: filetime(t.modified),
+                    FileAttributes: attributes,
+                };
                 // SAFETY: guest buffer, length checked by put.
-                unsafe { put(info, length, FILE_BASIC_INFORMATION { FileAttributes: attributes, ..core::mem::zeroed() })? }
+                unsafe { put(info, length, basic)? }
             }
             FileStandardInformation => {
                 let standard = FILE_STANDARD_INFORMATION {
@@ -670,7 +691,9 @@ impl<P: Platform> Nt<P> {
             let mut entries = self.platform.read_dir(&dir.path).map_err(|e| host_status(self.platform, "read_dir", e))?;
             // NTFS order: by upcased name, after "." and "..".
             entries.sort_by_cached_key(|e| upper(&e.name));
-            let dot = FileInfo { directory: true, size: 0 };
+            // "." and ".." report the listed directory's own times.
+            let here = self.platform.file_info(&dir.path).map(|i| i.times).unwrap_or_default();
+            let dot = FileInfo { directory: true, size: 0, times: here };
             let mut list = alloc::vec![(String::from("."), dot), (String::from(".."), dot)];
             list.extend(entries.into_iter().map(|e| (e.name, e.info)));
             let wanted = if pattern == 0 {
@@ -698,10 +721,10 @@ impl<P: Platform> Nt<P> {
         let record = FILE_DIRECTORY_INFORMATION {
             NextEntryOffset: 0,
             FileIndex: 0,
-            CreationTime: 0,
-            LastAccessTime: 0,
-            LastWriteTime: 0,
-            ChangeTime: 0,
+            CreationTime: filetime(entry.times.created),
+            LastAccessTime: filetime(entry.times.accessed),
+            LastWriteTime: filetime(entry.times.modified),
+            ChangeTime: filetime(entry.times.modified),
             EndOfFile: entry.size as i64,
             AllocationSize: entry.size as i64,
             FileAttributes: if entry.directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE },
@@ -798,7 +821,7 @@ mod tests {
     #[test]
     fn names_resolve_without_regard_to_case() {
         let (nt, _) = nt();
-        let file = FileInfo { directory: false, size: 4 };
+        let file = FileInfo { directory: false, size: 4, ..FileInfo::default() };
         assert_eq!(resolve(&nt, "docs\\report.txt"), Ok(Resolved { host: String::from("Docs/Report.TXT"), info: Some(file) }));
         assert_eq!(resolve(&nt, "DOCS/./x/../Report.txt").unwrap().host, "Docs/Report.TXT");
         assert_eq!(resolve(&nt, "docs\\new.txt"), Ok(Resolved { host: String::from("Docs/new.txt"), info: None }));

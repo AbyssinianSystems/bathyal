@@ -29,7 +29,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, StreamKind, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, StreamKind, SyscallFrame,
 };
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
@@ -332,7 +332,21 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 fn info(m: &std::fs::Metadata) -> FileInfo {
-    FileInfo { directory: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() } }
+    let ns = |t: std::io::Result<std::time::SystemTime>| match t {
+        Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+            Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+        },
+        Err(_) => 0,
+    };
+    let modified = ns(m.modified());
+    // statx gives a birth time on most file systems; others report the change time.
+    let created = m.created().map_or(modified, |c| ns(Ok(c)));
+    FileInfo {
+        directory: m.is_dir(),
+        size: if m.is_dir() { 0 } else { m.len() },
+        times: FileTimes { created, accessed: ns(m.accessed()), modified },
+    }
 }
 
 /// A host path as a C string; an interior NUL cannot name a file.
@@ -693,6 +707,13 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+
+    fn handle_info(&self, file: HostFile) -> Result<FileInfo> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: the descriptor stays open; ManuallyDrop keeps File from closing it.
+        let host = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(file.0 as libc::c_int) });
+        host.metadata().map(|m| info(&m)).map_err(io_error)
     }
 
     fn file_info(&self, path: &str) -> Result<FileInfo> {

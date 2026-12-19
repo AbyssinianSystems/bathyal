@@ -66,10 +66,20 @@ impl fmt::Display for Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostFile(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileInfo {
     pub directory: bool,
     pub size: u64,
+    pub times: FileTimes,
+}
+
+/// A file's times in nanoseconds since 1970-01-01 UTC (before it, negative).
+/// A backend without a creation time reports the modification time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTimes {
+    pub created: i64,
+    pub accessed: i64,
+    pub modified: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +299,9 @@ pub trait Platform: Sync {
     fn write_at(&self, file: HostFile, offset: u64, buf: &[u8]) -> Result<usize>;
 
     fn file_size(&self, file: HostFile) -> Result<u64>;
+
+    /// What `file_info` reports, for an open file.
+    fn handle_info(&self, file: HostFile) -> Result<FileInfo>;
 
     /// Write a file's data through to its storage device.
     fn flush_file(&self, file: HostFile) -> Result<()>;
