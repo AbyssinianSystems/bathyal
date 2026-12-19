@@ -671,6 +671,20 @@ fn fd_info(fd: &std::os::fd::OwnedFd) -> Result<FileInfo> {
     file.metadata().map(|m| info(&m)).map_err(io_error)
 }
 
+/// `text` with C0 and C1 control characters and DEL written as `\u{..}` escapes,
+/// for host log lines that may hold guest-chosen text. Tabs stay as they are.
+pub fn escape_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\t' && c.is_control() {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Whether user code may use RDFSBASE and WRFSBASE.
 fn has_fsgsbase() -> bool {
     // SAFETY: getauxval has no preconditions.
@@ -858,7 +872,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn log(&self, args: fmt::Arguments<'_>) {
-        let _ = writeln!(std::io::stderr(), "bathyal: {args}");
+        // Log lines carry names from guests and PE files: escape control characters
+        // so they cannot drive the terminal.
+        let _ = writeln!(std::io::stderr(), "bathyal: {}", escape_controls(&args.to_string()));
     }
 
     fn exit(&self, code: u32) -> ! {
@@ -1112,6 +1128,12 @@ mod tests {
         let root = std::fs::File::open(dir).unwrap();
         let _ = p.root.set(root.into());
         p
+    }
+
+    #[test]
+    fn control_characters_are_escaped_for_logs() {
+        assert_eq!(escape_controls("a\x1b]52;c;x\x07b\u{9b}\tc"), "a\\u{1b}]52;c;x\\u{7}b\\u{9b}\tc");
+        assert_eq!(escape_controls("kernel32.dll"), "kernel32.dll");
     }
 
     #[test]

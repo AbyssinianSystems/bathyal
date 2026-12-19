@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use platform::Platform;
-use platform_linux::LinuxPlatform;
+use platform_linux::{escape_controls, LinuxPlatform};
 
 struct GuestDir(PathBuf);
 
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         Some(path) => match std::fs::File::create(&path) {
             Ok(file) => LinuxPlatform::with_exit_code_file(file),
             Err(e) => {
-                eprintln!("bathyal: {}: {e}", path.display());
+                eprintln!("bathyal: {}", escape_controls(&format!("{}: {e}", path.display())));
                 return ExitCode::from(2);
             }
         },
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
     let exe = match std::fs::read(&program) {
         Ok(bytes) => bytes,
         Err(e) => {
-            eprintln!("bathyal: {}: {e}", program.display());
+            eprintln!("bathyal: {}", escape_controls(&format!("{}: {e}", program.display())));
             return ExitCode::from(2);
         }
     };
@@ -88,7 +88,8 @@ fn main() -> ExitCode {
     match nt::start(platform, &name, &exe, &source) {
         Ok(never) => match never {},
         Err(e) => {
-            eprintln!("bathyal: {}: {e}", program.display());
+            // Names in the error come from the PE file: escape them.
+            eprintln!("bathyal: {}", escape_controls(&format!("{}: {e}", program.display())));
             // Windows reports a failed load as its NTSTATUS.
             platform.exit(e.status())
         }
