@@ -15,6 +15,14 @@ use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_HANDLE, STD_INPU
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::Threading::TEB;
 
+#[path = "../../rt.rs"]
+mod rt;
+
+#[path = "../../mem.rs"]
+#[macro_use]
+mod mem;
+mem_private!();
+
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
@@ -146,16 +154,4 @@ pub extern "system" fn ExitProcess(code: u32) -> ! {
     // NtTerminateProcess on the current process does not return.
     // SAFETY: ud2 only raises an invalid-opcode fault.
     unsafe { asm!("ud2", options(noreturn)) }
-}
-
-// DLL entry point: return TRUE. Bathyal's kernel32 needs no initialization. Written in assembly
-// so it stays out of the export table: rustc exports every #[no_mangle] function,
-// and Windows DLLs do not export their entry point.
-core::arch::global_asm!(".globl DllMainCRTStartup", "DllMainCRTStartup:", "mov eax, 1", "ret");
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    // No unwinding in guest DLLs: stop at an invalid instruction.
-    // SAFETY: ud2 only raises an invalid-opcode fault.
-    unsafe { core::arch::asm!("ud2", options(noreturn)) }
 }
