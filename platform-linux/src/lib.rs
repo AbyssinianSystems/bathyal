@@ -15,14 +15,18 @@
 //! Processor faults in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) go to
 //! the same handler object, also with the selector switched to ALLOW first.
 //!
-//! Milestone 1 has one guest thread, so the selector and handler are process globals.
-//! M2 (threads) makes them per thread.
+//! Each guest thread is a host thread with its own selector byte, signal stack and
+//! GS base. Guest threads enter through `bathyal_enter_guest`, which saves the host
+//! stack pointer; a guest thread ends when the SIGSYS handler returns into
+//! `bathyal_guest_exited` on that saved stack, so the host thread finishes normally.
 
-use core::arch::{asm, global_asm};
+use core::arch::global_asm;
+use core::cell::Cell;
 use core::fmt;
 use core::ptr;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::io::Write;
+use std::sync::OnceLock;
 
 use platform::{
     Access, Error, FaultKind, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame,
@@ -36,12 +40,62 @@ const ARCH_SET_GS: libc::c_int = 0x1001;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SIGNAL_STACK_SIZE: usize = 256 * 1024;
 
-/// Syscall User Dispatch selector byte. The kernel reads it on every system call.
-static SELECTOR: AtomicU8 = AtomicU8::new(SYSCALL_DISPATCH_FILTER_ALLOW);
+thread_local! {
+    /// This thread's Syscall User Dispatch selector byte. The kernel reads it on every
+    /// system call the thread makes.
+    static SELECTOR: AtomicU8 = const { AtomicU8::new(SYSCALL_DISPATCH_FILTER_ALLOW) };
+    /// The host stack pointer `bathyal_enter_guest` saved, where the thread resumes
+    /// when its guest thread ends.
+    static HOST_RSP: Cell<u64> = const { Cell::new(0) };
+    /// This thread's guest TEB.
+    static TEB: Cell<u64> = const { Cell::new(0) };
+}
 
-/// The guest system call handler. Written once in `run_guest` before the guest starts,
-/// then used only from the SIGSYS handler on the guest thread.
-static mut HANDLER: Option<&'static mut dyn GuestHandler> = None;
+fn set_selector(value: u8) {
+    SELECTOR.with(|s| s.store(value, Ordering::SeqCst));
+}
+
+/// Every guest thread's system calls and faults go here. Set once by `run_guest`.
+static HANDLER: OnceLock<&'static dyn GuestHandler> = OnceLock::new();
+
+fn handler() -> &'static dyn GuestHandler {
+    match HANDLER.get() {
+        Some(h) => *h,
+        // SAFETY: plain exit.
+        None => unsafe { libc::_exit(127) },
+    }
+}
+
+// Enter a guest thread: bathyal_enter_guest(entry, stack, arg0, save, arg1) saves
+// the callee-saved registers and the stack pointer in *save, then jumps to `entry`
+// on `stack` with `arg0` in rcx and `arg1` in rdx (the Windows x64 arguments). When the guest thread
+// ends, the SIGSYS handler resumes at bathyal_guest_exited with rsp = *save, which
+// returns from bathyal_enter_guest.
+global_asm!(
+    ".globl bathyal_enter_guest",
+    "bathyal_enter_guest:",
+    "push rbx",
+    "push rbp",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov [rcx], rsp",
+    "mov rcx, rdx",
+    "mov rdx, r8",
+    "mov rsp, rsi",
+    "xor ebp, ebp",
+    "jmp rdi",
+    ".globl bathyal_guest_exited",
+    "bathyal_guest_exited:",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbp",
+    "pop rbx",
+    "ret",
+);
 
 // The signal restorer: the only code outside the guest that may issue a system call
 // while the selector says BLOCK. The allowed region spans start to end, including the
@@ -62,6 +116,8 @@ global_asm!(
 extern "C" {
     static bathyal_sigreturn: u8;
     static bathyal_sigreturn_end: u8;
+    fn bathyal_enter_guest(entry: u64, stack: u64, arg0: u64, save: *mut u64, arg1: u64);
+    fn bathyal_guest_exited();
 }
 
 /// The `struct sigaction` the kernel's `rt_sigaction` takes, which differs from glibc's.
@@ -119,9 +175,15 @@ struct Frame<'a> {
     uc: &'a mut libc::ucontext_t,
     /// Set when the handler replaced the whole register state.
     resumed: bool,
+    /// Set when the guest thread ends.
+    end: bool,
 }
 
 impl SyscallFrame for Frame<'_> {
+    fn end_thread(&mut self) {
+        self.end = true;
+    }
+
     fn context(&self) -> GuestContext {
         read_context(self.uc)
     }
@@ -156,25 +218,33 @@ impl SyscallFrame for Frame<'_> {
 
 unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // Nothing above this line may make a system call.
-    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    set_selector(SYSCALL_DISPATCH_FILTER_ALLOW);
 
     // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
     let uc = unsafe { &mut *(context as *mut libc::ucontext_t) };
-    let mut frame = Frame { uc, resumed: false };
-    // SAFETY: HANDLER is set before the guest starts and only used on this thread.
-    let status = match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
-        Some(handler) => handler.syscall(&mut frame),
-        None => {
-            let _ = writeln!(std::io::stderr(), "bathyal: SIGSYS with no handler");
-            unsafe { libc::_exit(127) }
+    let mut frame = Frame { uc, resumed: false, end: false };
+    let status = handler().syscall(&mut frame);
+    if frame.end {
+        // Return into the host instead of the guest, with the selector left at ALLOW
+        // and default floating point control state.
+        let g = &mut frame.uc.uc_mcontext.gregs;
+        g[libc::REG_RIP as usize] = bathyal_guest_exited as usize as libc::greg_t;
+        g[libc::REG_RSP as usize] = HOST_RSP.with(Cell::get) as libc::greg_t;
+        if !frame.uc.uc_mcontext.fpregs.is_null() {
+            // SAFETY: the kernel's FPU state for this signal.
+            unsafe {
+                (*frame.uc.uc_mcontext.fpregs).cwd = 0x37f;
+                (*frame.uc.uc_mcontext.fpregs).mxcsr = 0x1f80;
+            }
         }
-    };
+        return;
+    }
     if !frame.resumed {
         frame.uc.uc_mcontext.gregs[libc::REG_RAX as usize] = status as libc::greg_t;
     }
 
     // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
-    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+    set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
 }
 
 /// `si_code` for an integer divide by zero (Linux uapi asm-generic/siginfo.h).
@@ -203,7 +273,7 @@ fn install_handler(signal: libc::c_int, handler: usize) -> Result<()> {
 
 unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // Nothing above this line may make a system call.
-    let previous = SELECTOR.swap(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    let previous = SELECTOR.with(|s| s.swap(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst));
     if previous != SYSCALL_DISPATCH_FILTER_BLOCK {
         // A fault in Bathyal itself: restore the default action and return, so the
         // faulting instruction runs again and the process dies as usual.
@@ -233,15 +303,11 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         },
     };
     let mut context = read_context(uc);
-    // SAFETY: HANDLER is set before the guest starts and only used on this thread.
-    match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
-        Some(handler) => handler.fault(&fault, &mut context),
-        None => unsafe { libc::_exit(127) },
-    }
+    handler().fault(&fault, &mut context);
     write_context(uc, &context);
 
     // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
-    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+    set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
 }
 
 fn last_error() -> Error {
@@ -280,15 +346,8 @@ impl LinuxPlatform {
         Self { exit_code_file: Some(file) }
     }
 
-    fn install_sigsys(&self) -> Result<()> {
-        // Alternate signal stack, so the handler never runs on the guest stack.
-        let stack = self.map(None, SIGNAL_STACK_SIZE, Protection::ReadWrite)?;
-        let ss = libc::stack_t { ss_sp: stack.cast(), ss_flags: 0, ss_size: SIGNAL_STACK_SIZE };
-        // SAFETY: ss describes memory we just mapped.
-        if unsafe { libc::sigaltstack(&ss, ptr::null_mut()) } != 0 {
-            return Err(last_error());
-        }
-
+    /// Install the process-wide signal handlers, once.
+    fn install_handlers(&self) -> Result<()> {
         install_handler(libc::SIGSYS, on_sigsys as usize)?;
         // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
         // handler's own system calls would trap. This replaces Rust's stack-overflow
@@ -299,15 +358,61 @@ impl LinuxPlatform {
         Ok(())
     }
 
-    fn enable_dispatch(&self) -> Result<()> {
-        let start = ptr::addr_of!(bathyal_sigreturn) as libc::c_ulong;
-        let end = ptr::addr_of!(bathyal_sigreturn_end) as libc::c_ulong;
-        // SAFETY: SELECTOR is a static byte that outlives the process.
-        let rc = unsafe { libc::prctl(PR_SET_SYSCALL_USER_DISPATCH, PR_SYS_DISPATCH_ON, start, end - start, SELECTOR.as_ptr()) };
-        if rc != 0 {
+    /// Prepare the calling host thread to run a guest thread, enter it, and return
+    /// once the guest thread ends. `ready` hears whether setup worked, before the
+    /// guest starts.
+    fn run_on_this_thread(&self, entry: GuestEntry, ready: impl FnOnce(Result<()>)) {
+        let stack = match self.prepare_thread(entry.teb) {
+            Ok(stack) => stack,
+            Err(e) => return ready(Err(e)),
+        };
+        ready(Ok(()));
+        set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
+        // From here every system call traps until the guest thread ends.
+        // SAFETY: the NT personality built a valid stack, TEB and entry point; the
+        // guest thread ends through end_thread, which returns here.
+        unsafe { bathyal_enter_guest(entry.entry, entry.stack_pointer, entry.arg0, HOST_RSP.with(Cell::as_ptr), entry.arg1) };
+        // Back on the host with the selector at ALLOW. Drop the signal stack.
+        let off = libc::stack_t { ss_sp: ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: 0 };
+        // SAFETY: the stack is no longer in use: this code runs on the host stack.
+        unsafe {
+            libc::sigaltstack(&off, ptr::null_mut());
+            libc::munmap(stack.cast(), SIGNAL_STACK_SIZE);
+        }
+    }
+
+    /// Per-thread setup: signal mask, signal stack, Syscall User Dispatch on this
+    /// thread's selector, and GS. Returns the signal stack.
+    fn prepare_thread(&self, teb: u64) -> Result<*mut u8> {
+        // A thread spawned from a signal handler inherits its full signal mask.
+        // SAFETY: an empty set is valid.
+        unsafe {
+            let mut none: libc::sigset_t = core::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &none, ptr::null_mut());
+        }
+        // Alternate signal stack, so the handler never runs on the guest stack.
+        let stack = self.map(None, SIGNAL_STACK_SIZE, Protection::ReadWrite)?;
+        let ss = libc::stack_t { ss_sp: stack.cast(), ss_flags: 0, ss_size: SIGNAL_STACK_SIZE };
+        // SAFETY: ss describes memory we just mapped.
+        if unsafe { libc::sigaltstack(&ss, ptr::null_mut()) } != 0 {
             return Err(last_error());
         }
-        Ok(())
+        let start = ptr::addr_of!(bathyal_sigreturn) as libc::c_ulong;
+        let end = ptr::addr_of!(bathyal_sigreturn_end) as libc::c_ulong;
+        let selector = SELECTOR.with(AtomicU8::as_ptr);
+        // SAFETY: the selector is this thread's and lives as long as the thread.
+        if unsafe { libc::prctl(PR_SET_SYSCALL_USER_DISPATCH, PR_SYS_DISPATCH_ON, start, end - start, selector) } != 0 {
+            return Err(last_error());
+        }
+        // glibc uses FS for its thread pointer, so GS is free for the guest TEB.
+        // SAFETY: setting GS base affects only GS-relative accesses, which host code
+        // does not make.
+        if unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, teb) } != 0 {
+            return Err(last_error());
+        }
+        TEB.with(|t| t.set(teb));
+        Ok(stack)
     }
 }
 
@@ -404,39 +509,72 @@ impl Platform for LinuxPlatform {
         unsafe { libc::_exit(code as libc::c_int) }
     }
 
-    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn GuestHandler) -> ! {
-        // SAFETY: the guest has not started, so nothing else reads HANDLER yet.
-        unsafe { *ptr::addr_of_mut!(HANDLER) = Some(handler) };
+    fn run_guest(&self, entry: GuestEntry, handler: &'static dyn GuestHandler) -> ! {
+        if HANDLER.set(handler).is_err() {
+            self.log(format_args!("run_guest called twice"));
+            self.exit(127);
+        }
+        if let Err(e) = self.install_handlers() {
+            self.log(format_args!("cannot install signal handlers: {e}"));
+            self.exit(127);
+        }
+        self.run_on_this_thread(entry, |r| {
+            if let Err(e) = r {
+                self.log(format_args!("cannot start the first guest thread (Syscall User Dispatch needs Linux 5.11+): {e}"));
+                self.exit(127);
+            }
+        });
+        // The first guest thread ended without ending the process: other guest threads
+        // still run, and the last one to end ends the process.
+        loop {
+            std::thread::park();
+        }
+    }
 
-        if let Err(e) = self.install_sigsys() {
-            self.log(format_args!("cannot install SIGSYS handler: {e}"));
-            self.exit(127);
-        }
-        if let Err(e) = self.enable_dispatch() {
-            self.log(format_args!("Syscall User Dispatch unavailable (needs Linux 5.11+): {e}"));
-            self.exit(127);
-        }
-        // glibc uses FS for its thread pointer, so GS is free for the guest TEB.
-        // SAFETY: setting GS base affects only GS-relative accesses, which host code
-        // does not make.
-        if unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, entry.teb) } != 0 {
-            self.log(format_args!("arch_prctl(ARCH_SET_GS) failed: {}", last_error()));
-            self.exit(127);
-        }
+    fn spawn_guest(&self, entry: GuestEntry) -> Result<()> {
+        // Setup needs only map and log; exits go through the caller's platform.
+        let platform = LinuxPlatform { exit_code_file: None };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || platform.run_on_this_thread(entry, |r| {
+                let _ = tx.send(r);
+            }))
+            .map_err(|e| Error { code: e.raw_os_error().unwrap_or(libc::EAGAIN) })?;
+        rx.recv().unwrap_or(Err(Error { code: libc::EAGAIN }))
+    }
 
-        SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
-        // From here every system call traps. Switch to the guest stack and jump.
-        // SAFETY: the NT personality built a valid stack, TEB and entry point.
-        unsafe {
-            asm!(
-                "mov rsp, rax",
-                "xor ebp, ebp",
-                "jmp rdx",
-                in("rax") entry.stack_pointer,
-                in("rdx") entry.entry,
-                in("rcx") entry.arg0,
-                options(noreturn),
-            )
+    fn current_teb(&self) -> u64 {
+        TEB.with(Cell::get)
+    }
+
+    fn wait(&self, word: &AtomicU32, expected: u32, timeout_ns: Option<u64>) -> bool {
+        let ts = timeout_ns.map(|ns| libc::timespec { tv_sec: (ns / 1_000_000_000) as libc::time_t, tv_nsec: (ns % 1_000_000_000) as libc::c_long });
+        let ts_ptr = ts.as_ref().map_or(ptr::null(), |t| t as *const libc::timespec);
+        // SAFETY: word is a live u32; the timeout is relative (FUTEX_WAIT).
+        let rc = unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, expected, ts_ptr) };
+        !(rc != 0 && last_error().code == libc::ETIMEDOUT)
+    }
+
+    fn wake(&self, word: &AtomicU32, count: u32) {
+        let count = count.min(i32::MAX as u32);
+        // SAFETY: word is a live u32.
+        unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, count) };
+    }
+
+    fn monotonic_ns(&self) -> u64 {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: valid out pointer.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    fn sleep(&self, ns: u64) {
+        if ns == 0 {
+            // SAFETY: no preconditions.
+            unsafe { libc::sched_yield() };
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_nanos(ns));
     }
 }

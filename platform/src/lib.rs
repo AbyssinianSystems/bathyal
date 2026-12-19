@@ -12,6 +12,7 @@
 #![no_std]
 
 use core::fmt;
+use core::sync::atomic::AtomicU32;
 
 /// Page protection for a mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct GuestEntry {
     pub teb: u64,
     /// First integer argument (`rcx`).
     pub arg0: u64,
+    /// Second integer argument (`rdx`).
+    pub arg1: u64,
 }
 
 /// One guest system call, as the guest's `syscall` instruction left it.
@@ -72,6 +75,9 @@ pub trait SyscallFrame {
     /// Resume the guest with `context` instead of returning from the system call:
     /// every register, `rax` included, comes from `context`.
     fn set_context(&mut self, context: &GuestContext);
+    /// End the calling guest thread instead of returning to it. Other guest threads
+    /// keep running.
+    fn end_thread(&mut self);
 }
 
 /// The guest's user-mode register state.
@@ -131,17 +137,18 @@ pub struct GuestFault {
     pub access: Access,
 }
 
-/// Receives what guest code raises: system calls and faults.
-pub trait GuestHandler {
+/// Receives what guest code raises: system calls and faults, from every guest
+/// thread at once.
+pub trait GuestHandler: Sync {
     /// A system call. Returns the NTSTATUS the guest sees in `rax`.
-    fn syscall(&mut self, frame: &mut dyn SyscallFrame) -> u64;
+    fn syscall(&self, frame: &mut dyn SyscallFrame) -> u64;
 
     /// A fault in guest code, with the guest's registers at the fault. The guest
     /// resumes with `context` as the handler leaves it.
-    fn fault(&mut self, fault: &GuestFault, context: &mut GuestContext);
+    fn fault(&self, fault: &GuestFault, context: &mut GuestContext);
 }
 
-pub trait Platform {
+pub trait Platform: Sync {
     /// Size of a page in bytes.
     fn page_size(&self) -> usize;
 
@@ -172,8 +179,27 @@ pub trait Platform {
     /// End the process with `code`.
     fn exit(&self, code: u32) -> !;
 
-    /// Point GS at `entry.teb`, switch to the guest stack and jump to the guest. Every
-    /// guest system call and fault on this thread goes to `handler`. Does not return: the guest
-    /// leaves by a system call that ends the process.
-    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn GuestHandler) -> !;
+    /// Run the first guest thread on the calling thread: point GS at `entry.teb`,
+    /// switch to the guest stack and jump. Every system call and fault of every guest
+    /// thread goes to `handler`. Does not return: the process ends by a system call.
+    fn run_guest(&self, entry: GuestEntry, handler: &'static dyn GuestHandler) -> !;
+
+    /// Start another guest thread at `entry`, after `run_guest`.
+    fn spawn_guest(&self, entry: GuestEntry) -> Result<()>;
+
+    /// The TEB of the calling guest thread.
+    fn current_teb(&self) -> u64;
+
+    /// Block while `*word == expected`, for at most `timeout_ns` nanoseconds (no
+    /// limit with `None`). Returns false on timeout. May return early.
+    fn wait(&self, word: &AtomicU32, expected: u32, timeout_ns: Option<u64>) -> bool;
+
+    /// Wake up to `count` threads blocked in `wait` on `word`.
+    fn wake(&self, word: &AtomicU32, count: u32);
+
+    /// Nanoseconds on a clock that never goes backwards.
+    fn monotonic_ns(&self) -> u64;
+
+    /// Sleep for `ns` nanoseconds; 0 gives up the processor once.
+    fn sleep(&self, ns: u64);
 }

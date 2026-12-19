@@ -9,31 +9,22 @@ use core::mem::size_of;
 
 use platform::{GuestEntry, Platform, StdStream};
 use windows_sys::Win32::Foundation::NTSTATUS;
-use windows_sys::Win32::System::Kernel::NT_TIB;
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
-use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS, TEB};
+use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS};
 
 use crate::abi;
 use crate::handles::{Handles, Object};
-use crate::loader::{align_up, ImageSource, LoadError, Loader};
-use crate::syscalls::Nt;
+use crate::loader::{ImageSource, LoadError, Loader};
+use crate::syscalls::{Nt, Shared, ThreadSetup};
+use crate::thread::{self, TlsTemplate};
 use crate::vm::AddressSpace;
-
-/// Bounds on the main thread's stack, which is sized from the executable's
-/// `SizeOfStackReserve`. All of it but the lowest page is committed; the stack does
-/// not grow on demand yet.
-const MIN_STACK: usize = 64 * 1024;
-const MAX_STACK: usize = 256 * 1024 * 1024;
 
 /// Guest ntdll's process start routine (see `abi::StartBlock`).
 const PROCESS_START: &str = "BathyalProcessStart";
 /// Guest ntdll's exception dispatcher (see `exception`).
 const EXCEPTION_DISPATCHER: &str = "BathyalExceptionDispatcher";
-
-/// Process and main-thread ids. Windows ids are multiples of 4; the values are
-/// otherwise arbitrary while Bathyal runs one process.
-const PROCESS_ID: u64 = 0x100;
-const MAIN_THREAD_ID: u64 = 0x104;
+/// Guest ntdll's thread start routine: `BathyalThreadStart(start, argument)`.
+const THREAD_START: &str = "BathyalThreadStart";
 
 #[derive(Debug)]
 pub enum StartError {
@@ -76,6 +67,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     let exe_index = loader.load_exe(exe_name, exe).map_err(StartError::Load)?;
     let start_routine = loader.export_address(ntdll, PROCESS_START).map_err(StartError::Load)?;
     let dispatcher = loader.export_address(ntdll, EXCEPTION_DISPATCHER).map_err(StartError::Load)?;
+    let thread_start = loader.export_address(ntdll, THREAD_START).map_err(StartError::Load)?;
 
     let mut handles = Handles::default();
     let std_handles = [
@@ -131,31 +123,9 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     // SAFETY: fresh zeroed mapping large enough for the struct.
     unsafe { (*peb).ProcessParameters = params };
 
-    // Stack: the reserve, committed except for its lowest page.
-    let reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(MAX_STACK);
-    let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
-    let stack_bottom = allocate(&mut vm, 0, stack_size + page, MEM_RESERVE)?;
-    let stack_limit = stack_bottom + page;
-    let stack_base = stack_bottom + page + stack_size;
-    allocate(&mut vm, stack_limit, stack_size, MEM_COMMIT)?;
-
-    let teb = map(&mut vm, size_of::<TEB>())?.cast::<TEB>();
-    // SAFETY: fresh zeroed mapping; NT_TIB is the first member of the TEB.
-    unsafe {
-        let tib = teb.cast::<NT_TIB>();
-        (*tib).StackBase = stack_base as *mut _;
-        (*tib).StackLimit = stack_limit as *mut _;
-        (*tib).Self_ = tib;
-        (*teb).ProcessEnvironmentBlock = peb;
-        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT] = PROCESS_ID as *mut _;
-        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT + 1] = MAIN_THREAD_ID as *mut _;
-    }
-
     // Implicit TLS: the executable gets index 0. DLLs with a TLS directory are not
     // supported yet (Windows supports them since Vista).
-    let tls_pointer = map(&mut vm, 8)?.cast::<u64>();
-    // SAFETY: fresh zeroed mappings sized for what is written.
-    unsafe { (*teb).Reserved1[abi::TEB_TLS_POINTER_SLOT] = tls_pointer.cast() };
+    let mut tls_template = None;
     for &i in &loader.init_order {
         let m = &loader.modules[i];
         let Some(tls) = &m.tls else { continue };
@@ -163,19 +133,12 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
             platform.log(format_args!("{}: TLS directory in a DLL: STATUS_NOT_IMPLEMENTED", m.name));
             return Err(StartError::Load(LoadError::Unsupported(alloc::format!("TLS in DLL {}", m.name))));
         }
-        let raw = tls.raw_end - tls.raw_start;
-        let block = map(&mut vm, (raw + tls.zero_fill).max(1))?;
-        // SAFETY: the template lies inside the mapped image (checked by the loader);
-        // the block was just mapped with room for it and the zero fill.
-        unsafe {
-            core::ptr::copy_nonoverlapping(tls.raw_start as *const u8, block, raw);
-            *tls_pointer = block as u64;
-            if tls.index_address != 0 {
-                core::ptr::write_unaligned(tls.index_address as *mut u32, 0);
-            }
+        tls_template = Some(TlsTemplate { start: tls.raw_start, len: tls.raw_end - tls.raw_start, zero_fill: tls.zero_fill });
+        if tls.index_address != 0 {
+            // SAFETY: inside the mapped image (checked by the loader).
+            unsafe { core::ptr::write_unaligned(tls.index_address as *mut u32, 0) };
         }
     }
-
     // What guest ntdll runs before the executable: per module, in dependency order,
     // TLS callbacks then the DLL entry point. Windows does not call ntdll's entry.
     let block = map(&mut vm, size_of::<abi::StartBlock>())?.cast::<abi::StartBlock>();
@@ -201,13 +164,11 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         (&mut (*block).routines)[..routines.len()].copy_from_slice(&routines);
     }
 
-    // Enter as if called: rsp is 16-byte aligned minus 8, with a zero return address
-    // and the caller's 32-byte shadow space above it.
-    let rsp = ((stack_base - 0x40) & !0xf) - 8;
-    // SAFETY: inside the stack mapped above.
-    unsafe { *(rsp as *mut u64) = 0 };
-
-    let nt: &'static mut Nt<P> = Box::leak(Box::new(Nt::new(platform, handles, vm)));
-    nt.set_exception_target(dispatcher as u64, stack_limit as u64);
-    platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp as u64, teb: teb as u64, arg0: block as u64 }, nt)
+    let mut nt = Nt::new(platform, handles, vm);
+    nt.set_exception_dispatcher(dispatcher as u64);
+    let stack_reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(thread::MAX_STACK);
+    nt.set_thread_setup(ThreadSetup { peb: peb as u64, start: thread_start as u64, stack_reserve, tls: tls_template });
+    let (main, rsp) = nt.new_thread(0).map_err(StartError::Memory)?;
+    let shared: &'static Shared<P> = Box::leak(Box::new(Shared::new(platform, nt)));
+    platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp, teb: main.teb, arg0: block as u64, arg1: 0 }, shared)
 }

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Guest threads: the memory each one gets (stack, TEB, implicit TLS) and the thread
+//! object that handles refer to.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::mem::size_of;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use platform::Platform;
+use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_PENDING};
+use windows_sys::Win32::System::Kernel::NT_TIB;
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows_sys::Win32::System::Threading::TEB;
+
+use crate::abi;
+use crate::loader::align_up;
+use crate::vm::AddressSpace;
+
+/// Process and thread ids. Windows ids are multiples of 4; the values are otherwise
+/// arbitrary while Bathyal runs one process. Thread ids count up from the main
+/// thread's.
+pub const PROCESS_ID: u64 = 0x100;
+pub const MAIN_THREAD_ID: u64 = 0x104;
+
+/// Stack reservations are clamped to this range. All of a stack but its lowest page
+/// is committed; stacks do not grow on demand yet.
+pub const MIN_STACK: usize = 64 * 1024;
+pub const MAX_STACK: usize = 256 * 1024 * 1024;
+
+/// The executable's implicit TLS template, copied into each thread's block.
+#[derive(Clone, Copy)]
+pub struct TlsTemplate {
+    pub start: usize,
+    pub len: usize,
+    pub zero_fill: usize,
+}
+
+pub struct Thread {
+    pub id: u64,
+    pub teb: u64,
+    /// Lowest usable stack address: exceptions are delivered above it.
+    pub stack_limit: u64,
+    /// Allocations released when the thread ends.
+    memory: Vec<usize>,
+    exit_status: AtomicU32,
+    /// 0 while the thread runs, 1 once it has ended. Waiters block on it.
+    pub ended: AtomicU32,
+}
+
+impl Thread {
+    /// `STATUS_PENDING` (STILL_ACTIVE) while the thread runs.
+    pub fn exit_status(&self) -> NTSTATUS {
+        self.exit_status.load(Ordering::Acquire) as NTSTATUS
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire) != 0
+    }
+
+    /// Record the exit status and release the thread's memory. The caller wakes waiters.
+    pub fn end<P: Platform>(&self, platform: &P, vm: &mut AddressSpace, status: u32) {
+        self.exit_status.store(status, Ordering::Release);
+        self.ended.store(1, Ordering::Release);
+        self.release(platform, vm);
+    }
+
+    pub fn release<P: Platform>(&self, platform: &P, vm: &mut AddressSpace) {
+        for &base in &self.memory {
+            if let Err(status) = vm.free(platform, base, 0, MEM_RELEASE) {
+                platform.log(format_args!("thread {:#x}: cannot release {base:#x}: {status:#x}", self.id));
+            }
+        }
+    }
+}
+
+/// Allocate a thread's stack (`reserve` bytes, committed except its lowest page),
+/// TEB and implicit TLS. Returns the thread and its initial stack pointer: 16-byte
+/// aligned minus 8, below a zero return address and 32 bytes of shadow space.
+pub fn create<P: Platform>(
+    platform: &P,
+    vm: &mut AddressSpace,
+    peb: u64,
+    tls: Option<TlsTemplate>,
+    id: u64,
+    reserve: usize,
+) -> Result<(Arc<Thread>, u64), NTSTATUS> {
+    let page = platform.page_size();
+    let mut memory = Vec::new();
+    let result = build(platform, vm, peb, tls, id, reserve, page, &mut memory);
+    match result {
+        Ok((teb, stack_limit, rsp)) => {
+            let thread = Thread { id, teb, stack_limit, memory, exit_status: AtomicU32::new(STATUS_PENDING as u32), ended: AtomicU32::new(0) };
+            Ok((Arc::new(thread), rsp))
+        }
+        Err(status) => {
+            for base in memory {
+                let _ = vm.free(platform, base, 0, MEM_RELEASE);
+            }
+            Err(status)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build<P: Platform>(
+    platform: &P,
+    vm: &mut AddressSpace,
+    peb: u64,
+    tls: Option<TlsTemplate>,
+    id: u64,
+    reserve: usize,
+    page: usize,
+    memory: &mut Vec<usize>,
+) -> Result<(u64, u64, u64), NTSTATUS> {
+    let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
+    let (stack_bottom, _) = vm.allocate(platform, 0, stack_size + page, MEM_RESERVE, PAGE_READWRITE)?;
+    memory.push(stack_bottom);
+    let stack_limit = stack_bottom + page;
+    let stack_base = stack_limit + stack_size;
+    vm.allocate(platform, stack_limit, stack_size, MEM_COMMIT, PAGE_READWRITE)?;
+
+    let mut map = |vm: &mut AddressSpace, len: usize| -> Result<usize, NTSTATUS> {
+        let (base, _) = vm.allocate(platform, 0, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)?;
+        memory.push(base);
+        Ok(base)
+    };
+
+
+    let teb = map(vm, abi::TEB_ALLOCATION.max(size_of::<TEB>()))? as *mut TEB;
+    // Implicit TLS: one slot, the executable's (index 0).
+    let tls_pointer = map(vm, 8)? as *mut u64;
+    let block = match tls {
+        Some(t) => Some(map(vm, (t.len + t.zero_fill).max(1))?),
+        None => None,
+    };
+
+    // SAFETY: fresh zeroed mappings sized for what is written; the TLS template lies
+    // inside the mapped image (checked by the loader).
+    unsafe {
+        let tib = teb.cast::<NT_TIB>();
+        (*tib).StackBase = stack_base as *mut _;
+        (*tib).StackLimit = stack_limit as *mut _;
+        (*tib).Self_ = tib;
+        (*teb).ProcessEnvironmentBlock = peb as *mut _;
+        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT] = PROCESS_ID as *mut _;
+        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT + 1] = id as *mut _;
+        (*teb).Reserved1[abi::TEB_TLS_POINTER_SLOT] = tls_pointer.cast();
+        if let (Some(t), Some(block)) = (tls, block) {
+            core::ptr::copy_nonoverlapping(t.start as *const u8, block as *mut u8, t.len);
+            *tls_pointer = block as u64;
+        }
+    }
+
+    let rsp = ((stack_base - 0x40) & !0xf) - 8;
+    // SAFETY: inside the stack committed above.
+    unsafe { *(rsp as *mut u64) = 0 };
+    Ok((teb as u64, stack_limit as u64, rsp as u64))
+}

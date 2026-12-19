@@ -16,7 +16,9 @@ mod handles;
 mod loader;
 mod pe;
 mod process;
+mod sync;
 mod syscalls;
+mod thread;
 mod vm;
 #[cfg(test)]
 mod test_support;

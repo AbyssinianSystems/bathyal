@@ -17,6 +17,44 @@ pub const NT_PROTECT_VIRTUAL_MEMORY: u32 = 0x0006;
 pub const NT_QUERY_VIRTUAL_MEMORY: u32 = 0x0007;
 pub const NT_CONTINUE: u32 = 0x0008;
 pub const NT_RAISE_EXCEPTION: u32 = 0x0009;
+pub const NT_TERMINATE_THREAD: u32 = 0x000A;
+pub const NT_WAIT_FOR_SINGLE_OBJECT: u32 = 0x000B;
+pub const NT_CLOSE: u32 = 0x000C;
+pub const NT_QUERY_INFORMATION_THREAD: u32 = 0x000D;
+pub const NT_DELAY_EXECUTION: u32 = 0x000E;
+
+/// Bathyal-private: create a thread in the current process. Arguments: start routine,
+/// its argument, flags (none supported yet), stack commit, stack reservation (0 for
+/// the executable's; at least the commit), *ThreadHandle, *ThreadId (may be null). The thread starts in guest
+/// ntdll's `BathyalThreadStart(start, argument)`. Exported by guest ntdll as
+/// `BathyalCreateThread`.
+pub const NT_BATHYAL_CREATE_THREAD: u32 = 0x1001;
+
+/// Bathyal-private: block while the u32 at an address equals a value. Arguments:
+/// address (4-byte aligned), expected value, *Timeout (an NT interval; null waits
+/// without limit). Returns STATUS_SUCCESS, possibly early or spuriously, or
+/// STATUS_TIMEOUT. Exported by guest ntdll as `BathyalWaitOnAddress`.
+pub const NT_BATHYAL_WAIT_ON_ADDRESS: u32 = 0x1002;
+
+/// Bathyal-private: wake up to `count` threads blocked on an address. Arguments:
+/// address, count. Exported by guest ntdll as `BathyalWakeAddress`.
+pub const NT_BATHYAL_WAKE_ADDRESS: u32 = 0x1003;
+
+/// Bathyal-private `NtQueryInformationThread` class: the thread's exit status as a
+/// u32, STATUS_PENDING (STILL_ACTIVE) while it runs. Windows reports this in
+/// `THREAD_BASIC_INFORMATION`, which windows-rs metadata does not describe.
+pub const THREAD_INFO_BATHYAL_EXIT_STATUS: u32 = 0x1000;
+
+/// Bytes allocated for each TEB. Windows' x64 TEB is smaller than this; Bathyal keeps
+/// per-thread data of its own in the space after it, at `TEB_BATHYAL_PRIVATE`.
+pub const TEB_ALLOCATION: usize = 0x2000;
+
+/// Offset from the TEB of Bathyal's per-thread data, past the end of Windows' TEB.
+/// u64 0: guest ntdll's CONTEXT of the exception being dispatched, or 0.
+pub const TEB_BATHYAL_PRIVATE: usize = 0x1F00;
+
+/// `NtCurrentThread()`: the pseudo handle -2.
+pub const CURRENT_THREAD: u64 = u64::MAX - 1;
 
 /// Device type of console handles: `FILE_DEVICE_CONSOLE` (windows-sys
 /// `Win32::System::Ioctl`, repeated here because this file has no dependencies).
