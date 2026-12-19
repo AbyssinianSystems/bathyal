@@ -45,6 +45,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Whole lines from threads sharing one C runtime stream | guest/msvcrt/src/stdio.rs | Observed on Windows 11 via tests/programs/crt_threads.c; stream locks numbered from 16 (`_STREAM_LOCKS`) from general knowledge of MinGW-w64's runtime, not checked against any source |
 | PEB `ImageBaseAddress` at 0x10 on x64 and 0x8 on x86 (`Reserved3[1]`) | nt/src/abi.rs, nt/src/process.rs, guest/ntdll/src/process32.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source. Only Bathyal's own kernel32 reads it |
 | Window creation and destruction messages and their order, the `WS_EX_WINDOWEDGE` added for a framed window, duplicate class error 1410, class atoms from 0xC000, the `Button` class name, synchronous `BN_CLICKED` from `BM_CLICK` and from a posted click, no `WM_PARENTNOTIFY` for a posted button press | guest/user32 | Observed on Windows 11 via tests/programs/window_basic.c, as 64-bit and 32-bit builds; message and API contracts from Microsoft documentation |
+| `TranslateMessage` results (nonzero for every key message), `WM_CHAR` and `WM_SYSCHAR` values and lParam for unshifted US keys, no character for F1, arrows or Shift, and the `WM_DWMNCRENDERINGCHANGED` posted to a new top-level window | guest/user32 | Observed on Windows 11 via tests/programs/window_keys.c, as 64-bit and 32-bit builds |
 | msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it | nt/src/guest.rs, guest/ntdll | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes). To be checked by the Windows capture of tests/programs/bad_pointers.c |
@@ -242,3 +243,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-018-guest-memory-through-the-platform.md` | Original |
 | `nt/src/guest.rs` | Original |
 | `tests/programs/bad_pointers.c` | Original |
+| `tests/programs/window_keys.c` | Original |
+| `tests/expected/window_keys.exitcode` | Captured on Windows 11 from tests/programs/window_keys.c (scripts/diff-run.sh --capture window_keys) |
+| `tests/expected/window_keys.stdout` | Captured on Windows 11 from tests/programs/window_keys.c (scripts/diff-run.sh --capture window_keys) |
+| `tests/expected/window_keys.32.exitcode` | Captured on Windows 11 from tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |
+| `tests/expected/window_keys.32.stdout` | Captured on Windows 11 from tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |

@@ -136,7 +136,9 @@ Limits: a descriptor used directly is not locked; the environment is empty; the 
 
 Guest user32 (`guest/user32`) keeps window classes, windows and per-thread message queues in-process, with no system calls of its own (ADR-016). Window procedures run on the calling thread: `SendMessageW` calls them directly, and `DispatchMessageW` calls them for posted messages. `GetMessageW` waits on the thread queue's event. `CreateWindowExW` sends `WM_NCCREATE`, `WM_CREATE` and, for a child, `WM_PARENTNOTIFY` to the parent; `DestroyWindow` sends `WM_DESTROY` parent first and `WM_NCDESTROY` children first. The built-in `Button` class handles push buttons: `BM_CLICK` sends a press and release to the button, and a release inside it sends the parent `WM_COMMAND` with `BN_CLICKED` (`tests/programs/window_basic.c`).
 
-Limits: no window is shown on screen yet, and there is no painting, keyboard translation, timers or cross-thread `SendMessageW`. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
+`TranslateMessage` posts `WM_CHAR` or `WM_SYSCHAR` for letters, digits, space, return, backspace, escape and tab with the US layout, and a new top-level window gets a posted `WM_DWMNCRENDERINGCHANGED`, as on Windows (`tests/programs/window_keys.c`).
+
+Limits: no window is shown on screen yet, and there is no painting, timers or cross-thread `SendMessageW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
 
 ## Known limits
 
