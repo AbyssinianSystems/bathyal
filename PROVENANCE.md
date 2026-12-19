@@ -68,3 +68,6 @@ None yet.
 | `tests/expected/exit_code.stdout` | Captured on Windows 11 from tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
 | `tests/programs/errors.c` | Original |
 | `tests/programs/exit_code.c` | Original |
+| `tests/programs/hello_crt.c` | Original |
+| `tests/expected/hello_crt.exitcode` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
+| `tests/expected/hello_crt.stdout` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
