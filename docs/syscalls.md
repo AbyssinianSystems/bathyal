@@ -30,7 +30,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | Number | Call | Notes |
 | --- | --- | --- |
 | 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
-| 0x0002 | `NtWriteFile` | Synchronous only; event, APC or byte offset logs `STATUS_NOT_IMPLEMENTED` |
+| 0x0002 | `NtWriteFile` | Synchronous only; event or APC logs `STATUS_NOT_IMPLEMENTED`; byte offsets on files only |
 | 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
 | 0x0004 | `NtAllocateVirtualMemory` | Current process only; `MEM_RESERVE`, `MEM_COMMIT`; no `ZeroBits` |
 | 0x0005 | `NtFreeVirtualMemory` | `MEM_DECOMMIT`, `MEM_RELEASE` |
@@ -51,6 +51,13 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0014 | `NtCreateSemaphore` | Unnamed only |
 | 0x0015 | `NtReleaseSemaphore` | |
 | 0x0016 | `NtWaitForMultipleObjects` | Up to 64 handles, wait any or all; same limits as `NtWaitForSingleObject` |
+| 0x0017 | `NtCreateFile` | Files and directories by relative name; share access and file attributes ignored |
+| 0x0018 | `NtOpenFile` | As `NtCreateFile` with `FILE_OPEN` |
+| 0x0019 | `NtReadFile` | Files only, synchronous |
+| 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (attributes only), `FileStandardInformation`, `FilePositionInformation` |
+| 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
+| 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
+| 0x001D | `NtDeleteFile` | A file or an empty directory |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -85,6 +92,12 @@ Each guest thread runs on its own host thread, with its own Syscall User Dispatc
 NT state (handles, address space, threads, events, mutants, semaphores) sits behind one lock built on the platform's wait and wake. Waits and sleeps run outside it. A wait checks and acquires its objects under the lock, so waiting for all of several objects takes them at once or not at all; otherwise it blocks on a process-wide generation word (a futex on Linux) that every signal, release and thread exit bumps. Every waiter wakes to recheck on each change: simple and correct, not fast. A mutant whose owner has ended is abandoned: the next wait takes it and reports `WAIT_ABANDONED`. `tests/programs/sync.c` covers events, mutexes and semaphores. kernel32 critical sections block through `BathyalWaitOnAddress`, so they need no kernel object. `tests/programs/threads.c` covers what is implemented.
 
 Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
+
+## Files
+
+`nt/src/files.rs` resolves a Windows name onto a host path: names are relative to the working directory, with `\` or `/` between components, and each component is found without regard to case (the exact name first, then a scan of its directory). The platform does the host I/O (`open_file`, `read_at`, `write_at`, `read_dir`, `rename` and so on) and reports failures as portable error kinds, which nt turns into the NTSTATUS Windows gives. Each handle keeps its own file position. Directory listings are sorted as NTFS returns them, `.` and `..` first, then by upcased name. kernel32 builds `CreateFileW`, `ReadFile`, `SetFilePointerEx`, `FindFirstFileW` and the rest from these calls, including the last-error quirks Windows shows. `tests/programs/files.c` covers what is implemented; the harness runs every test from an empty directory on both sides.
+
+Limits: no drive letters, absolute paths or `\??\` names until the C: drive prefix (M7); no share modes, timestamps, read-only or hidden attributes; files report `FILE_ATTRIBUTE_ARCHIVE`, directories `FILE_ATTRIBUTE_DIRECTORY`; no overlapped I/O; reading standard input is not implemented; a renamed handle keeps its old path for a later rename; case-insensitive lookup scans the directory on every miss.
 
 ## Known limits
 
