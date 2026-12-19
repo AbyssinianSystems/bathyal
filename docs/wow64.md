@@ -15,7 +15,7 @@ app32.exe -> kernel32.dll (i686) -> ntdll.dll (i686) -> thunk to the 64-bit ABI 
   - The i686 ntdll converts its 32-bit structures (`UNICODE_STRING`, `OBJECT_ATTRIBUTES`, `IO_STATUS_BLOCK`, ...) to their 64-bit layouts on its own stack, then traps with the call number and a pointer to the 64-bit arguments.
   - It copies results back afterwards.
   - Because everything sits below 4 GB, a 32-bit pointer widens to a 64-bit one unchanged. nt keeps one ABI and stays unaware of bitness, except at process and thread setup.
-- **Trap instruction.** 32-bit code cannot use `syscall` on Intel CPUs. The trap is `int 0x80`, which Syscall User Dispatch also intercepts; the first M4 step checks that. If it doesn't work, the fallback is a far call into a 64-bit code stub that runs `syscall`. Superseded by ADR-011: the far call replaces `int 0x80` (#31).
+- **Trap instruction.** 32-bit code cannot use `syscall` on Intel CPUs. The i686 ntdll far-calls a 64-bit stub through CS `0x33` (ADR-011, which replaced `int 0x80`). The stub moves the widened arguments into the x64 system call registers and stack slots, runs `syscall` as a 64-bit ntdll stub does, and far-returns to CS `0x23`. So every NT call reaches nt the same way, Syscall User Dispatch traps it on Linux, nothing depends on Linux's ia32 emulation, and Bathyal's own kernel needs no `int 0x80` handler. nt maps the stub at process start into a read-execute page below 2 GB that is not in the address-space table, so the guest cannot free or reprotect it (`nt/src/wow64_stub.rs`), and passes its address in `abi::ProcessInfo`.
 - **TEB and PEB.** As in WoW64:
   - Each thread has a 64-bit TEB (GS base, as now) and a 32-bit TEB 0x2000 bytes after it. The process has a 32-bit PEB beside the 64-bit one.
   - The FS base points at the 32-bit TEB, where `fs:[0x18]` is its own address and `fs:[0x30]` the PEB.
@@ -33,7 +33,7 @@ As of 2026-12-19, all 18 tests match Windows as 32-bit builds, sqlite and the th
 
 - PE32 loading below 2 GB (`nt/src/pe.rs`, `nt/src/loader.rs`), a 2 GB limit on the address space (`nt/src/vm.rs`), and `Platform::map_below`, which on Linux takes the lowest free gap in `/proc/self/maps`.
 - Thread setup: the 32-bit TEB with its `NT_TIB32`, client id and TLS slots, and a stdcall start frame (`nt/src/thread.rs`). The start block of a 32-bit process is an `abi::StartBlock32`, whose `ProcessInfo` gives the i686 ntdll what it needs to build the 32-bit PEB and process parameters (`guest/ntdll/src/process32.rs`).
-- Compatibility-mode entry, the signal trampolines, and `int 0x80` arguments in `platform-linux`.
+- Compatibility-mode entry and the signal trampolines in `platform-linux`. A call through the stub arrives under CS `0x33` but with the guest's FS base, so the trampolines swap FS whenever its base is not the host's, and a context NtContinue replaces resumes under CS `0x23`.
 - The i686 ntdll's thunks (`guest/ntdll/src/wow64.rs`): each call's arguments are described by kind (value, handle, pointer-sized, `IO_STATUS_BLOCK`, `OBJECT_ATTRIBUTES`, `UNICODE_STRING`, handle array, `MEMORY_BASIC_INFORMATION`, and the rename and link information of `NtSetInformationFile`). The 64-bit structures come from windows-sys (`OBJECT_ATTRIBUTES64`, `IO_STATUS_BLOCK64`, `STRING64`, `MEMORY_BASIC_INFORMATION64`), except `FILE_RENAME_INFORMATION`, which windows-sys has only at the native size: its widened handle offset is written out, with asserts on the x86 field order.
 - The i686 msvcrt: the 32-byte `_iobuf`, `_iob` exported as data (32-bit MinGW programs index it directly), an x86 va_list in the printf engine (4-byte slots, 8 for doubles and 64-bit integers; `I`, `z` and `t` are pointer-sized), and the 32-bit-time functions MinGW's i686 default `time_t` uses (`time`, `_wstat`; `localtime`, `_findfirst` and `_findnext` are stubs, as their 64-bit versions are).
 - Exceptions (`nt/src/exception32.rs`, `guest/ntdll/src/seh32.rs`): x86 delivery, vectored handlers, the `fs:[0]` chain with bounds checks, `RtlRaiseException`, `RtlUnwind`, and the top-level filter. Limits are in `docs/syscalls.md`, Exceptions.
@@ -49,5 +49,6 @@ The M1 to M3 test programs, built with `i686-w64-mingw32-gcc`, produce the same 
 
 ## Open questions
 
-- Syscall User Dispatch intercepting `int 0x80` from compatibility mode: confirmed on WSL2's 6.6 kernel on 2026-12-19, with a native probe that far-returns to CS `0x23` and gets SIGSYS with the call number in `eax`. Not yet seen on the CI runner.
+- Syscall User Dispatch intercepting `int 0x80` from compatibility mode: no longer used since ADR-011. It was confirmed on WSL2's 6.6 kernel and on the CI runner before the far call replaced it.
+- A 64-bit guest's `int 0x80`: still trapped and answered as an NT call, where Windows raises an access violation. Not decided yet (ADR-011).
 - Test naming, settled: `scripts/build-tests.sh` builds `build/tests/NAME.32.exe` beside `NAME.exe`, and expected output is `tests/expected/NAME.32.*`, captured on Windows separately. `// bathyal-skip-32: REASON` skips the 32-bit build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
