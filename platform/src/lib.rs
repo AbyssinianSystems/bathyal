@@ -111,6 +111,13 @@ pub trait Platform {
     /// Change the protection of a range previously returned by [`Platform::map`].
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()>;
 
+    /// Release a mapped range entirely. Any part of a mapping may be released.
+    fn unmap(&self, addr: *mut u8, len: usize) -> Result<()>;
+
+    /// Discard a mapped range's contents and make it inaccessible, keeping the
+    /// address range reserved. Making it accessible again yields zeroed pages.
+    fn decommit(&self, addr: *mut u8, len: usize) -> Result<()>;
+
     /// Whether a standard stream is an interactive console (terminal) rather than a
     /// file or pipe.
     fn std_is_console(&self, stream: StdStream) -> bool;

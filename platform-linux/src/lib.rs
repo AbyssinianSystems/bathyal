@@ -123,7 +123,6 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
     SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
 }
 
-/// Signals that mean the guest hit a processor fault.
 /// `si_code` for an integer divide by zero (Linux uapi asm-generic/siginfo.h).
 const FPE_INTDIV: libc::c_int = 1;
 
@@ -277,6 +276,26 @@ impl Platform for LinuxPlatform {
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()> {
         // SAFETY: the caller passes a range it mapped.
         if unsafe { libc::mprotect(addr.cast(), len, prot_bits(prot)) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn unmap(&self, addr: *mut u8, len: usize) -> Result<()> {
+        // SAFETY: the caller passes a range it mapped.
+        if unsafe { libc::munmap(addr.cast(), len) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn decommit(&self, addr: *mut u8, len: usize) -> Result<()> {
+        // Replace the range with fresh inaccessible anonymous pages: the old pages are
+        // freed, and later access after mprotect sees zeroes.
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
+        // SAFETY: the caller passes a range it mapped; MAP_FIXED replaces only it.
+        let p = unsafe { libc::mmap(addr.cast(), len, libc::PROT_NONE, flags, -1, 0) };
+        if p == libc::MAP_FAILED {
             return Err(last_error());
         }
         Ok(())

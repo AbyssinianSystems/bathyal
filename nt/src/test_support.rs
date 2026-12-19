@@ -17,6 +17,7 @@ pub const PAGE: usize = 0x1000;
 #[derive(Default)]
 pub struct MockPlatform {
     pub protects: RefCell<Vec<(usize, usize, Protection)>>,
+    pub unmaps: RefCell<Vec<(usize, usize)>>,
     pub logs: RefCell<Vec<String>>,
     pub written: RefCell<Vec<(StdStream, Vec<u8>)>>,
     /// Whether the standard streams count as consoles.
@@ -42,6 +43,18 @@ impl Platform for MockPlatform {
 
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> platform::Result<()> {
         self.protects.borrow_mut().push((addr as usize, len, prot));
+        Ok(())
+    }
+
+    fn unmap(&self, addr: *mut u8, len: usize) -> platform::Result<()> {
+        self.unmaps.borrow_mut().push((addr as usize, len));
+        Ok(())
+    }
+
+    fn decommit(&self, addr: *mut u8, len: usize) -> platform::Result<()> {
+        // SAFETY: tests pass ranges the mock mapped.
+        unsafe { core::ptr::write_bytes(addr, 0, len) };
+        self.protects.borrow_mut().push((addr as usize, len, Protection::NoAccess));
         Ok(())
     }
 
