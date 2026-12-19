@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-skip-32: uses x64 CONTEXT fields, and x86 exceptions are not implemented yet (M4)
 //
 // The top-level exception filter. With no handler, an exception reaches the filter
 // set by SetUnhandledExceptionFilter. EXCEPTION_CONTINUE_EXECUTION resumes with the
@@ -9,6 +8,12 @@
 
 #include "seh_common.h"
 
+#ifdef _WIN64
+#define CX "rcx"
+#else
+#define CX "ecx"
+#endif
+
 static int faults;
 
 static LONG WINAPI filter(EXCEPTION_POINTERS *e)
@@ -16,7 +21,11 @@ static LONG WINAPI filter(EXCEPTION_POINTERS *e)
     show_record("filter", e->ExceptionRecord);
     if (++faults == 1) {
         put("  continuing past the instruction\n");
+#ifdef _WIN64
         e->ContextRecord->Rip += 2;
+#else
+        e->ContextRecord->Eip += 2;
+#endif
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     put("  executing handler: the process ends\n");
@@ -29,11 +38,11 @@ void entry(void)
     SetUnhandledExceptionFilter(filter);
 
     put("first write to 0x30\n");
-    __asm__ volatile("movl %%eax, (%%rcx)" : : "c"(0x30), "a"(0) : "memory");
+    __asm__ volatile("movl %%eax, (%%" CX ")" : : "c"(0x30), "a"(0) : "memory");
     put("continued\n");
 
     put("second write to 0x40\n");
-    __asm__ volatile("movl %%eax, (%%rcx)" : : "c"(0x40), "a"(0) : "memory");
+    __asm__ volatile("movl %%eax, (%%" CX ")" : : "c"(0x40), "a"(0) : "memory");
     put("not reached\n");
     ExitProcess(1);
 }

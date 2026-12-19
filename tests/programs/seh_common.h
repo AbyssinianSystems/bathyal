@@ -9,8 +9,12 @@ static HANDLE out;
 static void put(const char *s)
 {
     DWORD n = 0, written;
-    while (s[n] != 0)
+    // The barrier keeps GCC from turning the loop into a strlen call, which
+    // -nostdlib builds cannot link.
+    while (s[n] != 0) {
         n++;
+        __asm__("" : "+r"(n));
+    }
     WriteFile(out, s, n, &written, NULL);
 }
 
