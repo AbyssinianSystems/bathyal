@@ -243,6 +243,15 @@ pub trait Platform: Sync {
     /// address range reserved. Making it accessible again yields zeroed pages.
     fn decommit(&self, addr: *mut u8, len: usize) -> Result<()>;
 
+    /// Copy `buf.len()` bytes of guest memory at `addr` into `buf`. Fails, without
+    /// faulting, if any of it is not readable: a bad guest pointer becomes an error
+    /// the NT personality reports as `STATUS_ACCESS_VIOLATION`.
+    fn read_guest(&self, addr: u64, buf: &mut [u8]) -> Result<()>;
+
+    /// Copy `bytes` into guest memory at `addr`. Fails, without faulting, if any of
+    /// it is not writable.
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> Result<()>;
+
     /// What a standard stream is connected to.
     fn std_kind(&self, stream: StdStream) -> StreamKind;
 

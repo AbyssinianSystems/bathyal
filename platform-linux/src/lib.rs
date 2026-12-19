@@ -426,6 +426,19 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
     set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
 }
 
+/// A whole guest copy or an error. process_vm_readv and writev stop at the first
+/// bad page and report the bytes before it; a short copy is a bad pointer too.
+fn guest_copy_result(rc: isize, len: usize) -> Result<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    match rc {
+        -1 => Err(last_error()),
+        n if n as usize == len => Ok(()),
+        _ => Err(errno_error(libc::EFAULT)),
+    }
+}
+
 fn last_error() -> Error {
     errno_error(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1))
 }
@@ -714,6 +727,22 @@ impl Platform for LinuxPlatform {
         Ok(())
     }
 
+    fn read_guest(&self, addr: u64, buf: &mut [u8]) -> Result<()> {
+        let local = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+        let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: buf.len() };
+        // SAFETY: the kernel checks the guest range and fails with EFAULT instead of
+        // faulting; the local range is `buf`.
+        guest_copy_result(unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) }, buf.len())
+    }
+
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> Result<()> {
+        let local = libc::iovec { iov_base: bytes.as_ptr() as *mut libc::c_void, iov_len: bytes.len() };
+        let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: bytes.len() };
+        // SAFETY: as for read_guest. The kernel honors page protections, so a
+        // read-only guest page fails with EFAULT.
+        guest_copy_result(unsafe { libc::process_vm_writev(libc::getpid(), &local, 1, &remote, 1, 0) }, bytes.len())
+    }
+
     fn std_kind(&self, stream: StdStream) -> StreamKind {
         // SAFETY: isatty has no preconditions.
         if unsafe { libc::isatty(fd(stream)) } == 1 {
@@ -956,5 +985,35 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_copies_fail_on_bad_memory_instead_of_faulting() {
+        let p = LinuxPlatform::default();
+        let page = p.page_size();
+        let mem = p.map(None, 2 * page, Protection::ReadWrite).unwrap();
+        let addr = mem as u64;
+        p.write_guest(addr, b"bathyal").unwrap();
+        let mut buf = [0u8; 7];
+        p.read_guest(addr, &mut buf).unwrap();
+        assert_eq!(&buf, b"bathyal");
+
+        // Null, a read-only page, a no-access page, and a copy running off the end.
+        assert!(p.read_guest(0, &mut buf).is_err());
+        assert!(p.write_guest(8, b"x").is_err());
+        p.protect(mem, page, Protection::ReadOnly).unwrap();
+        assert!(p.write_guest(addr, b"x").is_err());
+        assert!(p.read_guest(addr, &mut buf).is_ok());
+        // SAFETY: the second page of the mapping above.
+        let second = unsafe { mem.add(page) };
+        p.protect(second, page, Protection::NoAccess).unwrap();
+        let mut straddle = [0u8; 16];
+        assert!(p.read_guest(addr + page as u64 - 8, &mut straddle).is_err());
+        p.unmap(mem, 2 * page).unwrap();
     }
 }
