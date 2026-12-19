@@ -410,6 +410,7 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
             e if e & 0x2 != 0 => Access::Write,
             _ => Access::Read,
         },
+        compat: compat_mode(uc),
     };
     let mut context = read_context(uc);
     handler().fault(&fault, &mut context);

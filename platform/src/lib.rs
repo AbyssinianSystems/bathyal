@@ -205,6 +205,9 @@ pub struct GuestFault {
     pub address: u64,
     /// What the access violation tried to do.
     pub access: Access,
+    /// The guest ran 32-bit code (compatibility mode) at the fault, so it gets an
+    /// x86 exception frame.
+    pub compat: bool,
 }
 
 /// Receives what guest code raises: system calls and faults, from every guest
