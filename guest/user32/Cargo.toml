@@ -5,6 +5,7 @@ description = "Bathyal's guest user32.dll"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib"]

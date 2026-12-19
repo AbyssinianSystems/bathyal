@@ -5,6 +5,7 @@ description = "Runs a Windows PE program on Bathyal's Linux backend"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "bathyal"

@@ -5,6 +5,7 @@ description = "Bathyal's NT personality: PE loader, object manager, NT system ca
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 platform.workspace = true
