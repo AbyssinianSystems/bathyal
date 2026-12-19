@@ -8,7 +8,7 @@
 //! combinations are logged and fail with `STATUS_NOT_IMPLEMENTED`.
 //!
 //! Guest pointers are read and written through [`crate::guest`], so a bad one
-//! returns `STATUS_ACCESS_VIOLATION` instead of faulting in Bathyal (ADR-018).
+//! returns `STATUS_ACCESS_VIOLATION` instead of faulting in Bathyal (ADR-020).
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;

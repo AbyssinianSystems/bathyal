@@ -70,7 +70,7 @@ pub const NT_BATHYAL_WAKE_ADDRESS: u32 = 0x1003;
 /// most `COPY_MEMORY_LIMIT`). Returns STATUS_SUCCESS, or STATUS_ACCESS_VIOLATION
 /// without faulting if either range is bad. The i686 ntdll's WoW64 thunks read and
 /// write their caller's arguments through it, as Windows' WoW64 layer catches a bad
-/// caller pointer instead of faulting (ADR-018).
+/// caller pointer instead of faulting (ADR-020).
 pub const NT_BATHYAL_COPY_MEMORY: u32 = 0x1004;
 
 /// Most bytes one `NT_BATHYAL_COPY_MEMORY` call copies: a FILE_RENAME_INFORMATION

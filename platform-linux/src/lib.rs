@@ -508,7 +508,7 @@ pub struct LinuxPlatform {
     /// only the low 8 bits.
     exit_code_file: Option<std::fs::File>,
     /// The root of drive C: (the working directory), opened on first use. Every
-    /// file path resolves inside it (ADR-017).
+    /// file path resolves inside it (ADR-019).
     root: OnceLock<std::os::fd::OwnedFd>,
 }
 
@@ -608,7 +608,7 @@ impl LinuxPlatform {
     }
 }
 
-/// Drive C: on the host (ADR-017). The NT personality passes paths relative to the
+/// Drive C: on the host (ADR-019). The NT personality passes paths relative to the
 /// working directory, already split on `/` with `.` and `..` removed. Each one is
 /// opened with openat2 and RESOLVE_IN_ROOT from a descriptor for that directory, so
 /// symbolic links are followed as if it were `/`: an absolute or `..` link target

@@ -103,7 +103,7 @@ struct Scratch {
 
 /// Copy `len` bytes through Bathyal, which fails with STATUS_ACCESS_VIOLATION on a
 /// bad range instead of faulting here. Every access to the caller's memory goes
-/// through this, so a bad pointer fails the call as on Windows (ADR-018).
+/// through this, so a bad pointer fails the call as on Windows (ADR-020).
 fn copy(dst: usize, src: usize, len: usize) -> Result<(), NTSTATUS> {
     let args = [dst as u64, src as u64, len as u64];
     // SAFETY: three value arguments in the 64-bit ABI.

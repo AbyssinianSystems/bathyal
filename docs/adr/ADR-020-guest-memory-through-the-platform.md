@@ -1,4 +1,4 @@
-# ADR-018: Guest Memory Access Through the Platform
+# ADR-020: Guest Memory Access Through the Platform
 
 Status: Approved
 Date: 2026-12-19

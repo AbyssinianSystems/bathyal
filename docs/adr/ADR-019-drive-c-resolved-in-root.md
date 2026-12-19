@@ -1,4 +1,4 @@
-# ADR-017: Drive C: Paths Resolve Inside Its Root
+# ADR-019: Drive C: Paths Resolve Inside Its Root
 
 Status: Approved
 Date: 2026-12-19

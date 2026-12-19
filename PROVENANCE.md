@@ -239,8 +239,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `.github/dependabot.yml` | Original |
 | `SECURITY.md` | Original |
 | `docs/security.md` | Original |
-| `docs/adr/ADR-017-drive-c-resolved-in-root.md` | Original |
-| `docs/adr/ADR-018-guest-memory-through-the-platform.md` | Original |
+| `docs/adr/ADR-019-drive-c-resolved-in-root.md` | Original |
+| `docs/adr/ADR-020-guest-memory-through-the-platform.md` | Original |
 | `nt/src/guest.rs` | Original |
 | `tests/programs/bad_pointers.c` | Original |
 | `tests/programs/window_keys.c` | Original |

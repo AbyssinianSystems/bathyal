@@ -116,7 +116,7 @@ Limits: no share modes, read-only or hidden attributes, and times cannot be set;
 
 Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names, device names and `SetCurrentDirectoryW` are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
 
-On Linux every path resolves inside the working directory with `openat2(RESOLVE_IN_ROOT)` (ADR-017): a symbolic link whose target is absolute or climbs past the root stays on drive C:, as if the directory were `/`.
+On Linux every path resolves inside the working directory with `openat2(RESOLVE_IN_ROOT)` (ADR-019): a symbolic link whose target is absolute or climbs past the root stays on drive C:, as if the directory were `/`.
 
 This keeps every test's files inside the empty directory the harness gives it, on both sides.
 
@@ -143,7 +143,7 @@ Limits: no window is shown on screen yet, and there is no painting, timers or cr
 ## Known limits
 
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.
-- Guest pointers passed to system calls are copied through the platform (ADR-018): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
+- Guest pointers passed to system calls are copied through the platform (ADR-020): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
 - `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

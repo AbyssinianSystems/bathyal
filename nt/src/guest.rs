@@ -5,7 +5,7 @@
 //! through the platform's `read_guest` and `write_guest`, which fail instead of
 //! faulting. A bad pointer is then `STATUS_ACCESS_VIOLATION`, the status a Windows
 //! system call returns when probing a caller's buffer fails, instead of a fault in
-//! Bathyal that ends the process (ADR-018).
+//! Bathyal that ends the process (ADR-020).
 //!
 //! This is robustness, not a security boundary: guest code shares Bathyal's address
 //! space (docs/security.md).
