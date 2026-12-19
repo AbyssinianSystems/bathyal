@@ -37,6 +37,14 @@ impl<P: Platform> Nt<P> {
         STATUS_NOT_IMPLEMENTED
     }
 
+    /// A guest DLL reports a call to a function Bathyal has not implemented.
+    fn guest_not_implemented(&self, name: u64, len: usize) -> NTSTATUS {
+        // SAFETY: guest pointer and length; see the module note on validation.
+        let bytes = unsafe { guest_slice(name, len.min(256)) };
+        let name = core::str::from_utf8(bytes).unwrap_or("(invalid name)");
+        self.not_implemented(format_args!("guest {name}"))
+    }
+
     /// NtTerminateProcess(ProcessHandle, ExitStatus)
     fn terminate_process(&mut self, process: u64, status: u32) -> NTSTATUS {
         match process {
@@ -119,6 +127,7 @@ impl<P: Platform> SyscallHandler for Nt<P> {
             abi::NT_TERMINATE_PROCESS => self.terminate_process(f.arg(0), f.arg(1) as u32),
             abi::NT_WRITE_FILE => self.write_file(f),
             abi::NT_DEVICE_IO_CONTROL_FILE => self.device_io_control(f),
+            abi::NT_BATHYAL_NOT_IMPLEMENTED => self.guest_not_implemented(f.arg(0), f.arg(1) as usize),
             n => self.not_implemented(format_args!("system call {n:#x}")),
         };
         // NTSTATUS is 32 bits; the guest reads eax.

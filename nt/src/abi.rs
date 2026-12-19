@@ -31,3 +31,42 @@ pub const PARAMS_STD_HANDLE_SLOT: usize = 2;
 
 /// Index into `TEB.Reserved2` holding `LastErrorValue` (TEB offset 0x68).
 pub const TEB_LAST_ERROR_SLOT: usize = 0;
+
+/// Bathyal-private: log that guest code called something Bathyal has not implemented.
+/// Arguments: pointer to the UTF-8 name (for example `msvcrt.fprintf`), its length.
+/// Returns STATUS_NOT_IMPLEMENTED. Exported by guest ntdll as `BathyalNotImplemented`.
+pub const NT_BATHYAL_NOT_IMPLEMENTED: u32 = 0x1000;
+
+/// Index into `TEB.Reserved1` holding `ThreadLocalStoragePointer` (TEB offset 0x58):
+/// the array of the thread's implicit TLS blocks, indexed by each image's TLS index.
+pub const TEB_TLS_POINTER_SLOT: usize = 11;
+
+/// Most initialization routines one process start can run.
+pub const MAX_INIT_ROUTINES: usize = 64;
+
+/// `InitRoutine::kind`: a DLL entry point. Returning FALSE fails process start with
+/// STATUS_DLL_INIT_FAILED.
+pub const INIT_DLL_MAIN: u64 = 0;
+/// `InitRoutine::kind`: a TLS callback. Its return value is ignored.
+pub const INIT_TLS_CALLBACK: u64 = 1;
+
+/// One routine to call before the executable's entry point, as
+/// `routine(module, DLL_PROCESS_ATTACH, reserved)`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InitRoutine {
+    pub routine: u64,
+    pub module: u64,
+    pub kind: u64,
+}
+
+/// What the NT personality hands guest ntdll's `BathyalProcessStart`: routines to run
+/// in order (each module's TLS callbacks, then its DLL entry point, dependencies
+/// first), then the executable's entry point, called with the PEB. Its return value
+/// becomes the exit code.
+#[repr(C)]
+pub struct StartBlock {
+    pub exe_entry: u64,
+    pub count: u64,
+    pub routines: [InitRoutine; MAX_INIT_ROUTINES],
+}

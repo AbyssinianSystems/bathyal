@@ -16,9 +16,14 @@ use crate::handles::{Handles, Object};
 use crate::loader::{align_up, ImageSource, LoadError, Loader};
 use crate::syscalls::Nt;
 
-/// Size of the main thread's stack. Windows defaults to the image's
-/// `SizeOfStackReserve`; M2 honors it along with commit and guard pages.
-const STACK_SIZE: usize = 1024 * 1024;
+/// Bounds on the main thread's stack, which is sized from the executable's
+/// `SizeOfStackReserve`. The whole reserve is committed for now; commit and guard
+/// pages come with the virtual memory work.
+const MIN_STACK: usize = 64 * 1024;
+const MAX_STACK: usize = 256 * 1024 * 1024;
+
+/// Guest ntdll's process start routine (see `abi::StartBlock`).
+const PROCESS_START: &str = "BathyalProcessStart";
 
 #[derive(Debug)]
 pub enum StartError {
@@ -54,11 +59,10 @@ impl fmt::Display for StartError {
 /// guest code has run.
 pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
     let mut loader = Loader::new(platform, source);
+    // Every process has ntdll, imported or not; it holds the process start routine.
+    let ntdll = loader.load_system("ntdll.dll").map_err(StartError::Load)?;
     let exe_index = loader.load_exe(exe_name, exe).map_err(StartError::Load)?;
-    let exe_module = &loader.modules[exe_index];
-    // M1: DLL entry points are not called. Bathyal's own DLLs need no initialization;
-    // third-party DLLs arrive in M2 along with the loader lock and DllMain.
-    let entry = exe_module.entry as u64;
+    let start_routine = loader.export_address(ntdll, PROCESS_START).map_err(StartError::Load)?;
 
     let mut handles = Handles::default();
     let std_handles = [
@@ -84,10 +88,12 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     unsafe { (*peb).ProcessParameters = params };
 
     // Stack, with one inaccessible page below it.
-    let stack_bottom = map(STACK_SIZE + page, Protection::ReadWrite)? as usize;
+    let reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(MAX_STACK);
+    let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
+    let stack_bottom = map(stack_size + page, Protection::ReadWrite)? as usize;
     platform.protect(stack_bottom as *mut u8, page, Protection::NoAccess).map_err(StartError::Map)?;
     let stack_limit = stack_bottom + page;
-    let stack_base = stack_bottom + page + STACK_SIZE;
+    let stack_base = stack_bottom + page + stack_size;
 
     let teb = map(size_of::<TEB>(), Protection::ReadWrite)?.cast::<TEB>();
     // SAFETY: fresh zeroed mapping; NT_TIB is the first member of the TEB.
@@ -99,6 +105,56 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         (*teb).ProcessEnvironmentBlock = peb;
     }
 
+    // Implicit TLS: the executable gets index 0. DLLs with a TLS directory are not
+    // supported yet (Windows supports them since Vista).
+    let tls_pointer = map(8, Protection::ReadWrite)?.cast::<u64>();
+    // SAFETY: fresh zeroed mappings sized for what is written.
+    unsafe { (*teb).Reserved1[abi::TEB_TLS_POINTER_SLOT] = tls_pointer.cast() };
+    for &i in &loader.init_order {
+        let m = &loader.modules[i];
+        let Some(tls) = &m.tls else { continue };
+        if i != exe_index {
+            platform.log(format_args!("{}: TLS directory in a DLL: STATUS_NOT_IMPLEMENTED", m.name));
+            return Err(StartError::Load(LoadError::Unsupported(alloc::format!("TLS in DLL {}", m.name))));
+        }
+        let raw = tls.raw_end - tls.raw_start;
+        let block = map((raw + tls.zero_fill).max(1), Protection::ReadWrite)?;
+        // SAFETY: the template lies inside the mapped image (checked by the loader);
+        // the block was just mapped with room for it and the zero fill.
+        unsafe {
+            core::ptr::copy_nonoverlapping(tls.raw_start as *const u8, block, raw);
+            *tls_pointer = block as u64;
+            if tls.index_address != 0 {
+                core::ptr::write_unaligned(tls.index_address as *mut u32, 0);
+            }
+        }
+    }
+
+    // What guest ntdll runs before the executable: per module, in dependency order,
+    // TLS callbacks then the DLL entry point. Windows does not call ntdll's entry.
+    let block = map(size_of::<abi::StartBlock>(), Protection::ReadWrite)?.cast::<abi::StartBlock>();
+    let mut routines = alloc::vec::Vec::new();
+    for &i in &loader.init_order {
+        let m = &loader.modules[i];
+        if let Some(tls) = &m.tls {
+            for &callback in &tls.callbacks {
+                routines.push(abi::InitRoutine { routine: callback as u64, module: m.base as u64, kind: abi::INIT_TLS_CALLBACK });
+            }
+        }
+        if m.is_dll && i != ntdll && m.entry != 0 {
+            routines.push(abi::InitRoutine { routine: m.entry as u64, module: m.base as u64, kind: abi::INIT_DLL_MAIN });
+        }
+    }
+    if routines.len() > abi::MAX_INIT_ROUTINES {
+        return Err(StartError::Load(LoadError::Unsupported(alloc::format!("{} initialization routines", routines.len()))));
+    }
+    // SAFETY: fresh zeroed mapping sized for the block.
+    unsafe {
+        (*block).exe_entry = loader.modules[exe_index].entry as u64;
+        (*block).count = routines.len() as u64;
+        (&mut (*block).routines)[..routines.len()].copy_from_slice(&routines);
+    }
+
     // Enter as if called: rsp is 16-byte aligned minus 8, with a zero return address
     // and the caller's 32-byte shadow space above it.
     let rsp = ((stack_base - 0x40) & !0xf) - 8;
@@ -106,5 +162,5 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     unsafe { *(rsp as *mut u64) = 0 };
 
     let nt: &'static mut Nt<P> = Box::leak(Box::new(Nt::new(platform, handles)));
-    platform.run_guest(GuestEntry { entry, stack_pointer: rsp as u64, teb: teb as u64, arg0: peb as u64 }, nt)
+    platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp as u64, teb: teb as u64, arg0: block as u64 }, nt)
 }

@@ -3,7 +3,9 @@
 //! other loaded images, and sets section protections.
 //!
 //! Milestone 1 scope: 64-bit images, imports by name or ordinal, DIR64 relocations.
-//! Not yet: forwarded exports, delay imports, TLS callbacks, DLL entry points.
+//! Also records what process start needs: initialization order (dependencies
+//! first), each image's TLS directory, and the executable's stack reserve.
+//! Not yet: forwarded exports, delay imports.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -13,10 +15,11 @@ use core::ptr;
 use platform::{Platform, Protection};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS,
-    IMAGE_FILE_RELOCS_STRIPPED, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+    IMAGE_FILE_DLL, IMAGE_FILE_RELOCS_STRIPPED, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
 };
 use windows_sys::Win32::System::SystemServices::{
     IMAGE_BASE_RELOCATION, IMAGE_EXPORT_DIRECTORY, IMAGE_IMPORT_DESCRIPTOR, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
+    IMAGE_TLS_DIRECTORY64,
 };
 
 use crate::pe::{PeError, PeFile};
@@ -58,11 +61,57 @@ pub struct Module {
     pub size: usize,
     /// Absolute entry point, or 0 if the image has none.
     pub entry: usize,
+    pub is_dll: bool,
+    /// The image's implicit TLS, if it has a TLS directory.
+    pub tls: Option<Tls>,
+    /// `SizeOfStackReserve` from the optional header.
+    pub stack_reserve: u64,
     export_rva: u32,
     export_size: u32,
 }
 
+/// An image's TLS directory, with addresses made absolute (already relocated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tls {
+    /// The TLS template: copied into each thread's TLS block.
+    pub raw_start: usize,
+    pub raw_end: usize,
+    /// Zeroed bytes after the template.
+    pub zero_fill: usize,
+    /// Where the loader writes the image's TLS index (a u32).
+    pub index_address: usize,
+    /// TLS callbacks, in order.
+    pub callbacks: Vec<usize>,
+}
+
 impl Module {
+    /// Turn an absolute address the image recorded into an RVA inside the image.
+    fn rva_of(&self, va: u64, len: usize) -> Result<u64, LoadError> {
+        let rva = va.checked_sub(self.base as u64).ok_or_else(|| self.truncated())?;
+        self.range(rva, len)?;
+        Ok(rva)
+    }
+
+    fn read_tls(&self, rva: u32) -> Result<Tls, LoadError> {
+        let dir: IMAGE_TLS_DIRECTORY64 = self.read(rva.into())?;
+        let raw_len = dir.EndAddressOfRawData.checked_sub(dir.StartAddressOfRawData).ok_or_else(|| self.truncated())?;
+        let raw_start = if raw_len == 0 { 0 } else { self.base + self.rva_of(dir.StartAddressOfRawData, raw_len as usize)? as usize };
+        let index_address = if dir.AddressOfIndex == 0 { 0 } else { self.base + self.rva_of(dir.AddressOfIndex, 4)? as usize };
+        let mut callbacks = Vec::new();
+        if dir.AddressOfCallBacks != 0 {
+            let mut rva = self.rva_of(dir.AddressOfCallBacks, 8)?;
+            loop {
+                let callback: u64 = self.read(rva)?;
+                if callback == 0 {
+                    break;
+                }
+                callbacks.push(self.base + self.rva_of(callback, 1)? as usize);
+                rva += 8;
+            }
+        }
+        Ok(Tls { raw_start, raw_end: raw_start + raw_len as usize, zero_fill: dir.SizeOfZeroFill as usize, index_address, callbacks })
+    }
+
     fn truncated(&self) -> LoadError {
         LoadError::BadImage(self.name.clone(), PeError::Truncated)
     }
@@ -147,17 +196,29 @@ pub struct Loader<'a, P: Platform> {
     platform: &'a P,
     source: &'a dyn ImageSource,
     pub modules: Vec<Module>,
+    /// Module indexes in initialization order: every module after its imports.
+    pub init_order: Vec<usize>,
 }
 
 impl<'a, P: Platform> Loader<'a, P> {
     pub fn new(platform: &'a P, source: &'a dyn ImageSource) -> Self {
-        Self { platform, source, modules: Vec::new() }
+        Self { platform, source, modules: Vec::new(), init_order: Vec::new() }
     }
 
     /// Load the main executable and, recursively, everything it imports.
     /// Returns the index of the executable in `modules`.
     pub fn load_exe(&mut self, name: &str, bytes: &[u8]) -> Result<usize, LoadError> {
         self.load(&name.to_ascii_lowercase(), bytes)
+    }
+
+    /// Load a system DLL (and its imports) by name, if not loaded yet.
+    pub fn load_system(&mut self, name: &str) -> Result<usize, LoadError> {
+        self.load_dll(name)
+    }
+
+    /// The address of export `name` in module `index`.
+    pub fn export_address(&self, index: usize, name: &str) -> Result<usize, LoadError> {
+        self.modules[index].export(&Import::Name(name.into()))
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -213,10 +274,6 @@ impl<'a, P: Platform> Loader<'a, P> {
             unsafe { ptr::write_unaligned((base + image_base_field) as *mut u64, base as u64) };
         }
 
-        if pe.directory(IMAGE_DIRECTORY_ENTRY_TLS).is_some() {
-            self.platform.log(format_args!("{name}: TLS directory ignored (STATUS_NOT_IMPLEMENTED)"));
-        }
-
         let export = pe.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
         let entry_rva = pe.optional.AddressOfEntryPoint as usize;
         self.modules.push(Module {
@@ -224,13 +281,21 @@ impl<'a, P: Platform> Loader<'a, P> {
             base,
             size,
             entry: if entry_rva != 0 { base + entry_rva } else { 0 },
+            is_dll: pe.file_header.Characteristics & IMAGE_FILE_DLL != 0,
+            tls: None,
+            stack_reserve: pe.optional.SizeOfStackReserve,
             export_rva: export.map_or(0, |d| d.VirtualAddress),
             export_size: export.map_or(0, |d| d.Size),
         });
         let index = self.modules.len() - 1;
+        if let Some(dir) = pe.directory(IMAGE_DIRECTORY_ENTRY_TLS) {
+            let tls = self.modules[index].read_tls(dir.VirtualAddress)?;
+            self.modules[index].tls = Some(tls);
+        }
 
         self.resolve_imports(index, &pe)?;
         self.protect_sections(index, &pe)?;
+        self.init_order.push(index);
         Ok(index)
     }
 

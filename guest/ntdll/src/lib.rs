@@ -12,6 +12,14 @@
 
 use core::arch::naked_asm;
 
+#[path = "../../rt.rs"]
+mod rt;
+
+#[path = "../../mem.rs"]
+#[macro_use]
+mod mem;
+mem_exports!();
+
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
@@ -29,11 +37,59 @@ macro_rules! syscall_stub {
 syscall_stub!(NtTerminateProcess, abi::NT_TERMINATE_PROCESS);
 syscall_stub!(NtWriteFile, abi::NT_WRITE_FILE);
 syscall_stub!(NtDeviceIoControlFile, abi::NT_DEVICE_IO_CONTROL_FILE);
+// Bathyal-private: BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS.
+// Guest DLLs call it from every stub so the host logs which function was reached.
+syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);
+
+/// Signature shared by DLL entry points and TLS callbacks.
+type InitFn = unsafe extern "system" fn(module: usize, reason: u32, reserved: usize) -> i32;
+type EntryFn = unsafe extern "system" fn(peb: usize) -> u32;
+type TerminateFn = unsafe extern "system" fn(process: isize, status: i32) -> i32;
+
+fn terminate(status: i32) -> ! {
+    // SAFETY: NtTerminateProcess is a stub with this Windows signature.
+    unsafe {
+        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as usize);
+        f(-1, status);
+        core::arch::asm!("ud2", options(noreturn))
+    }
+}
+
+/// Bathyal-private process start, where the host first enters the guest (the role
+/// LdrInitializeThunk plays on Windows). Runs each TLS callback and DLL entry point
+/// in the order the host gave, then the executable's entry point with the PEB, and
+/// ends the process with its return value.
+///
+/// # Safety
+/// `block` must be the start block Bathyal built for this process.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
+    // SAFETY: the host built the block; routines are code in loaded images.
+    unsafe {
+        let block = &*block;
+        // DllMain's reserved argument is non-NULL for DLLs loaded at process start.
+        let reserved = block as *const abi::StartBlock as usize;
+        for r in &block.routines[..block.count as usize] {
+            let f: InitFn = core::mem::transmute(r.routine as usize);
+            let ok = f(r.module as usize, DLL_PROCESS_ATTACH, reserved);
+            if r.kind == abi::INIT_DLL_MAIN && ok == 0 {
+                terminate(STATUS_DLL_INIT_FAILED);
+            }
+        }
+        let peb: usize;
+        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
+        let entry: EntryFn = core::mem::transmute(block.exe_entry as usize);
+        let code = entry(peb);
+        terminate(code as i32)
+    }
+}
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_MR_MID_NOT_FOUND, ERROR_SUCCESS, NTSTATUS,
-    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
+    STATUS_DLL_INIT_FAILED, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
+    STATUS_SUCCESS,
 };
+use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 /// Map an NTSTATUS to a Win32 error code. Only the statuses Bathyal returns so far;
 /// anything else maps to ERROR_MR_MID_NOT_FOUND, as Windows does for unknown codes.
@@ -46,16 +102,4 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         STATUS_INVALID_DEVICE_REQUEST | STATUS_NOT_IMPLEMENTED => ERROR_INVALID_FUNCTION,
         _ => ERROR_MR_MID_NOT_FOUND,
     }
-}
-
-// DLL entry point: return TRUE. Bathyal's ntdll needs no initialization. Written in assembly
-// so it stays out of the export table: rustc exports every #[no_mangle] function,
-// and Windows DLLs do not export their entry point.
-core::arch::global_asm!(".globl DllMainCRTStartup", "DllMainCRTStartup:", "mov eax, 1", "ret");
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    // No unwinding in guest DLLs: stop at an invalid instruction.
-    // SAFETY: ud2 only raises an invalid-opcode fault.
-    unsafe { core::arch::asm!("ud2", options(noreturn)) }
 }
