@@ -10,7 +10,8 @@ use core::ptr;
 
 use platform::Protection;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_FILE_DLL,
+    IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS,
+    IMAGE_FILE_DLL,
     IMAGE_FILE_EXECUTABLE_IMAGE, IMAGE_FILE_HEADER, IMAGE_FILE_RELOCS_STRIPPED, IMAGE_NT_OPTIONAL_HDR64_MAGIC,
     IMAGE_OPTIONAL_HEADER64, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE, IMAGE_SECTION_HEADER,
 };
@@ -18,9 +19,10 @@ use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 use windows_sys::Win32::System::SystemServices::{
     IMAGE_BASE_RELOCATION, IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_EXPORT_DIRECTORY, IMAGE_IMPORT_DESCRIPTOR,
     IMAGE_NT_SIGNATURE, IMAGE_ORDINAL_FLAG64, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64, IMAGE_REL_BASED_HIGHLOW,
+    IMAGE_TLS_DIRECTORY64,
 };
 
-use super::{ImageSource, LoadError, Loader};
+use super::{ImageSource, LoadError, Loader, Tls};
 use crate::pe::PeError;
 use crate::test_support::{MockPlatform, PAGE};
 
@@ -456,4 +458,69 @@ fn rejects_files_that_are_not_x64_pe() {
         let result = loader.load_exe("test.exe", &bytes);
         assert!(matches!(result, Err(LoadError::BadImage(_, ref e)) if *e == want), "{want:?}: {result:?}");
     }
+}
+
+#[test]
+fn tls_directory_is_read_with_relocated_addresses() {
+    // TLS directory at 0x1a00, template 0x1b00..0x1b10, index at 0x1c00, callbacks
+    // at 0x1a40 (two, then a terminating zero). All addresses are VAs, so each needs
+    // a DIR64 relocation; the mock forces the image to move.
+    let mut exe = Image::exe();
+    let va = |rva: u32| EXE_BASE + u64::from(rva);
+    exe.at(
+        0x1a00,
+        IMAGE_TLS_DIRECTORY64 {
+            StartAddressOfRawData: va(0x1b00),
+            EndAddressOfRawData: va(0x1b10),
+            AddressOfIndex: va(0x1c00),
+            AddressOfCallBacks: va(0x1a40),
+            SizeOfZeroFill: 32,
+            // SAFETY: plain data; all-zero is valid.
+            Anonymous: unsafe { zeroed() },
+        },
+    );
+    exe.at(0x1a40, va(0x1100)).at(0x1a48, va(0x1180)).at(0x1a50, 0u64);
+    exe.dir(IMAGE_DIRECTORY_ENTRY_TLS, 0x1a00, size_of::<IMAGE_TLS_DIRECTORY64>() as u32);
+    let fixups: Vec<(u32, u16)> = [0xa00u16, 0xa08, 0xa10, 0xa18, 0xa40, 0xa48].iter().map(|&o| (IMAGE_REL_BASED_DIR64, o)).collect();
+    let size = reloc_block(&mut exe, 0x1300, SECTION_RVA, &fixups);
+    exe.dir(IMAGE_DIRECTORY_ENTRY_BASERELOC, 0x1300, size);
+
+    let (result, modules, _) = load(&exe, Dlls::default());
+    let m = &modules[result.unwrap()];
+    assert_eq!(
+        m.tls,
+        Some(Tls {
+            raw_start: m.base + 0x1b00,
+            raw_end: m.base + 0x1b10,
+            zero_fill: 32,
+            index_address: m.base + 0x1c00,
+            callbacks: vec![m.base + 0x1100, m.base + 0x1180],
+        })
+    );
+}
+
+#[test]
+fn tls_callback_outside_the_image_is_bad_image() {
+    let mut exe = Image::exe();
+    // SAFETY: plain data; all-zero is valid.
+    let mut dir: IMAGE_TLS_DIRECTORY64 = unsafe { zeroed() };
+    dir.AddressOfCallBacks = 0x10; // not inside any image
+    exe.at(0x1a00, dir);
+    exe.dir(IMAGE_DIRECTORY_ENTRY_TLS, 0x1a00, size_of::<IMAGE_TLS_DIRECTORY64>() as u32);
+    let (result, _, _) = load(&exe, Dlls::default());
+    assert!(matches!(result, Err(LoadError::BadImage(_, PeError::Truncated))), "{result:?}");
+}
+
+#[test]
+fn modules_initialize_after_their_imports() {
+    let mut exe = Image::exe();
+    imports(&mut exe, "dep.dll", &[Imp::Name("Alpha")]);
+    let platform = MockPlatform::default();
+    let dlls = Dlls(vec![("dep.dll", dep_dll())]);
+    let mut loader = Loader::new(&platform, &dlls);
+    let exe_index = loader.load_exe("test.exe", &exe.build()).unwrap();
+    let dep_index = loader.modules.iter().position(|m| m.name == "dep.dll").unwrap();
+    assert_eq!(loader.init_order, vec![dep_index, exe_index]);
+    assert!(loader.modules[dep_index].is_dll);
+    assert!(!loader.modules[exe_index].is_dll);
 }
