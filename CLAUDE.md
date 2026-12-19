@@ -58,7 +58,7 @@ cargo clippy --workspace -- -D warnings
 
 ## Rules
 
-- **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and GPL/LGPL-compatible sources only.
+- **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and sources whose license is compatible with GPL-3.0-or-later only. Never GPL-2.0-only code (ADR-018).
 - **Record provenance.** Anything ported from Raven, Wine or another project gets a `PROVENANCE.md` entry (repo, path, commit, license) before the commit lands. Original code is marked original.
 - **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`. Under `guest/`: `GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception` (ADR-017); code ported into `guest/` must allow that exception, so no GPL-only code there.
 - **Behavior comes from tests.** Each new API gets a MinGW test program and expected output captured on Windows. No test, no claim that it works.
