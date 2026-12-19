@@ -37,11 +37,13 @@ scripts/         build-tests.sh, diff-run.sh
 ## Commands
 
 ```sh
-rustup target add x86_64-pc-windows-gnu                        # once
+rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu    # once (rust-toolchain.toml lists both)
 cargo build --workspace                                        # host crates (bathyal binary)
 (cd guest && cargo build --release)                            # guest DLLs: run from guest/ so its .cargo/config.toml applies
+(cd guest && cargo build --release --target i686-pc-windows-gnu -p ntdll -p kernel32)  # 32-bit guest DLLs (msvcrt not ported yet)
 scripts/build-tests.sh                                         # MinGW test programs -> build/tests/*.exe
 scripts/diff-run.sh hello                                      # Bathyal vs tests/expected (what CI runs)
+scripts/diff-run.sh hello.32                                   # the same for the i686 build
 scripts/diff-run.sh --windows hello                            # Bathyal vs a live Windows run
 scripts/diff-run.sh --capture hello                            # run on Windows, write tests/expected
 cargo test --workspace
@@ -49,8 +51,9 @@ cargo clippy --workspace -- -D warnings
 ```
 
 - Per-test MinGW flags go on a `// bathyal-cflags:` line in the test source.
+- `scripts/build-tests.sh` also builds each test for i686 as `build/tests/NAME.32.exe`, with expected output in `tests/expected/NAME.32.*`. `// bathyal-skip-32: REASON` skips that build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
 - A test Bathyal cannot pass yet carries `// bathyal-pending: REASON`. Its Windows output is still captured and committed; CI reports it PENDING, and fails once it passes so the line gets removed.
-- `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
+- `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`, or `guest/target/i686-pc-windows-gnu/release` for a 32-bit program. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
 
 ## Rules

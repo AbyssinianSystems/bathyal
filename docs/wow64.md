@@ -20,11 +20,28 @@ app32.exe -> kernel32.dll (i686) -> ntdll.dll (i686) -> thunk to the 64-bit ABI 
   - Each thread has a 64-bit TEB (GS base, as now) and a 32-bit TEB 0x2000 bytes after it. The process has a 32-bit PEB beside the 64-bit one.
   - The FS base points at the 32-bit TEB, where `fs:[0x18]` is its own address and `fs:[0x30]` the PEB.
 - **FS swap.** glibc's TLS lives at the FS base, and host code runs only in signal handlers and thread setup. So the signal handler starts in assembly:
-  - If the interrupted code segment is `0x23`, it saves the guest FS base and loads the host's (`rdfsbase` and `wrfsbase`). The host's FS base is kept in the 64-bit TEB's private area, reached through GS.
+  - If the interrupted code segment is `0x23`, it saves the guest FS base and loads the host's (`rdfsbase` and `wrfsbase`). The host's FS base is kept in the first word of the thread's signal stack, which is aligned to its size, so the backend needs nothing from the TEB layout.
   - It swaps back before returning to the guest.
+  - DS, ES and FS hold the flat user data selector `0x2b`: in compatibility mode a null selector faults on use. The FS base is then set with `wrfsbase`; Linux keeps it across context switches when FSGSBASE is enabled.
   - FSGSBASE is required; this machine has it. Without it, 32-bit programs fail to start with a clear message.
 - **Exceptions.** x86 exception handling is a chain of frames at `fs:[0]`, not unwind tables. The i686 ntdll gets its own dispatcher. nt delivers faults with an x86 `CONTEXT` and `EXCEPTION_RECORD` on the 32-bit stack.
 - **PE loader.** PE32 images: optional header magic 0x10B, 32-bit import thunks, `HIGHLOW` relocations, the 32-bit TLS directory.
+
+## Status
+
+`hello.32` (tests/programs/hello.c built for i686) matches Windows, as of 2026-12-19. In place:
+
+- PE32 loading below 2 GB (`nt/src/pe.rs`, `nt/src/loader.rs`), a 2 GB limit on the address space (`nt/src/vm.rs`), and `Platform::map_below`, which on Linux takes the lowest free gap in `/proc/self/maps`.
+- Thread setup: the 32-bit TEB with its `NT_TIB32`, client id and TLS slots, and a stdcall start frame (`nt/src/thread.rs`). The start block of a 32-bit process is an `abi::StartBlock32`, whose `ProcessInfo` gives the i686 ntdll what it needs to build the 32-bit PEB and process parameters (`guest/ntdll/src/process32.rs`).
+- Compatibility-mode entry, the signal trampolines, and `int 0x80` arguments in `platform-linux`.
+- The i686 ntdll's thunks (`guest/ntdll/src/wow64.rs`): each call's arguments are described by kind (value, handle, pointer-sized, `IO_STATUS_BLOCK`, `OBJECT_ATTRIBUTES`, `UNICODE_STRING`, handle array). The 64-bit structures come from windows-sys (`OBJECT_ATTRIBUTES64`, `IO_STATUS_BLOCK64`, `STRING64`).
+
+Not yet, each logged as not implemented where it is reached:
+
+- 32-bit exceptions: `guest/ntdll/src/seh32.rs` only stubs the exports, and nt sets no dispatcher for a 32-bit process, so a fault ends it.
+- Calls whose structures differ by bitness and are not converted yet: `NtQuerySystemInformation`, `NtQueryVirtualMemory`, `NtContinue`, `NtRaiseException`.
+- The i686 msvcrt: its `FILE` layout is still the 64-bit one.
+- The other M1 to M3 tests as 32-bit builds: each carries `// bathyal-skip-32:` until ported.
 
 ## Done when
 
@@ -33,4 +50,4 @@ The M1 to M3 test programs, built with `i686-w64-mingw32-gcc`, produce the same 
 ## Open questions
 
 - Syscall User Dispatch intercepting `int 0x80` from compatibility mode: confirmed on WSL2's 6.6 kernel on 2026-12-19, with a native probe that far-returns to CS `0x23` and gets SIGSYS with the call number in `eax`. Not yet seen on the CI runner.
-- How the test harness names the 32-bit builds and their expected output, probably `NAME.32.exe` and `tests/expected/NAME.32.*`, captured on Windows separately.
+- Test naming, settled: `scripts/build-tests.sh` builds `build/tests/NAME.32.exe` beside `NAME.exe`, and expected output is `tests/expected/NAME.32.*`, captured on Windows separately. `// bathyal-skip-32: REASON` skips the 32-bit build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
