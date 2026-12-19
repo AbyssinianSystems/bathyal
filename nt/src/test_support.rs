@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use platform::{Error, GuestEntry, Platform, Protection, StdStream, SyscallFrame, SyscallHandler};
+use platform::{Error, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
 
 pub const PAGE: usize = 0x1000;
 
@@ -62,7 +62,7 @@ impl Platform for MockPlatform {
         panic!("exit({code})")
     }
 
-    fn run_guest(&self, _: GuestEntry, _: &'static mut dyn SyscallHandler) -> ! {
+    fn run_guest(&self, _: GuestEntry, _: &'static mut dyn GuestHandler) -> ! {
         panic!("run_guest")
     }
 }

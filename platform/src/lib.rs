@@ -69,9 +69,35 @@ pub trait SyscallFrame {
     fn arg(&self, index: usize) -> u64;
 }
 
-/// Receives guest system calls. Returns the NTSTATUS the guest sees in `rax`.
-pub trait SyscallHandler {
+/// What kind of processor fault guest code took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultKind {
+    AccessViolation,
+    IllegalInstruction,
+    IntegerDivideByZero,
+    Breakpoint,
+    /// Anything else, with the backend's native fault number.
+    Other(i32),
+}
+
+/// A processor fault in guest code.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestFault {
+    pub kind: FaultKind,
+    /// Address of the faulting instruction.
+    pub pc: u64,
+    /// The inaccessible address, for access violations.
+    pub address: u64,
+}
+
+/// Receives what guest code raises: system calls and faults.
+pub trait GuestHandler {
+    /// A system call. Returns the NTSTATUS the guest sees in `rax`.
     fn syscall(&mut self, frame: &dyn SyscallFrame) -> u64;
+
+    /// A fault in guest code. Until structured exceptions exist (M2), this ends the
+    /// process.
+    fn fault(&mut self, fault: &GuestFault) -> !;
 }
 
 pub trait Platform {
@@ -99,7 +125,7 @@ pub trait Platform {
     fn exit(&self, code: u32) -> !;
 
     /// Point GS at `entry.teb`, switch to the guest stack and jump to the guest. Every
-    /// guest system call on this thread goes to `handler`. Does not return: the guest
+    /// guest system call and fault on this thread goes to `handler`. Does not return: the guest
     /// leaves by a system call that ends the process.
-    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn SyscallHandler) -> !;
+    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn GuestHandler) -> !;
 }

@@ -12,6 +12,9 @@
 //! restorer, `bathyal_sigreturn`, and that restorer is the one region Syscall User
 //! Dispatch always allows.
 //!
+//! Processor faults in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) go to
+//! the same handler object, also with the selector switched to ALLOW first.
+//!
 //! Milestone 1 has one guest thread, so the selector and handler are process globals.
 //! M2 (threads) makes them per thread.
 
@@ -21,7 +24,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU8, Ordering};
 use std::io::Write;
 
-use platform::{Error, GuestEntry, Platform, Protection, Result, StdStream, SyscallFrame, SyscallHandler};
+use platform::{Error, FaultKind, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame};
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
 const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
@@ -36,7 +39,7 @@ static SELECTOR: AtomicU8 = AtomicU8::new(SYSCALL_DISPATCH_FILTER_ALLOW);
 
 /// The guest system call handler. Written once in `run_guest` before the guest starts,
 /// then used only from the SIGSYS handler on the guest thread.
-static mut HANDLER: Option<&'static mut dyn SyscallHandler> = None;
+static mut HANDLER: Option<&'static mut dyn GuestHandler> = None;
 
 // The signal restorer: the only code outside the guest that may issue a system call
 // while the selector says BLOCK. The allowed region spans start to end, including the
@@ -120,6 +123,62 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
     SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
 }
 
+/// Signals that mean the guest hit a processor fault.
+/// `si_code` for an integer divide by zero (Linux uapi asm-generic/siginfo.h).
+const FPE_INTDIV: libc::c_int = 1;
+
+const FAULT_SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
+
+/// Install `handler` for `signal` with Bathyal's restorer on the alternate stack.
+fn install_handler(signal: libc::c_int, handler: usize) -> Result<()> {
+    // glibc's sigaction() always installs glibc's own restorer, so call the kernel
+    // directly to install ours.
+    let action = KernelSigaction {
+        handler,
+        flags: (libc::SA_SIGINFO | libc::SA_ONSTACK) as u64 | SA_RESTORER,
+        restorer: ptr::addr_of!(bathyal_sigreturn) as usize,
+        mask: !0,
+    };
+    // SAFETY: action is a valid kernel sigaction; the mask is 8 bytes.
+    let rc = unsafe { libc::syscall(libc::SYS_rt_sigaction, signal, &action as *const KernelSigaction, ptr::null_mut::<KernelSigaction>(), 8usize) };
+    if rc != 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Nothing above this line may make a system call.
+    let previous = SELECTOR.swap(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    if previous != SYSCALL_DISPATCH_FILTER_BLOCK {
+        // A fault in Bathyal itself: restore the default action and return, so the
+        // faulting instruction runs again and the process dies as usual.
+        // SAFETY: plain signal call.
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
+        return;
+    }
+    // SAFETY: the kernel passes valid siginfo and ucontext to an SA_SIGINFO handler.
+    let (info, uc) = unsafe { (&*info, &*(context as *const libc::ucontext_t)) };
+    let kind = match sig {
+        libc::SIGSEGV | libc::SIGBUS => FaultKind::AccessViolation,
+        libc::SIGILL => FaultKind::IllegalInstruction,
+        libc::SIGFPE if info.si_code == FPE_INTDIV => FaultKind::IntegerDivideByZero,
+        libc::SIGTRAP => FaultKind::Breakpoint,
+        other => FaultKind::Other(other),
+    };
+    let fault = GuestFault {
+        kind,
+        pc: uc.uc_mcontext.gregs[libc::REG_RIP as usize] as u64,
+        // SAFETY: si_addr is valid for these signals.
+        address: unsafe { info.si_addr() } as u64,
+    };
+    // SAFETY: HANDLER is set before the guest starts and only used on this thread.
+    match unsafe { (*ptr::addr_of_mut!(HANDLER)).as_deref_mut() } {
+        Some(handler) => handler.fault(&fault),
+        None => unsafe { libc::_exit(127) },
+    }
+}
+
 fn last_error() -> Error {
     Error { code: std::io::Error::last_os_error().raw_os_error().unwrap_or(-1) }
 }
@@ -165,20 +224,12 @@ impl LinuxPlatform {
             return Err(last_error());
         }
 
-        // glibc's sigaction() always installs glibc's own restorer, so call the kernel
-        // directly to install ours.
-        let action = KernelSigaction {
-            handler: on_sigsys as usize,
-            flags: (libc::SA_SIGINFO | libc::SA_ONSTACK) as u64 | SA_RESTORER,
-            restorer: ptr::addr_of!(bathyal_sigreturn) as usize,
-            mask: !0,
-        };
-        // SAFETY: action is a valid kernel sigaction; the mask is 8 bytes.
-        let rc = unsafe {
-            libc::syscall(libc::SYS_rt_sigaction, libc::SIGSYS, &action as *const KernelSigaction, ptr::null_mut::<KernelSigaction>(), 8usize)
-        };
-        if rc != 0 {
-            return Err(last_error());
+        install_handler(libc::SIGSYS, on_sigsys as usize)?;
+        // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
+        // handler's own system calls would trap. This replaces Rust's stack-overflow
+        // handler; a fault in Bathyal itself still ends the process.
+        for signal in FAULT_SIGNALS {
+            install_handler(signal, on_fault as usize)?;
         }
         Ok(())
     }
@@ -268,7 +319,7 @@ impl Platform for LinuxPlatform {
         unsafe { libc::_exit(code as libc::c_int) }
     }
 
-    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn SyscallHandler) -> ! {
+    fn run_guest(&self, entry: GuestEntry, handler: &'static mut dyn GuestHandler) -> ! {
         // SAFETY: the guest has not started, so nothing else reads HANDLER yet.
         unsafe { *ptr::addr_of_mut!(HANDLER) = Some(handler) };
 

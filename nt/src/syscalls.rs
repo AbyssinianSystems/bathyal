@@ -12,10 +12,11 @@
 use alloc::vec::Vec;
 use core::slice;
 
-use platform::{Platform, StdStream, SyscallFrame, SyscallHandler};
+use platform::{FaultKind, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
 use windows_sys::Win32::Foundation::{
-    NTSTATUS, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
-    STATUS_SUCCESS,
+    NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
+    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
+    STATUS_UNHANDLED_EXCEPTION,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -121,7 +122,24 @@ impl<P: Platform> Nt<P> {
     }
 }
 
-impl<P: Platform> SyscallHandler for Nt<P> {
+impl<P: Platform> GuestHandler for Nt<P> {
+    /// Stopgap until structured exceptions (M2): report the fault and end the
+    /// process with its exception code, as an unhandled exception does on Windows.
+    fn fault(&mut self, fault: &GuestFault) -> ! {
+        let code = match fault.kind {
+            FaultKind::AccessViolation => STATUS_ACCESS_VIOLATION,
+            FaultKind::IllegalInstruction => STATUS_ILLEGAL_INSTRUCTION,
+            FaultKind::IntegerDivideByZero => STATUS_INTEGER_DIVIDE_BY_ZERO,
+            FaultKind::Breakpoint => STATUS_BREAKPOINT,
+            FaultKind::Other(_) => STATUS_UNHANDLED_EXCEPTION,
+        };
+        self.platform.log(format_args!(
+            "unhandled guest fault {:?} at pc {:#x}, address {:#x}: exiting with {:#x} (exception dispatch is not implemented)",
+            fault.kind, fault.pc, fault.address, code as u32
+        ));
+        self.platform.exit(code as u32)
+    }
+
     fn syscall(&mut self, f: &dyn SyscallFrame) -> u64 {
         let status = match f.number() {
             abi::NT_TERMINATE_PROCESS => self.terminate_process(f.arg(0), f.arg(1) as u32),
@@ -158,7 +176,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use platform::{StdStream, SyscallHandler};
+    use platform::{StdStream, GuestHandler};
     use windows_sys::Win32::Foundation::{
         NTSTATUS, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
         STATUS_SUCCESS,
