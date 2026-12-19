@@ -139,7 +139,7 @@ Limits: no window is shown on screen yet, and there is no painting, keyboard tra
 ## Known limits
 
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.
-- Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. No M2 test needs it; not yet scheduled.
+- Guest pointers passed to system calls are copied through the platform (ADR-018): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
 - `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

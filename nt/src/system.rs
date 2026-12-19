@@ -11,12 +11,18 @@ use windows_sys::Wdk::System::SystemInformation::SystemBasicInformation;
 use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
+use crate::guest;
 use crate::syscalls::Nt;
 
 /// 100 ns intervals from 1601-01-01 to 1970-01-01.
 pub const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
 /// Counts per second of the performance counter.
 pub const PERFORMANCE_FREQUENCY: u64 = 10_000_000;
+
+/// STATUS_SUCCESS, or the error.
+fn status(result: Result<(), NTSTATUS>) -> NTSTATUS {
+    result.err().unwrap_or(STATUS_SUCCESS)
+}
 
 impl<P: Platform> Nt<P> {
     /// NtQuerySystemTime(*SystemTime)
@@ -26,9 +32,7 @@ impl<P: Platform> Nt<P> {
             return STATUS_ACCESS_VIOLATION;
         }
         let now = UNIX_EPOCH_AS_FILETIME + self.platform.realtime_ns() / 100;
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { core::ptr::write_unaligned(out as *mut u64, now) };
-        STATUS_SUCCESS
+        status(guest::write(self.platform, out, now))
     }
 
     /// NtQueryPerformanceCounter(*Counter, *Frequency). Frequency may be null.
@@ -38,14 +42,7 @@ impl<P: Platform> Nt<P> {
             return STATUS_ACCESS_VIOLATION;
         }
         let count = self.platform.monotonic_ns() / (1_000_000_000 / PERFORMANCE_FREQUENCY);
-        // SAFETY: guest pointers; see the syscalls module note on validation.
-        unsafe {
-            core::ptr::write_unaligned(counter as *mut u64, count);
-            if frequency != 0 {
-                core::ptr::write_unaligned(frequency as *mut u64, PERFORMANCE_FREQUENCY);
-            }
-        }
-        STATUS_SUCCESS
+        status(guest::write(self.platform, counter, count).and_then(|()| guest::write_optional(self.platform, frequency, PERFORMANCE_FREQUENCY)))
     }
 
     /// NtQuerySystemInformation(Class, *Information, Length, *ReturnLength).
@@ -57,19 +54,16 @@ impl<P: Platform> Nt<P> {
             return self.not_implemented(format_args!("NtQuerySystemInformation class {class}"));
         }
         let size = size_of::<SYSTEM_BASIC_INFORMATION>();
-        // SAFETY: guest pointers; see the syscalls module note on validation.
-        unsafe {
-            if returned != 0 {
-                core::ptr::write_unaligned(returned as *mut u32, size as u32);
-            }
-            if length != size {
-                return STATUS_INFO_LENGTH_MISMATCH;
-            }
-            let mut basic: SYSTEM_BASIC_INFORMATION = core::mem::zeroed();
-            basic.NumberOfProcessors = self.platform.processor_count().min(64) as i8;
-            core::ptr::write_unaligned(info as *mut SYSTEM_BASIC_INFORMATION, basic);
+        if let Err(e) = guest::write_optional(self.platform, returned, size as u32) {
+            return e;
         }
-        STATUS_SUCCESS
+        if length != size {
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+        // SAFETY: plain data; all-zero is valid.
+        let mut basic: SYSTEM_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
+        basic.NumberOfProcessors = self.platform.processor_count().min(64) as i8;
+        status(guest::write(self.platform, info, basic))
     }
 }
 
