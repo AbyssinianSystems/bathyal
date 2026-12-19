@@ -43,6 +43,9 @@ const EACCES: i32 = 13;
 
 pub const EBADF: i32 = 9;
 pub const EINVAL: i32 = 22;
+/// EOVERFLOW, as MinGW's errno.h numbers it.
+#[cfg(target_arch = "x86")]
+const EOVERFLOW: i32 = 132;
 pub const ERANGE: i32 = 34;
 
 // ---- errno, per thread ----
@@ -188,6 +191,28 @@ pub extern "C" fn ___mb_cur_max_func() -> i32 {
     1
 }
 
+/// `__mb_cur_max`, the data export 32-bit programs read instead of calling
+/// ___mb_cur_max_func: 1 in the "C" locale.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static __mb_cur_max: i32 = 1;
+
+/// Only the "C" locale, msvcrt's default: a query (`locale` null) or a request for
+/// "C" returns "C". Anything else is not implemented and returns null, as for a
+/// locale msvcrt does not know.
+///
+/// # Safety
+/// `locale` must be null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn setlocale(_category: i32, locale: *const u8) -> *const u8 {
+    // SAFETY: caller contract.
+    if locale.is_null() || unsafe { *locale == b'C' && *locale.add(1) == 0 } {
+        return c"C".as_ptr().cast();
+    }
+    not_implemented("msvcrt.setlocale");
+    ptr::null()
+}
+
 // ---- environment, process, time ----
 
 /// The environment is empty until environment variables exist.
@@ -229,6 +254,31 @@ pub unsafe extern "C" fn _time64(out: *mut i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn _localtime64(_time: *const i64) -> *mut c_void {
     not_implemented("msvcrt._localtime64 (no time zones yet)");
+    ptr::null_mut()
+}
+
+/// x86 msvcrt's `time`, with a 32-bit time_t (`_time32`; MinGW's i686 default):
+/// seconds since 1970, or -1 past 2038.
+///
+/// # Safety
+/// `out` must be null or writable.
+#[cfg(target_arch = "x86")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn time(out: *mut i32) -> i32 {
+    // SAFETY: a null out pointer is allowed.
+    let seconds = i32::try_from(unsafe { _time64(ptr::null_mut()) }).unwrap_or(-1);
+    if !out.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *out = seconds };
+    }
+    seconds
+}
+
+/// x86 msvcrt's `localtime` (`_localtime32`).
+#[cfg(target_arch = "x86")]
+#[unsafe(no_mangle)]
+pub extern "C" fn localtime(_time: *const i32) -> *mut c_void {
+    not_implemented("msvcrt.localtime (no time zones yet)");
     ptr::null_mut()
 }
 
@@ -303,6 +353,53 @@ pub struct Stat64 {
 }
 
 const _: () = assert!(size_of::<Stat64>() == 56);
+
+/// msvcrt's `struct _stat32`: a 32-bit size and 32-bit times. Layout checked with
+/// offsetof against MinGW's header.
+#[cfg(target_arch = "x86")]
+#[repr(C)]
+pub struct Stat32 {
+    dev: u32,
+    ino: u16,
+    mode: u16,
+    nlink: i16,
+    uid: i16,
+    gid: i16,
+    rdev: u32,
+    size: i32,
+    atime: i32,
+    mtime: i32,
+    ctime: i32,
+}
+
+#[cfg(target_arch = "x86")]
+const _: () = assert!(size_of::<Stat32>() == 36 && core::mem::offset_of!(Stat32, size) == 20);
+
+/// x86 msvcrt's `_wstat` (`_wstat32`): `_wstat64`, narrowed. A size or time that
+/// does not fit fails with EOVERFLOW. Not checked against Windows for such files.
+///
+/// # Safety
+/// As for `_wstat64`.
+#[cfg(target_arch = "x86")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wstat(path: *const u16, buf: *mut Stat32) -> i32 {
+    // SAFETY: all-zero is a valid Stat64.
+    let mut s: Stat64 = unsafe { core::mem::zeroed() };
+    // SAFETY: caller contract.
+    if unsafe { _wstat64(path, &mut s) } != 0 {
+        return -1;
+    }
+    let narrow = |v: i64| i32::try_from(v).ok();
+    let (Some(size), Some(atime), Some(mtime), Some(ctime)) = (narrow(s.size), narrow(s.atime), narrow(s.mtime), narrow(s.ctime)) else {
+        set_errno(EOVERFLOW);
+        return -1;
+    };
+    // SAFETY: caller contract.
+    unsafe {
+        buf.write(Stat32 { dev: s.dev, ino: s.ino, mode: s.mode, nlink: s.nlink, uid: s.uid, gid: s.gid, rdev: s.rdev, size, atime, mtime, ctime });
+    }
+    0
+}
 
 const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
@@ -460,4 +557,11 @@ unsupported! {
     _findclose(handle: isize) -> i32 = -1;
     _fullpath(out: *mut u8, path: *const u8, size: usize) -> *mut u8 = ptr::null_mut();
     _wfullpath(out: *mut u16, path: *const u16, size: usize) -> *mut u16 = ptr::null_mut();
+}
+
+// x86 msvcrt's 32-bit-time versions (`_finddata32_t`).
+#[cfg(target_arch = "x86")]
+unsupported! {
+    _findfirst(pattern: *const u8, data: *mut c_void) -> isize = -1;
+    _findnext(handle: isize, data: *mut c_void) -> i32 = -1;
 }

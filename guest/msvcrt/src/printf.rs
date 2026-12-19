@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The printf format engine, over a Windows x64 va_list (a pointer to 8-byte
-//! argument slots; doubles travel in them as their bits).
+//! The printf format engine, over a Windows va_list: a pointer to the arguments in
+//! memory. On x64 each takes an 8-byte slot (doubles as their bits). On x86 each
+//! takes 4 bytes, except doubles and 64-bit integers, which take 8.
 //!
 //! Original, from the C standard and Microsoft's documentation of the format
 //! specification syntax, including its size prefixes (I, I32, I64, h, l, ll) and
-//! its %p (uppercase hex, 16 digits). Floating point follows what msvcrt prints on
+//! its %p (uppercase hex, two digits per pointer byte). Floating point follows what msvcrt prints on
 //! Windows (tests/programs/crt_printf.c): 17 correctly rounded significant digits,
 //! then zeros; rounding half up from those digits; exponents of at least three
 //! digits; infinities and NaNs as `1.#INF`, `-1.#IND`, `1.#QNAN`. %n is not
@@ -18,18 +19,52 @@ pub trait Sink {
     fn put(&mut self, bytes: &[u8]);
 }
 
-struct Args(*const u64);
+struct Args(*const u8);
+
+/// Bytes in a pointer, and in the size prefixes that follow it (I, z, t).
+const POINTER: usize = size_of::<usize>();
 
 impl Args {
+    /// Take `bytes` bytes (4 or 8), zero-extended.
+    ///
     /// # Safety
-    /// The va_list must have another argument.
-    unsafe fn next(&mut self) -> u64 {
+    /// The va_list must have another argument of that size.
+    unsafe fn take(&mut self, bytes: usize) -> u64 {
+        // On x64 every argument has an 8-byte slot, whatever its size.
+        let slot = bytes.max(POINTER);
         // SAFETY: caller contract.
         unsafe {
-            let v = *self.0;
-            self.0 = self.0.add(1);
+            let v = if bytes == 8 { core::ptr::read_unaligned(self.0.cast::<u64>()) } else { u64::from(core::ptr::read_unaligned(self.0.cast::<u32>())) };
+            self.0 = self.0.add(slot);
             v
         }
+    }
+
+    /// An integer argument of `size` bits: 64, or anything narrower (promoted to int).
+    ///
+    /// # Safety
+    /// As for [`Args::take`].
+    unsafe fn int(&mut self, size: u32) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { self.take(if size == 64 { 8 } else { 4 }) }
+    }
+
+    /// A pointer argument.
+    ///
+    /// # Safety
+    /// As for [`Args::take`].
+    unsafe fn pointer(&mut self) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { self.take(POINTER) }
+    }
+
+    /// A double argument, as its bits.
+    ///
+    /// # Safety
+    /// As for [`Args::take`].
+    unsafe fn double(&mut self) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { self.take(8) }
     }
 }
 
@@ -327,7 +362,7 @@ const MAX_PRECISION: usize = 512;
 ///
 /// # Safety
 /// `format` must be NUL-terminated and `args` hold every argument it names.
-pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
+pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u8) {
     let mut args = Args(args);
     let mut p = format;
     // SAFETY: caller contract throughout; reads stop at the NUL.
@@ -357,7 +392,7 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
                 p = p.add(1);
             }
             if *p == b'*' {
-                let w = args.next() as i32;
+                let w = args.int(32) as i32;
                 if w < 0 {
                     spec.left = true;
                 }
@@ -373,7 +408,7 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
                 p = p.add(1);
                 let mut precision = 0usize;
                 if *p == b'*' {
-                    let v = args.next() as i32;
+                    let v = args.int(32) as i32;
                     p = p.add(1);
                     spec.precision = usize::try_from(v).ok();
                 } else {
@@ -384,7 +419,8 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
                     spec.precision = Some(precision);
                 }
             }
-            // Size: 64-bit (ll, I64, I, z, j, t), 32-bit (l, I32), 16 (h), 8 (hh).
+            // Size: 64-bit (ll, I64, j), pointer-sized (I, z, t), 32-bit (l, I32),
+            // 16 (h), 8 (hh).
             let mut size = 32;
             let mut wide = false;
             match *p {
@@ -411,8 +447,12 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
                 b'I' if *p.add(1) == b'3' && *p.add(2) == b'2' => {
                     p = p.add(3);
                 }
-                b'I' | b'z' | b'j' | b't' => {
+                b'j' => {
                     size = 64;
+                    p = p.add(1);
+                }
+                b'I' | b'z' | b't' => {
+                    size = 8 * POINTER as u32;
                     p = p.add(1);
                 }
                 b'L' => p = p.add(1),
@@ -439,23 +479,23 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
             };
             match conv {
                 b'd' | b'i' => {
-                    let v = sign_extend(args.next());
+                    let v = sign_extend(args.int(size));
                     integer(out, &spec, v.unsigned_abs(), v < 0, 10, false, conv);
                 }
-                b'u' => integer(out, &spec, truncate(args.next()), false, 10, false, conv),
-                b'o' => integer(out, &spec, truncate(args.next()), false, 8, false, conv),
-                b'x' | b'X' => integer(out, &spec, truncate(args.next()), false, 16, conv == b'X', conv),
+                b'u' => integer(out, &spec, truncate(args.int(size)), false, 10, false, conv),
+                b'o' => integer(out, &spec, truncate(args.int(size)), false, 8, false, conv),
+                b'x' | b'X' => integer(out, &spec, truncate(args.int(size)), false, 16, conv == b'X', conv),
                 b'p' => {
-                    let spec = Spec { precision: Some(16), ..spec };
-                    integer(out, &spec, args.next(), false, 16, true, b'p');
+                    let spec = Spec { precision: Some(2 * POINTER), ..spec };
+                    integer(out, &spec, args.pointer(), false, 16, true, b'p');
                 }
                 b'c' | b'C' => {
-                    let c = args.next();
+                    let c = args.int(32);
                     let byte = if (conv == b'C' || wide) && c >= 0x80 { b'?' } else { c as u8 };
                     emit(out, &spec, b"", &[byte], false);
                 }
                 b's' | b'S' => {
-                    let ptr = args.next();
+                    let ptr = args.pointer();
                     let limit = spec.precision.unwrap_or(usize::MAX);
                     let mut body = [0u8; 256];
                     if conv == b'S' || wide {
@@ -496,11 +536,11 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u64) {
                         emit(out, &spec, b"", core::slice::from_raw_parts(s, n), false);
                     }
                 }
-                b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => float(out, &spec, f64::from_bits(args.next()), conv),
+                b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => float(out, &spec, f64::from_bits(args.double()), conv),
                 b'%' => out.put(b"%"),
                 b'n' => {
                     not_implemented("msvcrt printf %n");
-                    let _ = args.next();
+                    let _ = args.pointer();
                 }
                 _ => {
                     not_implemented("msvcrt printf conversion");

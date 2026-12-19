@@ -52,6 +52,18 @@ pub static mut _commode: i32 = 0;
 #[unsafe(no_mangle)]
 pub static mut _fmode: i32 = 0;
 
+/// Where `_commode` and `_fmode` live, for 32-bit programs, which find them
+/// through these instead of importing the data.
+#[unsafe(no_mangle)]
+pub extern "C" fn __p__commode() -> *mut i32 {
+    &raw mut _commode
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __p__fmode() -> *mut i32 {
+    &raw mut _fmode
+}
+
 #[unsafe(no_mangle)]
 pub static mut __initenv: *mut *mut u8 = ptr::null_mut();
 

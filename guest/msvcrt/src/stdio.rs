@@ -340,6 +340,10 @@ const IONBF: i32 = 4;
 /// msvcrt's `_iobuf`. `_flag`, `_file`, `_base` and `_bufsiz` hold what their names
 /// say; Bathyal keeps its buffer positions where `_ptr` is and the ungetc character
 /// in `_charbuf`.
+///
+/// `_cnt` stays 0, so the `_fgetc_nolock` and `_fputc_nolock` macros of MinGW's
+/// header, which read `_ptr` as a pointer, fall through to `_filbuf` and `_flsbuf`.
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[allow(clippy::upper_case_acronyms)] // C's name for it.
 pub struct FILE {
@@ -361,20 +365,56 @@ pub struct FILE {
     _tmpfname: *mut u8,
 }
 
+/// The 32-bit `_iobuf`: `_ptr` is 4 bytes, so the end of the buffered data (`len`)
+/// lives in `_tmpfname`'s place, which only msvcrt itself reads.
+#[cfg(target_arch = "x86")]
+#[repr(C)]
+#[allow(clippy::upper_case_acronyms)] // C's name for it.
+pub struct FILE {
+    /// In `_ptr`.
+    pos: u32,
+    _cnt: i32,
+    /// `_base`.
+    buf: *mut u8,
+    /// `_flag`.
+    flags: u32,
+    /// `_file`.
+    fd: i32,
+    /// `_charbuf`: a character pushed back by ungetc, or -1.
+    ungot: i32,
+    /// `_bufsiz`.
+    cap: u32,
+    /// In `_tmpfname`.
+    len: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
 const _: () = assert!(size_of::<FILE>() == 48);
+#[cfg(target_arch = "x86_64")]
 const _: () = assert!(core::mem::offset_of!(FILE, flags) == 0x18 && core::mem::offset_of!(FILE, fd) == 0x1C);
+#[cfg(target_arch = "x86")]
+const _: () = assert!(size_of::<FILE>() == 32);
+#[cfg(target_arch = "x86")]
+const _: () = assert!(core::mem::offset_of!(FILE, flags) == 0x0C && core::mem::offset_of!(FILE, fd) == 0x10);
 
 /// msvcrt's _IOB_ENTRIES.
 const MAX_STREAMS: usize = 20;
+#[cfg(target_arch = "x86_64")]
 const EMPTY: FILE = FILE { pos: 0, len: 0, _cnt: 0, _pad: 0, buf: ptr::null_mut(), flags: 0, fd: -1, ungot: -1, cap: 0, _tmpfname: ptr::null_mut() };
-/// `_iob`: stdin, stdout and stderr, then streams fopen opens.
-static mut IOB: [FILE; MAX_STREAMS] = [EMPTY; MAX_STREAMS];
+#[cfg(target_arch = "x86")]
+const EMPTY: FILE = FILE { pos: 0, _cnt: 0, buf: ptr::null_mut(), flags: 0, fd: -1, ungot: -1, cap: 0, len: 0 };
+/// `_iob`: stdin, stdout and stderr, then streams fopen opens. Exported as data:
+/// 32-bit MinGW programs index it directly (`__acrt_iob_func` in libmsvcrt.a), so
+/// [`stream`] finishes its setup when handed one of its entries.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+static mut _iob: [FILE; MAX_STREAMS] = [EMPTY; MAX_STREAMS];
 static IOB_READY: AtomicBool = AtomicBool::new(false);
 
 fn iob() -> *mut FILE {
     // SAFETY: setup runs once under OPEN_LOCK.
     unsafe {
-        let iob = (&raw mut IOB).cast::<FILE>();
+        let iob = (&raw mut _iob).cast::<FILE>();
         if !IOB_READY.load(Ordering::Acquire) {
             let _open = Held::new(OPEN_LOCK);
             if IOB_READY.load(Ordering::Relaxed) {
@@ -403,6 +443,10 @@ pub extern "C" fn __iob_func() -> *mut FILE {
 /// # Safety
 /// `f` must be a stream from this runtime.
 unsafe fn stream<'a>(f: *mut FILE) -> Option<&'a mut FILE> {
+    let first = (&raw mut _iob).cast::<FILE>();
+    if !IOB_READY.load(Ordering::Acquire) && (first..first.wrapping_add(MAX_STREAMS)).contains(&f) {
+        iob();
+    }
     // SAFETY: caller contract.
     let s = unsafe { f.as_mut()? };
     if s.flags & S_OPEN == 0 {
@@ -996,6 +1040,7 @@ pub extern "C" fn fputws(_text: *const u16, _f: *mut FILE) -> i32 {
 /// fprintf(stream, format, ...): spill the register arguments into their home
 /// slots so all variadic arguments sit in memory in order, then call vfprintf with
 /// a va_list pointing at the first.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 #[unsafe(naked)]
 pub extern "C" fn fprintf() {
@@ -1011,10 +1056,28 @@ pub extern "C" fn fprintf() {
     )
 }
 
+/// fprintf(stream, format, ...): cdecl arguments are already in memory in order,
+/// so the va_list is the address after `format`.
+#[cfg(target_arch = "x86")]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub extern "C" fn fprintf() {
+    core::arch::naked_asm!(
+        "lea eax, [esp + 12]",
+        "push eax",
+        "push dword ptr [esp + 12]",
+        "push dword ptr [esp + 12]",
+        "call {vfprintf}",
+        "add esp, 12",
+        "ret",
+        vfprintf = sym vfprintf,
+    )
+}
+
 /// # Safety
 /// `format` must be NUL-terminated and `args` hold the arguments it names.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vfprintf(f: *mut FILE, format: *const u8, args: *const u64) -> i32 {
+pub unsafe extern "C" fn vfprintf(f: *mut FILE, format: *const u8, args: *const u8) -> i32 {
     let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return -1 };
@@ -1051,8 +1114,9 @@ pub unsafe fn report_assertion(expression: *const u8, file: *const u8, line: u32
     unsafe {
         let s = &mut *err;
         let mut out = StreamOut { stream: s, count: 0, failed: false };
-        let args = [expression as u64, file as u64, u64::from(line)];
-        crate::printf::format(&mut out, c"Assertion failed: %s, file %s, line %u\n".as_ptr().cast(), args.as_ptr());
+        // A va_list: one pointer-sized slot per argument, on both machines.
+        let args = [expression as usize, file as usize, line as usize];
+        crate::printf::format(&mut out, c"Assertion failed: %s, file %s, line %u\n".as_ptr().cast(), args.as_ptr().cast());
         flush_stream(out.stream);
     }
 }
