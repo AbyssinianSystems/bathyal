@@ -1,0 +1,18 @@
+argc >= 1: yes
+argv[argc] is null: yes
+argv[0] non-empty: yes
+malloc(100): non-null
+strlen after memset 99: 99
+malloc 16-byte aligned: yes
+calloc(64, 4) zeroed: yes
+calloc overflow: null
+malloc(0): non-null
+memmove forward overlap: aabcdf
+memmove backward overlap: bcdeef
+memcmp abc/abd, abc/abc, abd/abc: -1 0 1
+memcmp high bytes \x80 vs \x01: 1
+strncmp abcd/abce n=3, n=4, abc/abcd n=4, a/b n=0: 0 -1 -1 0
+strncmp high bytes \x80 vs \x01: 1
+main returns 7
+atexit: registered second, runs first
+atexit: registered first, runs last
