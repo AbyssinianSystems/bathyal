@@ -12,9 +12,11 @@
 //! a 32-bit pointer is also a valid 64-bit one.
 
 use core::arch::naked_asm;
-use core::mem::{size_of, zeroed};
+use core::mem::{offset_of, size_of, zeroed, MaybeUninit};
 
 use windows_sys::Wdk::Foundation::{OBJECT_ATTRIBUTES, OBJECT_ATTRIBUTES64};
+use windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION;
+use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION32, MEMORY_BASIC_INFORMATION64};
 use windows_sys::Wdk::System::SystemServices::IO_STATUS_BLOCK64;
 use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_NOT_IMPLEMENTED, UNICODE_STRING};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -40,7 +42,34 @@ pub mod kind {
     /// Not converted yet: the call logs STATUS_NOT_IMPLEMENTED if the argument is
     /// not null.
     pub const UNSUPPORTED: u8 = 7;
+    /// NtQueryVirtualMemory's buffer: the information class is the argument before,
+    /// the buffer length the one after. MemoryBasicInformation only.
+    pub const MEMORY_INFO: u8 = 8;
+    /// NtSetInformationFile's buffer: its length is the argument after, the class
+    /// two after. FileRenameInformation and FileLinkInformation are widened; other
+    /// classes Bathyal sets have one layout at both sizes.
+    pub const SET_FILE_INFO: u8 = 9;
 }
+
+/// `FileRenameInformation` and `FileLinkInformation`: both take the
+/// FILE_RENAME_INFORMATION layout.
+const FILE_RENAME_INFORMATION_CLASS: u32 = 10;
+const FILE_LINK_INFORMATION_CLASS: u32 = 11;
+
+/// FILE_RENAME_INFORMATION in the 64-bit layout, which windows-sys gives only for
+/// the target being built: the flags union, then RootDirectory (a handle, so 8 bytes
+/// at offset 8), FileNameLength, FileName. The asserts tie the field order to the
+/// native x86 type, where each field is 4 bytes.
+const RENAME64_ROOT: usize = 8;
+const RENAME64_LENGTH: usize = 16;
+const RENAME64_NAME: usize = 20;
+const _: () = assert!(
+    offset_of!(FILE_RENAME_INFORMATION, RootDirectory) == 4
+        && offset_of!(FILE_RENAME_INFORMATION, FileNameLength) == 8
+        && offset_of!(FILE_RENAME_INFORMATION, FileName) == 12
+);
+/// Room for the 64-bit header and the longest NT path, 32767 UTF-16 units.
+const RENAME64_WORDS: usize = (RENAME64_NAME + 2 * 32767).div_ceil(8);
 
 /// Most arguments any call takes.
 const MAX_ARGS: usize = 12;
@@ -67,6 +96,7 @@ struct Scratch {
     object_name: STRING64,
     unicode: STRING64,
     handles: [u64; MAX_HANDLES],
+    memory: MEMORY_BASIC_INFORMATION64,
 }
 
 fn widen_string(s: &UNICODE_STRING) -> STRING64 {
@@ -148,6 +178,54 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
             _ => u64::from(a),
         };
     }
+    // Buffers whose conversion depends on neighbouring arguments. The rename buffer
+    // is large and only its header and name are written, so it is not zeroed.
+    let mut rename = MaybeUninit::<[u64; RENAME64_WORDS]>::uninit();
+    for (i, &k) in kinds.iter().enumerate() {
+        let p = args[i] as usize;
+        if p == 0 {
+            continue;
+        }
+        match k {
+            kind::MEMORY_INFO => {
+                if args[i - 1] != 0 {
+                    return not_implemented("NtQueryVirtualMemory information class (WoW64)");
+                }
+                s.args[i] = &s.memory as *const MEMORY_BASIC_INFORMATION64 as u64;
+                if args[i + 1] as usize >= size_of::<MEMORY_BASIC_INFORMATION32>() {
+                    s.args[i + 1] = size_of::<MEMORY_BASIC_INFORMATION64>() as u64;
+                }
+            }
+            kind::SET_FILE_INFO if matches!(args[i + 2], FILE_RENAME_INFORMATION_CLASS | FILE_LINK_INFORMATION_CLASS) => {
+                let length = args[i + 1] as usize;
+                let header = offset_of!(FILE_RENAME_INFORMATION, FileName);
+                if length < header {
+                    continue;
+                }
+                // SAFETY: the caller's buffer of `length` bytes, at least the header.
+                let (flags, root, name_bytes) = unsafe {
+                    let info = &*(p as *const FILE_RENAME_INFORMATION);
+                    (info.Anonymous.Flags, info.RootDirectory as usize as u32, info.FileNameLength as usize)
+                };
+                let name_bytes = name_bytes.min(length - header);
+                if RENAME64_NAME + name_bytes > 8 * RENAME64_WORDS {
+                    return not_implemented("a WoW64 file name longer than NT allows");
+                }
+                let buf = rename.as_mut_ptr().cast::<u8>();
+                // SAFETY: `buf` has room for the header and the name (checked above);
+                // the name lies inside the caller's buffer.
+                unsafe {
+                    buf.cast::<u64>().write(u64::from(flags));
+                    buf.add(RENAME64_ROOT).cast::<u64>().write(sign_extend(root));
+                    buf.add(RENAME64_LENGTH).cast::<u32>().write(name_bytes as u32);
+                    core::ptr::copy_nonoverlapping((p + header) as *const u8, buf.add(RENAME64_NAME), name_bytes);
+                }
+                s.args[i] = buf as u64;
+                s.args[i + 1] = (RENAME64_NAME + name_bytes) as u64;
+            }
+            _ => {}
+        }
+    }
     // SAFETY: the arguments are in the 64-bit ABI.
     let status = unsafe { trap(number, s.args.as_ptr()) };
     for (i, (&k, &a)) in kinds.iter().zip(args).enumerate() {
@@ -159,6 +237,24 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
             // SAFETY: the caller's pointer-sized value; Bathyal keeps 32-bit
             // processes below 4 GB, so the result fits.
             kind::POINTER_SIZED => unsafe { *(p as *mut u32) = s.pointer_sized[i] as u32 },
+            kind::MEMORY_INFO if status >= 0 && args[i + 1] as usize >= size_of::<MEMORY_BASIC_INFORMATION32>() => {
+                let m = &s.memory;
+                let narrow = MEMORY_BASIC_INFORMATION32 {
+                    BaseAddress: m.BaseAddress as u32,
+                    AllocationBase: m.AllocationBase as u32,
+                    AllocationProtect: m.AllocationProtect,
+                    RegionSize: m.RegionSize as u32,
+                    State: m.State,
+                    Protect: m.Protect,
+                    Type: m.Type,
+                };
+                // SAFETY: the caller's buffer, large enough (checked above).
+                unsafe { (p as *mut MEMORY_BASIC_INFORMATION32).write_unaligned(narrow) };
+                // The returned length, copied back after this, is the 32-bit size.
+                if kinds.get(i + 2) == Some(&kind::POINTER_SIZED) && s.pointer_sized[i + 2] != 0 {
+                    s.pointer_sized[i + 2] = size_of::<MEMORY_BASIC_INFORMATION32>() as u64;
+                }
+            }
             kind::IO_STATUS => {
                 // SAFETY: the union's status member is what Bathyal writes.
                 let status = unsafe { s.io_status.Anonymous.Status };
@@ -231,7 +327,7 @@ wow64_calls! {
     NtAllocateVirtualMemory = abi::NT_ALLOCATE_VIRTUAL_MEMORY, [HANDLE, POINTER_SIZED, VALUE, POINTER_SIZED, VALUE, VALUE];
     NtFreeVirtualMemory = abi::NT_FREE_VIRTUAL_MEMORY, [HANDLE, POINTER_SIZED, POINTER_SIZED, VALUE];
     NtProtectVirtualMemory = abi::NT_PROTECT_VIRTUAL_MEMORY, [HANDLE, POINTER_SIZED, POINTER_SIZED, VALUE, VALUE];
-    NtQueryVirtualMemory = abi::NT_QUERY_VIRTUAL_MEMORY, [HANDLE, VALUE, VALUE, UNSUPPORTED, VALUE, POINTER_SIZED];
+    NtQueryVirtualMemory = abi::NT_QUERY_VIRTUAL_MEMORY, [HANDLE, VALUE, VALUE, MEMORY_INFO, VALUE, POINTER_SIZED];
     NtContinue = abi::NT_CONTINUE, [UNSUPPORTED, VALUE];
     NtRaiseException = abi::NT_RAISE_EXCEPTION, [UNSUPPORTED, UNSUPPORTED, VALUE];
     NtTerminateThread = abi::NT_TERMINATE_THREAD, [HANDLE, VALUE];
@@ -251,7 +347,7 @@ wow64_calls! {
     NtOpenFile = abi::NT_OPEN_FILE, [POINTER_SIZED, VALUE, OBJECT_ATTRIBUTES, IO_STATUS, VALUE, VALUE];
     NtReadFile = abi::NT_READ_FILE, [HANDLE, HANDLE, VALUE, VALUE, IO_STATUS, VALUE, VALUE, VALUE, VALUE];
     NtQueryInformationFile = abi::NT_QUERY_INFORMATION_FILE, [HANDLE, IO_STATUS, VALUE, VALUE, VALUE];
-    NtSetInformationFile = abi::NT_SET_INFORMATION_FILE, [HANDLE, IO_STATUS, VALUE, VALUE, VALUE];
+    NtSetInformationFile = abi::NT_SET_INFORMATION_FILE, [HANDLE, IO_STATUS, SET_FILE_INFO, VALUE, VALUE];
     NtQueryDirectoryFile = abi::NT_QUERY_DIRECTORY_FILE, [HANDLE, HANDLE, VALUE, VALUE, IO_STATUS, VALUE, VALUE, VALUE, VALUE, UNICODE_STRING, VALUE];
     NtDeleteFile = abi::NT_DELETE_FILE, [OBJECT_ATTRIBUTES];
     NtQuerySystemTime = abi::NT_QUERY_SYSTEM_TIME, [VALUE];
