@@ -262,3 +262,5 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/window_keys.32.stdout` | Captured on Windows 11 from tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |
 | `scripts/check-licensing.sh` | Original |
 | `deny.toml` | Original |
+| `scripts/check-guest-links.sh` | Original |
+| `scripts/link-with-map.sh` | Original |
