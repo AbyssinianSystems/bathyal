@@ -49,5 +49,5 @@ The M1 to M3 test programs, built with `i686-w64-mingw32-gcc`, produce the same 
 
 ## Open questions
 
-- Syscall User Dispatch intercepting `int 0x80` from compatibility mode: confirmed on WSL2's 6.6 kernel on 2026-12-19, with a native probe that far-returns to CS `0x23` and gets SIGSYS with the call number in `eax`. Not yet seen on the CI runner.
+- Syscall User Dispatch intercepting `int 0x80` from compatibility mode: confirmed on WSL2's 6.6 kernel on 2026-12-19, with a native probe that far-returns to CS `0x23` and gets SIGSYS with the call number in `eax`, and confirmed on the CI runner (32-bit `hello`, CRT tests and `sqlite` pass in CI; see [#5](https://github.com/AbyssinianSystems/bathyal/issues/5)).
 - Test naming, settled: `scripts/build-tests.sh` builds `build/tests/NAME.32.exe` beside `NAME.exe`, and expected output is `tests/expected/NAME.32.*`, captured on Windows separately. `// bathyal-skip-32: REASON` skips the 32-bit build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
