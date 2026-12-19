@@ -14,6 +14,7 @@ pub mod abi;
 mod exception;
 mod handles;
 mod loader;
+mod objects;
 mod pe;
 mod process;
 mod sync;

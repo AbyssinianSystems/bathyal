@@ -15,15 +15,15 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::slice;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use core::ptr;
 
 use platform::{GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
 use windows_sys::Win32::Foundation::{
     NTSTATUS, STATUS_DATATYPE_MISALIGNMENT, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE,
-    STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_OBJECT_TYPE_MISMATCH,
-    STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION, STATUS_WAIT_0,
+    STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_MUTANT_NOT_OWNED,
+    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -32,6 +32,7 @@ use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 use crate::abi;
 use crate::exception;
 use crate::handles::{Handles, Object, CURRENT_PROCESS};
+use crate::objects::{self, Event, Mutant, Semaphore};
 use crate::sync::Lock;
 use crate::thread::{self, Thread, TlsTemplate};
 use crate::vm::AddressSpace;
@@ -58,11 +59,163 @@ pub struct Nt<P: Platform + 'static> {
     threads: BTreeMap<u64, Arc<Thread>>,
     next_thread_id: u64,
     setup: ThreadSetup,
+    /// Bumped after every change that could satisfy a wait; waiters block on it.
+    generation: Arc<AtomicU32>,
 }
 
 impl<P: Platform> Nt<P> {
     pub fn new(platform: &'static P, handles: Handles, vm: AddressSpace) -> Self {
-        Self { platform, handles, vm, dispatcher: 0, threads: BTreeMap::new(), next_thread_id: thread::MAIN_THREAD_ID, setup: ThreadSetup::default() }
+        Self {
+            platform,
+            handles,
+            vm,
+            dispatcher: 0,
+            threads: BTreeMap::new(),
+            next_thread_id: thread::MAIN_THREAD_ID,
+            setup: ThreadSetup::default(),
+            generation: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// Wake every waiter to recheck its objects.
+    fn signal(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        self.platform.wake(&self.generation, u32::MAX);
+    }
+
+    /// The calling thread's id, or 0 outside any known thread.
+    fn current_id(&self) -> u64 {
+        self.current_thread().map_or(0, |t| t.id)
+    }
+
+    /// Try to satisfy a wait for the calling thread.
+    fn try_wait(&self, objects: &[Object], all: bool) -> Option<NTSTATUS> {
+        let alive = |id: u64| self.threads.values().any(|t| t.id == id);
+        objects::try_wait(objects, all, self.current_id(), &alive)
+    }
+
+    /// Insert a new object's handle at a guest pointer.
+    fn new_handle(&mut self, out: u64, object: Object) -> Result<(), NTSTATUS> {
+        if out == 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        let handle = self.handles.insert(object);
+        // SAFETY: guest pointer; see the module note on validation.
+        unsafe { *(out as *mut u64) = handle };
+        Ok(())
+    }
+
+    /// Unnamed objects only, so far: object attributes are refused.
+    fn check_attributes(&self, call: &str, attributes: u64) -> Result<(), NTSTATUS> {
+        if attributes != 0 {
+            return Err(self.not_implemented(format_args!("{call} with object attributes")));
+        }
+        Ok(())
+    }
+
+    /// NtCreateEvent(*EventHandle, DesiredAccess, ObjectAttributes, EventType,
+    /// InitialState). EventType 0 is a notification (manual reset) event, 1 a
+    /// synchronization (auto reset) event.
+    fn create_event(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        self.check_attributes("NtCreateEvent", f.arg(2))?;
+        let manual = match f.arg(3) {
+            0 => true,
+            1 => false,
+            _ => return Err(STATUS_INVALID_PARAMETER),
+        };
+        self.new_handle(f.arg(0), Object::Event(Event::new(manual, f.arg(4) as u8 != 0)))
+    }
+
+    fn event(&self, handle: u64) -> Result<Arc<Event>, NTSTATUS> {
+        match self.handles.get(handle) {
+            Some(Object::Event(e)) => Ok(e),
+            Some(_) => Err(STATUS_OBJECT_TYPE_MISMATCH),
+            None => Err(STATUS_INVALID_HANDLE),
+        }
+    }
+
+    /// NtSetEvent(EventHandle, *PreviousState) and NtResetEvent(EventHandle,
+    /// *PreviousState).
+    fn set_event(&mut self, f: &dyn SyscallFrame, signaled: bool) -> Result<(), NTSTATUS> {
+        let event = self.event(f.arg(0))?;
+        let previous = event.signaled.swap(signaled, Ordering::Relaxed);
+        if f.arg(1) != 0 {
+            // SAFETY: guest pointer; see the module note on validation.
+            unsafe { *(f.arg(1) as *mut i32) = i32::from(previous) };
+        }
+        if signaled {
+            self.signal();
+        }
+        Ok(())
+    }
+
+    /// NtCreateMutant(*MutantHandle, DesiredAccess, ObjectAttributes, InitialOwner)
+    fn create_mutant(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        self.check_attributes("NtCreateMutant", f.arg(2))?;
+        let owned = f.arg(3) as u8 != 0;
+        let mutant = Mutant {
+            owner: AtomicU64::new(if owned { self.current_id() } else { 0 }),
+            recursion: AtomicU32::new(u32::from(owned)),
+        };
+        self.new_handle(f.arg(0), Object::Mutant(Arc::new(mutant)))
+    }
+
+    /// NtReleaseMutant(MutantHandle, *PreviousCount). The previous count is reported
+    /// as Windows' mutant count: 1 when free, minus the recursion when owned.
+    fn release_mutant(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let mutant = match self.handles.get(f.arg(0)) {
+            Some(Object::Mutant(m)) => m,
+            Some(_) => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+            None => return Err(STATUS_INVALID_HANDLE),
+        };
+        if mutant.owner.load(Ordering::Relaxed) != self.current_id() {
+            return Err(STATUS_MUTANT_NOT_OWNED);
+        }
+        let recursion = mutant.recursion.fetch_sub(1, Ordering::Relaxed);
+        if f.arg(1) != 0 {
+            // SAFETY: guest pointer; see the module note on validation.
+            unsafe { *(f.arg(1) as *mut i32) = 1 - recursion as i32 };
+        }
+        if recursion == 1 {
+            mutant.owner.store(0, Ordering::Relaxed);
+            self.signal();
+        }
+        Ok(())
+    }
+
+    /// NtCreateSemaphore(*SemaphoreHandle, DesiredAccess, ObjectAttributes,
+    /// InitialCount, MaximumCount)
+    fn create_semaphore(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        self.check_attributes("NtCreateSemaphore", f.arg(2))?;
+        let (initial, maximum) = (f.arg(3) as i32, f.arg(4) as i32);
+        if maximum <= 0 || initial < 0 || initial > maximum {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        self.new_handle(f.arg(0), Object::Semaphore(Arc::new(Semaphore { count: AtomicI32::new(initial), maximum })))
+    }
+
+    /// NtReleaseSemaphore(SemaphoreHandle, ReleaseCount, *PreviousCount)
+    fn release_semaphore(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let semaphore = match self.handles.get(f.arg(0)) {
+            Some(Object::Semaphore(s)) => s,
+            Some(_) => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+            None => return Err(STATUS_INVALID_HANDLE),
+        };
+        let release = f.arg(1) as i32;
+        if release <= 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        let count = semaphore.count.load(Ordering::Relaxed);
+        if count.checked_add(release).is_none_or(|n| n > semaphore.maximum) {
+            return Err(STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+        }
+        semaphore.count.store(count + release, Ordering::Relaxed);
+        if f.arg(2) != 0 {
+            // SAFETY: guest pointer; see the module note on validation.
+            unsafe { *(f.arg(2) as *mut i32) = count };
+        }
+        self.signal();
+        Ok(())
     }
 
     pub fn set_exception_dispatcher(&mut self, dispatcher: u64) {
@@ -144,7 +297,7 @@ impl<P: Platform> Nt<P> {
             self.platform.exit(status);
         }
         thread.end(self.platform, &mut self.vm, status);
-        self.platform.wake(&thread.ended, u32::MAX);
+        self.signal();
         f.end_thread();
         STATUS_SUCCESS
     }
@@ -429,6 +582,13 @@ impl<P: Platform> Nt<P> {
             abi::NT_CLOSE => self.close(f.arg(0)),
             abi::NT_QUERY_INFORMATION_THREAD => status(self.query_information_thread(f)),
             abi::NT_BATHYAL_CREATE_THREAD => status(self.create_thread(f)),
+            abi::NT_CREATE_EVENT => status(self.create_event(f)),
+            abi::NT_SET_EVENT => status(self.set_event(f, true)),
+            abi::NT_RESET_EVENT => status(self.set_event(f, false)),
+            abi::NT_CREATE_MUTANT => status(self.create_mutant(f)),
+            abi::NT_RELEASE_MUTANT => status(self.release_mutant(f)),
+            abi::NT_CREATE_SEMAPHORE => status(self.create_semaphore(f)),
+            abi::NT_RELEASE_SEMAPHORE => status(self.release_semaphore(f)),
             abi::NT_BATHYAL_NOT_IMPLEMENTED => self.guest_not_implemented(f.arg(0), f.arg(1) as usize),
             n => self.not_implemented(format_args!("system call {n:#x}")),
         }
@@ -440,11 +600,13 @@ impl<P: Platform> Nt<P> {
 pub struct Shared<P: Platform + 'static> {
     platform: &'static P,
     nt: Lock<Nt<P>>,
+    /// The process state's wait generation (see `Nt::signal`).
+    generation: Arc<AtomicU32>,
 }
 
 impl<P: Platform> Shared<P> {
     pub fn new(platform: &'static P, nt: Nt<P>) -> Self {
-        Self { platform, nt: Lock::new(nt) }
+        Self { platform, generation: nt.generation.clone(), nt: Lock::new(nt) }
     }
 
     fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
@@ -477,30 +639,55 @@ impl<P: Platform> Shared<P> {
         }
     }
 
-    /// NtWaitForSingleObject(Handle, Alertable, *Timeout). Threads are the only
-    /// waitable objects so far. Alertable waits behave as plain ones: Bathyal queues
-    /// no APCs yet.
-    fn wait_for_single_object(&self, f: &dyn SyscallFrame) -> NTSTATUS {
-        let (handle, timeout) = (f.arg(0), f.arg(2));
-        let object = self.nt.lock(self.platform).handles.get(handle);
-        let thread = match object {
-            Some(Object::Thread(t)) => t,
-            Some(Object::Std(_)) => return self.not_implemented(format_args!("NtWaitForSingleObject on a standard stream")),
-            None => return STATUS_INVALID_HANDLE,
-        };
+    /// Wait for any or all of `handles`. Alertable waits behave as plain ones:
+    /// Bathyal queues no APCs yet.
+    fn wait(&self, handles: &[u64], all: bool, timeout: u64) -> NTSTATUS {
+        let mut objects = Vec::with_capacity(handles.len());
+        {
+            let nt = self.nt.lock(self.platform);
+            for &h in handles {
+                match nt.handles.get(h) {
+                    Some(Object::Std(_)) => return self.not_implemented(format_args!("waiting on a standard stream")),
+                    Some(o) => objects.push(o),
+                    None => return STATUS_INVALID_HANDLE,
+                }
+            }
+        }
         let deadline = match self.deadline(timeout) {
             Ok(d) => d,
             Err(status) => return status,
         };
         loop {
-            if thread.has_ended() {
-                return STATUS_WAIT_0;
-            }
+            let seen = {
+                let nt = self.nt.lock(self.platform);
+                if let Some(status) = nt.try_wait(&objects, all) {
+                    return status;
+                }
+                // Read under the lock: any later change bumps it before waking.
+                self.generation.load(Ordering::Acquire)
+            };
             let Some(remaining) = self.remaining(deadline) else {
                 return STATUS_TIMEOUT;
             };
-            self.platform.wait(&thread.ended, 0, remaining);
+            self.platform.wait(&self.generation, seen, remaining);
         }
+    }
+
+    /// NtWaitForSingleObject(Handle, Alertable, *Timeout)
+    fn wait_for_single_object(&self, f: &dyn SyscallFrame) -> NTSTATUS {
+        self.wait(&[f.arg(0)], false, f.arg(2))
+    }
+
+    /// NtWaitForMultipleObjects(Count, *Handles, WaitType, Alertable, *Timeout).
+    /// WaitType 0 waits for all, 1 for any.
+    fn wait_for_multiple_objects(&self, f: &dyn SyscallFrame) -> NTSTATUS {
+        let (count, handles, wait_type, timeout) = (f.arg(0) as usize, f.arg(1), f.arg(2), f.arg(4));
+        if count == 0 || count > abi::MAXIMUM_WAIT_OBJECTS || handles == 0 || wait_type > 1 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        // SAFETY: guest array of `count` handles; see the module note on validation.
+        let list: Vec<u64> = unsafe { slice::from_raw_parts(handles as *const u64, count) }.to_vec();
+        self.wait(&list, wait_type == 0, timeout)
     }
 
     /// NtDelayExecution(Alertable, *DelayInterval). A zero interval gives up the
@@ -564,6 +751,7 @@ impl<P: Platform> GuestHandler for Shared<P> {
     fn syscall(&self, f: &mut dyn SyscallFrame) -> u64 {
         let status = match f.number() {
             abi::NT_WAIT_FOR_SINGLE_OBJECT => self.wait_for_single_object(f),
+            abi::NT_WAIT_FOR_MULTIPLE_OBJECTS => self.wait_for_multiple_objects(f),
             abi::NT_DELAY_EXECUTION => self.delay_execution(f),
             abi::NT_BATHYAL_WAIT_ON_ADDRESS => self.wait_on_address(f),
             abi::NT_BATHYAL_WAKE_ADDRESS => self.wake_address(f),

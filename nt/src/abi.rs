@@ -22,6 +22,18 @@ pub const NT_WAIT_FOR_SINGLE_OBJECT: u32 = 0x000B;
 pub const NT_CLOSE: u32 = 0x000C;
 pub const NT_QUERY_INFORMATION_THREAD: u32 = 0x000D;
 pub const NT_DELAY_EXECUTION: u32 = 0x000E;
+pub const NT_CREATE_EVENT: u32 = 0x000F;
+pub const NT_SET_EVENT: u32 = 0x0010;
+pub const NT_RESET_EVENT: u32 = 0x0011;
+pub const NT_CREATE_MUTANT: u32 = 0x0012;
+pub const NT_RELEASE_MUTANT: u32 = 0x0013;
+pub const NT_CREATE_SEMAPHORE: u32 = 0x0014;
+pub const NT_RELEASE_SEMAPHORE: u32 = 0x0015;
+pub const NT_WAIT_FOR_MULTIPLE_OBJECTS: u32 = 0x0016;
+
+/// Most handles one wait takes (`MAXIMUM_WAIT_OBJECTS`, repeated here because this
+/// file has no dependencies).
+pub const MAXIMUM_WAIT_OBJECTS: usize = 64;
 
 /// Bathyal-private: create a thread in the current process. Arguments: start routine,
 /// its argument, flags (none supported yet), stack commit, stack reservation (0 for
