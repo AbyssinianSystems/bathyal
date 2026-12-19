@@ -13,6 +13,10 @@
 # Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
 # through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
+# A test whose source has a "// bathyal-pending: REASON" line is expected to fail
+# on Bathyal: in expected mode a failure prints PENDING and exits 0, and a pass
+# exits 1 so the marker gets removed.
+#
 # Environment: BATHYAL_BIN (default target/debug/bathyal).
 set -euo pipefail
 
@@ -23,7 +27,7 @@ case "${1:-}" in
     --capture) mode=capture; shift ;;
 esac
 if [ $# -ne 1 ]; then
-    sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '3,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
     exit 2
 fi
 
@@ -107,6 +111,18 @@ fi
 if ! cmp -s "$work/want.exitcode" "$work/got.exitcode"; then
     echo "exit code: $label $(cat "$work/want.exitcode"), bathyal $(cat "$work/got.exitcode")"
     status=1
+fi
+pending=""
+if [ -f "$root/tests/programs/$name.c" ]; then
+    pending=$(sed -n 's|^// bathyal-pending:[[:space:]]*||p' "$root/tests/programs/$name.c" | head -n1)
+fi
+if [ -n "$pending" ] && [ "$mode" = expected ]; then
+    if [ $status -eq 0 ]; then
+        echo "UNEXPECTED PASS $name: remove its bathyal-pending line"
+        exit 1
+    fi
+    echo "PENDING $name: $pending"
+    exit 0
 fi
 if [ $status -eq 0 ]; then
     echo "PASS $name (exit $(cat "$work/got.exitcode"))"
