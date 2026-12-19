@@ -50,6 +50,9 @@ struct Allocation {
     /// The protection given when the allocation was made.
     protect: u32,
     image: bool,
+    /// The thread whose stack, TEB or TLS this is, released when it ends; `None` for
+    /// guest allocations and images. A guest release clears it with the entry.
+    owner: Option<u64>,
     /// Per page: `RESERVED` or the committed protection.
     pages: Vec<u32>,
 }
@@ -126,7 +129,7 @@ impl AddressSpace {
     /// Record an image the loader mapped, with each page's protection.
     pub fn add_image(&mut self, base: usize, size: usize, pages: Vec<u32>) {
         debug_assert_eq!(pages.len(), size / self.page);
-        let a = Allocation { size, span: size, protect: PAGE_EXECUTE_WRITECOPY, image: true, pages };
+        let a = Allocation { size, span: size, protect: PAGE_EXECUTE_WRITECOPY, image: true, owner: None, pages };
         self.allocations.insert(base, a);
     }
 
@@ -172,7 +175,7 @@ impl AddressSpace {
         } else {
             self.map_aligned(platform, span)?
         };
-        self.allocations.insert(base, Allocation { size, span, protect, image: false, pages: vec![RESERVED; size / self.page] });
+        self.allocations.insert(base, Allocation { size, span, protect, image: false, owner: None, pages: vec![RESERVED; size / self.page] });
         if kind & MEM_COMMIT != 0 {
             self.commit(platform, base, base + size, protect)?;
         }
@@ -213,6 +216,23 @@ impl AddressSpace {
         platform.protect(start as *mut u8, end - start, host_protection(protect)).map_err(|_| STATUS_NO_MEMORY)?;
         a.pages[(start - base) / page..(end - base) / page].fill(protect);
         Ok(())
+    }
+
+    /// Mark the allocation at `base` as thread `owner`'s, for [`Self::release_owned`].
+    pub fn set_owner(&mut self, base: usize, owner: u64) {
+        if let Some(a) = self.allocations.get_mut(&base) {
+            a.owner = Some(owner);
+        }
+    }
+
+    /// Release the allocation at `base` if thread `owner` still owns it. If the
+    /// guest released it (and perhaps allocated something new at the same address),
+    /// nothing happens and the result is `Ok(false)`.
+    pub fn release_owned<P: Platform>(&mut self, platform: &P, base: usize, owner: u64) -> Result<bool, NTSTATUS> {
+        match self.allocations.get(&base) {
+            Some(a) if a.owner == Some(owner) => self.free(platform, base, 0, MEM_RELEASE).map(|_| true),
+            _ => Ok(false),
+        }
     }
 
     /// NtFreeVirtualMemory: decommit a range, or release a whole allocation.
@@ -417,6 +437,24 @@ mod tests {
         assert_eq!(vm.free(p, r, usize::MAX, MEM_DECOMMIT), Err(STATUS_INVALID_PARAMETER));
         assert_eq!(p.protects.borrow().len(), protects);
         assert_eq!(vm.query(r).unwrap().State, MEM_COMMIT);
+    }
+
+    #[test]
+    fn owned_regions_are_released_only_while_still_owned() {
+        let (mut vm, p) = setup();
+        let (a, _) = vm.allocate(p, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        vm.set_owner(a, 7);
+        // The guest releases the thread's region itself: the thread's end skips it.
+        vm.free(p, a, 0, MEM_RELEASE).unwrap();
+        assert_eq!(vm.release_owned(p, a, 7), Ok(false));
+        // A guest allocation (owned by no thread) is never released for a thread.
+        let (b, _) = vm.allocate(p, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        assert_eq!(vm.release_owned(p, b, 7), Ok(false));
+        assert_eq!(vm.query(b).unwrap().State, MEM_COMMIT);
+        vm.set_owner(b, 7);
+        assert_eq!(vm.release_owned(p, b, 8), Ok(false));
+        assert_eq!(vm.release_owned(p, b, 7), Ok(true));
+        assert_eq!(vm.query(b).unwrap().State, MEM_FREE);
     }
 
     #[test]
