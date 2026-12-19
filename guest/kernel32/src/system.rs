@@ -11,7 +11,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_MOD_NOT_FOUND, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
 use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, PHANDLER_ROUTINE};
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::SystemInformation::PROCESSOR_ARCHITECTURE_AMD64;
@@ -128,6 +128,24 @@ pub extern "system" fn OutputDebugStringA(_text: *const u8) {}
 pub extern "system" fn FormatMessageW(_flags: u32, _source: *const c_void, _id: u32, _language: u32, _buffer: *mut u16, _size: u32, _args: *const c_void) -> u32 {
     not_implemented("kernel32.FormatMessageW");
     0
+}
+
+/// Not implemented: no module list is kept after process start. Reports
+/// ERROR_MOD_NOT_FOUND, which is the right answer for a DLL that is not loaded, as
+/// MinGW's i686 startup code asks about libgcc_s_dw2-1.dll.
+#[unsafe(no_mangle)]
+pub extern "system" fn GetModuleHandleA(_name: *const u8) -> HMODULE {
+    not_implemented("kernel32.GetModuleHandleA");
+    set_last_error(ERROR_MOD_NOT_FOUND);
+    ptr::null_mut()
+}
+
+/// As GetModuleHandleA.
+#[unsafe(no_mangle)]
+pub extern "system" fn GetModuleHandleW(_name: *const u16) -> HMODULE {
+    not_implemented("kernel32.GetModuleHandleW");
+    set_last_error(ERROR_MOD_NOT_FOUND);
+    ptr::null_mut()
 }
 
 #[unsafe(no_mangle)]
