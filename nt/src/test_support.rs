@@ -53,6 +53,8 @@ pub struct MockPlatform {
     pub fs: Mutex<std::collections::BTreeMap<String, Node>>,
     /// Open files: index is the HostFile number, value its path.
     pub open: Record<Option<String>>,
+    /// What standard input will read.
+    pub stdin: Record<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,8 +151,17 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
-    fn std_is_console(&self, _: StdStream) -> bool {
-        self.console.load(Ordering::Relaxed)
+    fn std_kind(&self, _: StdStream) -> platform::StreamKind {
+        if self.console.load(Ordering::Relaxed) { platform::StreamKind::Console } else { platform::StreamKind::Pipe }
+    }
+
+    /// Standard input holds whatever `stdin` holds, consumed as it is read.
+    fn read_std(&self, _: StdStream, buf: &mut [u8]) -> platform::Result<usize> {
+        let mut input = self.stdin.borrow_mut();
+        let n = buf.len().min(input.len());
+        buf[..n].copy_from_slice(&input[..n]);
+        input.drain(..n);
+        Ok(n)
     }
 
     fn write_std(&self, stream: StdStream, bytes: &[u8]) -> platform::Result<usize> {
@@ -198,6 +209,19 @@ impl Platform for MockPlatform {
 
     fn sleep(&self, ns: u64) {
         self.now.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    /// The Unix epoch plus the monotonic clock.
+    fn realtime_ns(&self) -> u64 {
+        self.now.load(Ordering::Relaxed)
+    }
+
+    fn processor_count(&self) -> u32 {
+        4
+    }
+
+    fn flush_file(&self, _: HostFile) -> platform::Result<()> {
+        Ok(())
     }
 
     fn open_file(&self, path: &str, _write: bool, create_new: bool, truncate: bool) -> platform::Result<HostFile> {

@@ -29,7 +29,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, StreamKind, SyscallFrame,
 };
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
@@ -498,9 +498,35 @@ impl Platform for LinuxPlatform {
         Ok(())
     }
 
-    fn std_is_console(&self, stream: StdStream) -> bool {
+    fn std_kind(&self, stream: StdStream) -> StreamKind {
         // SAFETY: isatty has no preconditions.
-        unsafe { libc::isatty(fd(stream)) == 1 }
+        if unsafe { libc::isatty(fd(stream)) } == 1 {
+            return StreamKind::Console;
+        }
+        // SAFETY: valid out pointer.
+        let mut st: libc::stat = unsafe { core::mem::zeroed() };
+        if unsafe { libc::fstat(fd(stream), &mut st) } != 0 {
+            return StreamKind::Other;
+        }
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFIFO | libc::S_IFSOCK => StreamKind::Pipe,
+            libc::S_IFREG => StreamKind::File,
+            _ => StreamKind::Other,
+        }
+    }
+
+    fn read_std(&self, stream: StdStream, buf: &mut [u8]) -> Result<usize> {
+        loop {
+            // SAFETY: the slice is valid for writes.
+            let n = unsafe { libc::read(fd(stream), buf.as_mut_ptr().cast(), buf.len()) };
+            if n >= 0 {
+                return Ok(n as usize);
+            }
+            let e = last_error();
+            if e.code != libc::EINTR {
+                return Err(e);
+            }
+        }
     }
 
     fn write_std(&self, stream: StdStream, bytes: &[u8]) -> Result<usize> {
@@ -595,6 +621,17 @@ impl Platform for LinuxPlatform {
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
     }
 
+    fn realtime_ns(&self) -> u64 {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: valid out pointer.
+        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    fn processor_count(&self) -> u32 {
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+    }
+
     fn sleep(&self, ns: u64) {
         if ns == 0 {
             // SAFETY: no preconditions.
@@ -640,6 +677,14 @@ impl Platform for LinuxPlatform {
             }
             Ok(st.st_size as u64)
         }
+    }
+
+    fn flush_file(&self, file: HostFile) -> Result<()> {
+        // SAFETY: plain fsync.
+        if unsafe { libc::fsync(file.0 as libc::c_int) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     fn set_file_size(&self, file: HostFile, size: u64) -> Result<()> {

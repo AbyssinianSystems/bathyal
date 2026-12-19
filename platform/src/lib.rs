@@ -88,6 +88,19 @@ pub enum StdStream {
     Error,
 }
 
+/// What a standard stream is connected to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKind {
+    /// An interactive terminal.
+    Console,
+    /// A pipe or socket.
+    Pipe,
+    /// A regular file.
+    File,
+    /// Anything else, such as a character device that is not a terminal.
+    Other,
+}
+
 /// Where a guest thread starts.
 #[derive(Clone, Copy, Debug)]
 pub struct GuestEntry {
@@ -208,12 +221,21 @@ pub trait Platform: Sync {
     /// address range reserved. Making it accessible again yields zeroed pages.
     fn decommit(&self, addr: *mut u8, len: usize) -> Result<()>;
 
+    /// What a standard stream is connected to.
+    fn std_kind(&self, stream: StdStream) -> StreamKind;
+
     /// Whether a standard stream is an interactive console (terminal) rather than a
     /// file or pipe.
-    fn std_is_console(&self, stream: StdStream) -> bool;
+    fn std_is_console(&self, stream: StdStream) -> bool {
+        self.std_kind(stream) == StreamKind::Console
+    }
 
     /// Write bytes to a standard stream. Returns the number of bytes written.
     fn write_std(&self, stream: StdStream, bytes: &[u8]) -> Result<usize>;
+
+    /// Read bytes from a standard stream, blocking until some arrive. Returns the
+    /// number read; 0 means end of input.
+    fn read_std(&self, stream: StdStream, buf: &mut [u8]) -> Result<usize>;
 
     /// Diagnostic log for Bathyal itself, never seen by the guest.
     fn log(&self, args: fmt::Arguments<'_>);
@@ -245,6 +267,12 @@ pub trait Platform: Sync {
     /// Sleep for `ns` nanoseconds; 0 gives up the processor once.
     fn sleep(&self, ns: u64);
 
+    /// Wall-clock time: nanoseconds since 1970-01-01 00:00:00 UTC.
+    fn realtime_ns(&self) -> u64;
+
+    /// Number of processors the process may run on.
+    fn processor_count(&self) -> u32;
+
     // Files. Paths are host paths: components joined by `/`, relative to the
     // process's working directory. Case and name rules are the backend's; the NT
     // personality applies Windows' on top.
@@ -261,6 +289,9 @@ pub trait Platform: Sync {
     fn write_at(&self, file: HostFile, offset: u64, buf: &[u8]) -> Result<usize>;
 
     fn file_size(&self, file: HostFile) -> Result<u64>;
+
+    /// Write a file's data through to its storage device.
+    fn flush_file(&self, file: HostFile) -> Result<()>;
 
     /// Extend with zeros or truncate.
     fn set_file_size(&self, file: HostFile, size: u64) -> Result<()>;
