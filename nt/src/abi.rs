@@ -70,3 +70,7 @@ pub struct StartBlock {
     pub count: u64,
     pub routines: [InitRoutine; MAX_INIT_ROUTINES],
 }
+
+/// Index into `TEB.Reserved1` of `ClientId` (TEB offset 0x40): the process id, then
+/// the thread id at the next slot.
+pub const TEB_CLIENT_ID_SLOT: usize = 8;

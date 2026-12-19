@@ -25,6 +25,11 @@ const MAX_STACK: usize = 256 * 1024 * 1024;
 /// Guest ntdll's process start routine (see `abi::StartBlock`).
 const PROCESS_START: &str = "BathyalProcessStart";
 
+/// Process and main-thread ids. Windows ids are multiples of 4; the values are
+/// otherwise arbitrary while Bathyal runs one process.
+const PROCESS_ID: u64 = 0x100;
+const MAIN_THREAD_ID: u64 = 0x104;
+
 #[derive(Debug)]
 pub enum StartError {
     Load(LoadError),
@@ -74,12 +79,35 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     let page = platform.page_size();
     let map = |len: usize, prot| platform.map(None, align_up(len, page), prot).map_err(StartError::Map);
 
-    // Process parameters: only the standard handles for now.
-    let params = map(size_of::<RTL_USER_PROCESS_PARAMETERS>(), Protection::ReadWrite)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
-    // SAFETY: fresh zeroed mapping large enough for the struct.
+    // Process parameters: standard handles, image path and command line. Until the
+    // C: drive prefix exists (M7) both are just the executable's file name, quoted
+    // in the command line if it contains a space.
+    let image_path: alloc::vec::Vec<u16> = exe_name.encode_utf16().collect();
+    let mut command_line = alloc::vec::Vec::new();
+    let quote = exe_name.contains(' ');
+    if quote {
+        command_line.push(u16::from(b'"'));
+    }
+    command_line.extend_from_slice(&image_path);
+    if quote {
+        command_line.push(u16::from(b'"'));
+    }
+    let params_size = size_of::<RTL_USER_PROCESS_PARAMETERS>();
+    let strings_size = 2 * (image_path.len() + command_line.len() + 2);
+    let params = map(params_size + strings_size, Protection::ReadWrite)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
+    // SAFETY: fresh zeroed mapping with room for the struct and both strings, each
+    // followed by a NUL (already zero).
     unsafe {
         for (i, h) in std_handles.iter().enumerate() {
             (*params).Reserved2[abi::PARAMS_STD_HANDLE_SLOT + i] = *h as *mut _;
+        }
+        let mut cursor = params.cast::<u8>().add(params_size).cast::<u16>();
+        for (field, text) in [(&mut (*params).ImagePathName, &image_path), (&mut (*params).CommandLine, &command_line)] {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), cursor, text.len());
+            field.Buffer = cursor;
+            field.Length = (2 * text.len()) as u16;
+            field.MaximumLength = field.Length + 2;
+            cursor = cursor.add(text.len() + 1);
         }
     }
 
@@ -103,6 +131,8 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         (*tib).StackLimit = stack_limit as *mut _;
         (*tib).Self_ = tib;
         (*teb).ProcessEnvironmentBlock = peb;
+        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT] = PROCESS_ID as *mut _;
+        (*teb).Reserved1[abi::TEB_CLIENT_ID_SLOT + 1] = MAIN_THREAD_ID as *mut _;
     }
 
     // Implicit TLS: the executable gets index 0. DLLs with a TLS directory are not
