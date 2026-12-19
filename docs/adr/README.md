@@ -34,3 +34,4 @@ These mirror the org's BDR rules.
 | [ADR-014](ADR-014-msvcrt-in-rust.md) | Guest msvcrt in Original Rust, Only What Tests Call | Approved |
 | [ADR-015](ADR-015-drive-c-is-the-working-directory.md) | Drive C: Is the Working Directory Until M7 | Approved |
 | [ADR-016](ADR-016-window-state-in-guest-user32.md) | Window State in Guest user32; Tests Drive Their Own Input | Approved |
+| [ADR-017](ADR-017-guest-dll-exception.md) | Guest DLLs Carry a GPL-3.0 Section 7 Exception for Guest Programs | Approved |
