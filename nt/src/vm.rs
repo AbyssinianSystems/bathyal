@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Memory::{
     PAGE_NOCACHE, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOMBINE, PAGE_WRITECOPY,
 };
 
-use crate::loader::align_up;
+use crate::loader::{align_up, checked_align_up};
 
 /// Allocation granularity (documented `SYSTEM_INFO.dwAllocationGranularity`).
 pub const GRANULARITY: usize = 0x10000;
@@ -107,10 +107,20 @@ impl AddressSpace {
         (addr < base + a.size).then_some((base, a))
     }
 
-    /// The allocation holding all of `[start, end)`, for changes to its pages.
+    /// The allocation holding all of the non-empty range `[start, end)`, for changes
+    /// to its pages.
     fn find_range(&mut self, start: usize, end: usize) -> Option<(usize, &mut Allocation)> {
+        if start >= end {
+            return None;
+        }
         let (&base, a) = self.allocations.range_mut(..=start).next_back()?;
         (end <= base + a.size).then_some((base, a))
+    }
+
+    /// The page-aligned end of `size` bytes at `addr`, or STATUS_INVALID_PARAMETER if
+    /// it does not fit in the address space.
+    fn range_end(&self, addr: usize, size: usize) -> Result<usize, NTSTATUS> {
+        addr.checked_add(size).and_then(|end| checked_align_up(end, self.page)).ok_or(STATUS_INVALID_PARAMETER)
     }
 
     /// Record an image the loader mapped, with each page's protection.
@@ -234,7 +244,7 @@ impl AddressSpace {
                     let (base, a) = self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
                     base + a.size
                 } else {
-                    align_up(addr.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?, page)
+                    self.range_end(addr, size)?
                 };
                 let (base, a) = self.find_range(start, end).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
                 if a.image {
@@ -258,7 +268,7 @@ impl AddressSpace {
         }
         let page = self.page;
         let start = self.page_down(addr);
-        let end = align_up(addr.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?, page);
+        let end = self.range_end(addr, size)?;
         let (base, a) = self.find_range(start, end).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
         let pages = &mut a.pages[(start - base) / page..(end - base) / page];
         if pages.contains(&RESERVED) {
@@ -393,6 +403,20 @@ mod tests {
         assert_eq!(vm.allocate(p, 0, 1, 0, PAGE_READWRITE), Err(STATUS_INVALID_PARAMETER));
         assert_eq!(vm.allocate(p, 0, 1, MEM_COMMIT, PAGE_WRITECOPY), Err(STATUS_INVALID_PAGE_PROTECTION));
         assert_eq!(vm.query(MAX_ADDRESS + 1).err(), Some(STATUS_INVALID_PARAMETER));
+    }
+
+    #[test]
+    fn ranges_that_wrap_fail_before_touching_the_host() {
+        let (mut vm, p) = setup();
+        let (r, _) = vm.allocate(p, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        // addr + size fits in a usize, but rounding it up to a page does not.
+        let size = usize::MAX - r - 1;
+        let protects = p.protects.borrow().len();
+        assert_eq!(vm.free(p, r, size, MEM_DECOMMIT), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.protect(p, r, size, PAGE_READONLY), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.free(p, r, usize::MAX, MEM_DECOMMIT), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(p.protects.borrow().len(), protects);
+        assert_eq!(vm.query(r).unwrap().State, MEM_COMMIT);
     }
 
     #[test]

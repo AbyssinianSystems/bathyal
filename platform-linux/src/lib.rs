@@ -684,6 +684,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()> {
+        debug_assert!((addr as usize).checked_add(len).is_some(), "protect range wraps");
         // SAFETY: the caller passes a range it mapped.
         if unsafe { libc::mprotect(addr.cast(), len, prot_bits(prot)) } != 0 {
             return Err(last_error());
@@ -700,6 +701,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn decommit(&self, addr: *mut u8, len: usize) -> Result<()> {
+        // MAP_FIXED replaces whatever is there, so a bad range here would unmap host memory.
+        debug_assert!(len != 0 && (addr as usize).checked_add(len).is_some(), "decommit range is empty or wraps");
         // Replace the range with fresh inaccessible anonymous pages: the old pages are
         // freed, and later access after mprotect sees zeroes.
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
