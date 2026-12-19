@@ -208,8 +208,8 @@ impl SyscallFrame for Frame<'_> {
                 // and [rsp+8..0x28] is the caller's shadow space; argument 4 follows.
                 let rsp = self.uc.uc_mcontext.gregs[libc::REG_RSP as usize] as u64;
                 let addr = rsp + 0x28 + 8 * (index as u64 - 4);
-                // SAFETY: the guest stack is mapped; a bad guest rsp faults here, which
-                // M2 turns into a guest exception.
+                // SAFETY: the guest stack is mapped. A bad guest rsp faults here, in
+                // Bathyal, and ends the process (guest pointers are not validated).
                 unsafe { ptr::read_unaligned(addr as *const u64) }
             }
         }
