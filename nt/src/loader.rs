@@ -5,7 +5,7 @@
 //! Milestone 1 scope: 64-bit images, imports by name or ordinal, DIR64 relocations.
 //! Also records what process start needs: initialization order (dependencies
 //! first), each image's TLS directory, and the executable's stack reserve.
-//! Not yet: forwarded exports, delay imports.
+//! Forwarded exports are followed to the DLL they name. Not yet: delay imports.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -148,8 +148,9 @@ impl Module {
         Ok(&bytes[..len])
     }
 
-    /// Resolve an export by name or ordinal to an absolute address.
-    fn export(&self, import: &Import) -> Result<usize, LoadError> {
+    /// Resolve an export by name or ordinal to an absolute address, or to the
+    /// export it forwards to.
+    fn export(&self, import: &Import) -> Result<Export, LoadError> {
         let not_found = || LoadError::EntryPointNotFound { dll: self.name.clone(), name: import.to_string() };
         if self.export_rva == 0 {
             return Err(not_found());
@@ -178,10 +179,24 @@ impl Module {
             return Err(not_found());
         }
         if rva >= self.export_rva && u64::from(rva) < u64::from(self.export_rva) + u64::from(self.export_size) {
-            return Err(LoadError::Unsupported(alloc::format!("forwarded export {} in {}", import, self.name)));
+            // A forwarder: "DLL.Name" or "DLL.#Ordinal", the DLL without extension.
+            let text = String::from_utf8_lossy(self.cstr(rva.into())?).into_owned();
+            let bad = || LoadError::BadImage(self.name.clone(), PeError::NotPe);
+            let (dll, target) = text.rsplit_once('.').ok_or_else(bad)?;
+            let target = match target.strip_prefix('#') {
+                Some(n) => Import::Ordinal(n.parse().map_err(|_| bad())?),
+                None => Import::Name(target.into()),
+            };
+            return Ok(Export::Forward(alloc::format!("{}.dll", dll.to_ascii_lowercase()), target));
         }
-        self.range(rva.into(), 1)
+        self.range(rva.into(), 1).map(Export::Address)
     }
+}
+
+enum Export {
+    Address(usize),
+    /// Forwarded to an export of another DLL (lowercase file name).
+    Forward(String, Import),
 }
 
 enum Import {
@@ -223,8 +238,23 @@ impl<'a, P: Platform> Loader<'a, P> {
     }
 
     /// The address of export `name` in module `index`.
-    pub fn export_address(&self, index: usize, name: &str) -> Result<usize, LoadError> {
-        self.modules[index].export(&Import::Name(name.into()))
+    pub fn export_address(&mut self, index: usize, name: &str) -> Result<usize, LoadError> {
+        self.resolve(index, Import::Name(name.into()))
+    }
+
+    /// Resolve `import` in module `index`, loading and following forwarders.
+    fn resolve(&mut self, mut index: usize, mut import: Import) -> Result<usize, LoadError> {
+        // Windows forwarder chains are short; a long one is a loop.
+        for _ in 0..8 {
+            match self.modules[index].export(&import)? {
+                Export::Address(address) => return Ok(address),
+                Export::Forward(dll, target) => {
+                    index = self.load_dll(&dll)?;
+                    import = target;
+                }
+            }
+        }
+        Err(LoadError::BadImage(self.modules[index].name.clone(), PeError::NotPe))
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -376,7 +406,7 @@ impl<'a, P: Platform> Loader<'a, P> {
                     let name = self.modules[index].cstr(thunk.checked_add(2).ok_or_else(|| self.modules[index].truncated())?)?;
                     Import::Name(String::from_utf8_lossy(name).into_owned())
                 };
-                let address = self.modules[dep].export(&import)?;
+                let address = self.resolve(dep, import)?;
                 let slot = self.modules[index].range(u64::from(desc.FirstThunk) + 8 * i, 8)? as *mut u64;
                 // SAFETY: checked inside the mapped image, still writable here.
                 unsafe { ptr::write_unaligned(slot, address as u64) };

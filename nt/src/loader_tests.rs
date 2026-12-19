@@ -374,15 +374,36 @@ fn ordinal_out_of_range_is_entry_point_not_found() {
     }
 }
 
-#[test]
-fn forwarded_export_is_unsupported() {
+/// fwd.dll: export 0 forwards to `target` (a function RVA inside the export
+/// directory marks a forwarder string). Strings start at 0x1900: "Fwd", then target.
+fn forwarding_dll(target: &str) -> Vec<u8> {
     let mut dll = Image::dll();
-    // A function RVA inside the export directory marks a forwarder string.
-    exports(&mut dll, 1, &[0x1900], &[("Fwd", 0)]);
-    let mut exe = Image::exe();
-    imports(&mut exe, "dep.dll", &[Imp::Name("Fwd")]);
-    let (result, _, _) = load(&exe, Dlls(vec![("dep.dll", dll.build())]));
-    assert!(matches!(result, Err(LoadError::Unsupported(ref s)) if s.contains("forwarded")), "{result:?}");
+    exports(&mut dll, 1, &[0x1904], &[("Fwd", 0), (target, 0)]);
+    dll.build()
+}
+
+#[test]
+fn forwarded_exports_resolve_in_the_target_dll() {
+    for target in ["DEP.Beta", "dep.#6"] {
+        let mut exe = Image::exe();
+        imports(&mut exe, "fwd.dll", &[Imp::Name("Fwd")]);
+        let (result, modules, _) = load(&exe, Dlls(vec![("fwd.dll", forwarding_dll(target)), ("dep.dll", dep_dll())]));
+        let exe = &modules[result.unwrap()];
+        let dep = modules.iter().find(|m| m.name == "dep.dll").expect("forwarding loads the target DLL");
+        // SAFETY: the IAT slot is inside the mapped image.
+        let slot = unsafe { *((exe.base + 0x1600) as *const u64) } as usize;
+        assert_eq!(slot, dep.base + 0x1200, "{target}");
+    }
+}
+
+#[test]
+fn malformed_or_looping_forwarders_are_bad_images() {
+    for target in ["NoDot", "dep.#x", "fwd.Fwd"] {
+        let mut exe = Image::exe();
+        imports(&mut exe, "fwd.dll", &[Imp::Name("Fwd")]);
+        let (result, _, _) = load(&exe, Dlls(vec![("fwd.dll", forwarding_dll(target)), ("dep.dll", dep_dll())]));
+        assert!(matches!(result, Err(LoadError::BadImage(..))), "{target}: {result:?}");
+    }
 }
 
 #[test]
