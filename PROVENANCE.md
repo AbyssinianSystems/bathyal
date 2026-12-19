@@ -9,6 +9,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Code | Used in | Source |
 | --- | --- | --- |
 | SQLite amalgamation 3.55.0 (`sqlite3.c`, `shell.c`) | tests/programs/sqlite.c (the M3 workload), compiled into a test program only | Public domain, https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip, SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. Not stored in this repository: `scripts/fetch-sqlite.sh` downloads and verifies it into `build/sqlite` |
+| Rust standard library, `compiler_builtins`, `libc`, `windows-sys`, `windows-link` | `bathyal` and the guest DLLs | MIT OR Apache-2.0 (parts of `compiler_builtins` Apache-2.0 WITH LLVM-exception). Versions, copyright holders and notices: `THIRD-PARTY.md` |
 
 ## Third-party references (facts, not code)
 
@@ -264,3 +265,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `deny.toml` | Original |
 | `scripts/check-guest-links.sh` | Original |
 | `scripts/link-with-map.sh` | Original |
+| `THIRD-PARTY.md` | Original |
+| `scripts/check-third-party.sh` | Original |
+| `LICENSES/Apache-2.0.txt` | Apache License 2.0 text, Apache Software Foundation (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
+| `LICENSES/LLVM-exception.txt` | LLVM Exception text, LLVM Project (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
+| `LICENSES/MIT.txt` | MIT License text (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
