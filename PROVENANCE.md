@@ -38,6 +38,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Civil date from a day count | guest/kernel32/src/time.rs | Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (public domain); reimplemented, not copied |
 | msvcrt `_iobuf` layout, `_flag` values, `_IOB_ENTRIES` (20); MinGW's `_IOLOCKED` (0x8000) handling of `_iob` streams | guest/msvcrt/src/stdio.rs | MinGW-w64 public headers (`stdio.h`, public domain) and the behavior of MinGW's static library as linked into the test programs; no code copied |
 | printf format specification syntax, Microsoft size prefixes and `%p` form; C runtime function contracts | guest/msvcrt | C standard; Microsoft documentation, "Format specification syntax" |
+| Byte-range locks against reads and writes (error 33; writes blocked by any shared lock, the writer's own included; failed reads leave the file pointer), and LockFileEx waiting until an unlock or close | nt/src/files.rs, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/locks.c |
+| Whole lines from threads sharing one C runtime stream | guest/msvcrt/src/stdio.rs | Observed on Windows 11 via tests/programs/crt_threads.c; stream locks numbered from 16 (`_STREAM_LOCKS`) from general knowledge of MinGW-w64's runtime, not checked against any source |
+| msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
+| `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | SQLite shell output for the M3 workload, including CRLF in text mode and LF in box mode | tests/expected/sqlite.stdout | Observed on Windows 11 via tests/programs/sqlite.c |
 
 ## Files
@@ -155,3 +159,15 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/sqlite.stdin` | Original |
 | `tests/expected/sqlite.exitcode` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sqlite.stdout` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
+| `tests/programs/locks.c` | Original |
+| `tests/expected/locks.exitcode` | Captured on Windows 11 from tests/programs/locks.c (scripts/diff-run.sh --capture) |
+| `tests/expected/locks.stdout` | Captured on Windows 11 from tests/programs/locks.c (scripts/diff-run.sh --capture) |
+| `tests/programs/crt_threads.c` | Original |
+| `tests/expected/crt_threads.exitcode` | Captured on Windows 11 from tests/programs/crt_threads.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_threads.stdout` | Captured on Windows 11 from tests/programs/crt_threads.c (scripts/diff-run.sh --capture) |
+| `tests/programs/crt_printf.c` | Original |
+| `tests/expected/crt_printf.exitcode` | Captured on Windows 11 from tests/programs/crt_printf.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_printf.stdout` | Captured on Windows 11 from tests/programs/crt_printf.c (scripts/diff-run.sh --capture) |
+| `tests/programs/crt_stat.c` | Original |
+| `tests/expected/crt_stat.exitcode` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_stat.stdout` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
