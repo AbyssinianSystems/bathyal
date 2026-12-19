@@ -20,6 +20,8 @@ mod rt;
 mod mem;
 mem_exports!();
 
+mod seh;
+
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
@@ -41,6 +43,8 @@ syscall_stub!(NtAllocateVirtualMemory, abi::NT_ALLOCATE_VIRTUAL_MEMORY);
 syscall_stub!(NtFreeVirtualMemory, abi::NT_FREE_VIRTUAL_MEMORY);
 syscall_stub!(NtProtectVirtualMemory, abi::NT_PROTECT_VIRTUAL_MEMORY);
 syscall_stub!(NtQueryVirtualMemory, abi::NT_QUERY_VIRTUAL_MEMORY);
+syscall_stub!(NtContinue, abi::NT_CONTINUE);
+syscall_stub!(NtRaiseException, abi::NT_RAISE_EXCEPTION);
 // Bathyal-private: BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS.
 // Guest DLLs call it from every stub so the host logs which function was reached.
 syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);

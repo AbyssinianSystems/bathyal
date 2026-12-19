@@ -1,0 +1,7 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; kernel32 exports that forward to ntdll, where Bathyal implements them. Only the
+; ones guest DLLs or tests reach so far.
+EXPORTS
+    RtlRaiseException = ntdll.RtlRaiseException
+    RtlUnwindEx = ntdll.RtlUnwindEx
+    __C_specific_handler = ntdll.__C_specific_handler

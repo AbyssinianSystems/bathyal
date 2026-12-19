@@ -285,11 +285,6 @@ pub extern "C" fn signal(_sig: i32, _handler: usize) -> usize {
     usize::MAX // SIG_ERR
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn __C_specific_handler(_record: *mut c_void, _frame: *mut c_void, _context: *mut c_void, _dispatcher: *mut c_void) -> i32 {
-    not_implemented("msvcrt.__C_specific_handler");
-    1 // ExceptionContinueSearch
-}
 
 // ---- memory and strings ----
 
