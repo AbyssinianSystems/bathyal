@@ -13,7 +13,9 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, TRUE};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
-use windows_sys::Win32::System::Threading::TEB;
+use windows_sys::Win32::System::Diagnostics::Debug::LPTOP_LEVEL_EXCEPTION_FILTER;
+use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
+use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, TEB};
 
 #[path = "../../rt.rs"]
 mod rt;
@@ -54,6 +56,17 @@ unsafe extern "system" {
         output_length: u32,
     ) -> NTSTATUS;
     fn RtlNtStatusToDosError(status: NTSTATUS) -> u32;
+    fn BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS;
+}
+
+/// Log on the host that a stubbed function was called, and set the last error as
+/// for STATUS_NOT_IMPLEMENTED.
+fn not_implemented(name: &str) {
+    // SAFETY: plain ntdll calls with a valid string.
+    unsafe {
+        let status = BathyalNotImplemented(name.as_ptr(), name.len());
+        set_last_error(RtlNtStatusToDosError(status));
+    }
 }
 
 /// The current thread's TEB, read through GS as Windows code does.
@@ -154,4 +167,105 @@ pub extern "system" fn ExitProcess(code: u32) -> ! {
     // NtTerminateProcess on the current process does not return.
     // SAFETY: ud2 only raises an invalid-opcode fault.
     unsafe { asm!("ud2", options(noreturn)) }
+}
+
+// ---- M2: imports of MinGW's default CRT startup ----
+
+fn current_thread_id() -> HANDLE {
+    // SAFETY: the TEB is mapped and owned by this thread.
+    unsafe { (*teb()).Reserved1[abi::TEB_CLIENT_ID_SLOT + 1] }
+}
+
+// Critical sections. Bathyal runs one thread so far, so a section is never
+// contended; waiting arrives with threads (M2). Field values follow the documented
+// Vista-and-later layout: LockCount is -1 when free and -2 when held with no waiters.
+
+/// # Safety
+/// `section` must point to writable memory for a CRITICAL_SECTION.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn InitializeCriticalSection(section: *mut CRITICAL_SECTION) {
+    // SAFETY: caller-provided section.
+    unsafe {
+        ptr::write_bytes(section, 0, 1);
+        (*section).LockCount = -1;
+    }
+}
+
+/// # Safety
+/// `section` must be an initialized CRITICAL_SECTION.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn EnterCriticalSection(section: *mut CRITICAL_SECTION) {
+    let me = current_thread_id();
+    // SAFETY: caller-provided section.
+    unsafe {
+        let cs = &mut *section;
+        if cs.OwningThread == me {
+            cs.RecursionCount += 1;
+            return;
+        }
+        if !cs.OwningThread.is_null() {
+            // Held by another thread: impossible until Bathyal has threads.
+            not_implemented("kernel32.EnterCriticalSection (contended)");
+        }
+        cs.OwningThread = me;
+        cs.RecursionCount = 1;
+        cs.LockCount = -2;
+    }
+}
+
+/// # Safety
+/// `section` must be an initialized CRITICAL_SECTION owned by this thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn LeaveCriticalSection(section: *mut CRITICAL_SECTION) {
+    // SAFETY: caller-provided section.
+    unsafe {
+        let cs = &mut *section;
+        cs.RecursionCount -= 1;
+        if cs.RecursionCount <= 0 {
+            cs.RecursionCount = 0;
+            cs.OwningThread = ptr::null_mut();
+            cs.LockCount = -1;
+        }
+    }
+}
+
+/// # Safety
+/// `section` must be an initialized CRITICAL_SECTION that no thread holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DeleteCriticalSection(_section: *mut CRITICAL_SECTION) {
+    // Nothing to release: Bathyal's sections own no kernel objects yet.
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn TlsGetValue(_index: u32) -> *mut c_void {
+    not_implemented("kernel32.TlsGetValue");
+    ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn VirtualProtect(_address: *const c_void, _size: usize, _protect: u32, _old: *mut u32) -> BOOL {
+    not_implemented("kernel32.VirtualProtect");
+    FALSE
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn VirtualQuery(_address: *const c_void, _buffer: *mut MEMORY_BASIC_INFORMATION, _length: usize) -> usize {
+    not_implemented("kernel32.VirtualQuery");
+    0
+}
+
+/// The process-wide top-level exception filter. Recorded only: exception dispatch,
+/// which would call it, arrives with structured exceptions (M2).
+static mut EXCEPTION_FILTER: LPTOP_LEVEL_EXCEPTION_FILTER = None;
+
+/// Install a new top-level exception filter and return the previous one.
+#[unsafe(no_mangle)]
+pub extern "system" fn SetUnhandledExceptionFilter(filter: LPTOP_LEVEL_EXCEPTION_FILTER) -> LPTOP_LEVEL_EXCEPTION_FILTER {
+    // SAFETY: one thread so far; becomes an atomic swap with threads.
+    unsafe { core::mem::replace(&mut *ptr::addr_of_mut!(EXCEPTION_FILTER), filter) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Sleep(_milliseconds: u32) {
+    not_implemented("kernel32.Sleep");
 }
