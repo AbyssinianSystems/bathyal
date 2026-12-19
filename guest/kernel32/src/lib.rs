@@ -34,6 +34,8 @@ mod rt;
 mod mem;
 mem_private!();
 
+mod files;
+
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
