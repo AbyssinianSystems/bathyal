@@ -32,6 +32,10 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
 | 0x0002 | `NtWriteFile` | Synchronous only; event, APC or byte offset logs `STATUS_NOT_IMPLEMENTED` |
 | 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
+| 0x0004 | `NtAllocateVirtualMemory` | Current process only; `MEM_RESERVE`, `MEM_COMMIT`; no `ZeroBits` |
+| 0x0005 | `NtFreeVirtualMemory` | `MEM_DECOMMIT`, `MEM_RELEASE` |
+| 0x0006 | `NtProtectVirtualMemory` | Committed pages only; no `PAGE_GUARD`, `PAGE_NOCACHE`, `PAGE_WRITECOMBINE` yet |
+| 0x0007 | `NtQueryVirtualMemory` | `MemoryBasicInformation` only |
 | 0x1000 | `BathyalNotImplemented` | Bathyal-private: a guest stub reports its name; the host logs it and returns `STATUS_NOT_IMPLEMENTED` |
 
 ## Process start
@@ -39,6 +43,12 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 The host does not jump to the executable's entry point. It enters guest ntdll's `BathyalProcessStart` (the role `LdrInitializeThunk` plays on Windows) with a start block (`nt/src/abi.rs`, `StartBlock`). For each module, dependencies first, ntdll runs its TLS callbacks and then its DLL entry point with `DLL_PROCESS_ATTACH`; a DLL entry returning FALSE ends the process with `STATUS_DLL_INIT_FAILED`. ntdll's own entry is not called, as on Windows. Then it calls the executable's entry point with the PEB and exits with its return value.
 
 The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStoragePointer`). A DLL with a TLS directory fails to start for now.
+
+## Virtual memory
+
+`nt/src/vm.rs` keeps the process address space: each allocation starts on a 64K boundary, and each page is reserved or committed with a Windows protection. A private allocation is one host mapping rounded up to 64K, so the rest of its last 64K block stays unusable, as on Windows. Images, the stack, PEB, TEB and process parameters are all in the table, so `VirtualQuery` sees them. Image pages report Windows' image protections: headers read-only, code `PAGE_EXECUTE_READ`, writable sections `PAGE_WRITECOPY`. `tests/programs/vmem.c` covers what is implemented.
+
+Gaps: memory Bathyal maps for itself is not in the table, so a query can report it as part of a free region. Writable image pages stay `PAGE_WRITECOPY` after a write (Windows switches them to `PAGE_READWRITE`). The stack does not grow and has no `PAGE_GUARD` page; its lowest page is reserved instead.
 
 ## Guest faults
 

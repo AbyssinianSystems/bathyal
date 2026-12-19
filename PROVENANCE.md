@@ -19,6 +19,8 @@ None yet.
 | Bad-handle and zero-length behavior of `GetStdHandle`, `WriteFile`, `WriteConsoleW` | guest/kernel32, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/errors.c |
 | `CRITICAL_SECTION` LockCount -1 when free, -2 when held; RecursionCount; OwningThread | guest/kernel32 | Observed on Windows 11 via tests/programs/critsec.c |
 | C argument parsing rules (quotes, backslashes) used by `__getmainargs` | guest/msvcrt | Microsoft documentation, "Parsing C command-line arguments"; only argv[0] is tested so far |
+| 64K allocation granularity, user address range 0x10000 to 0x7FFFFFFEFFFF; VirtualAlloc rejects copy-on-write protections | nt/src/vm.rs | Microsoft documentation (`SYSTEM_INFO`, memory protection constants) |
+| Virtual memory region reporting, image page protections and Win32 error codes; the NTSTATUS behind each error is Bathyal's choice | nt/src/vm.rs, guest/ntdll | Observed on Windows 11 via tests/programs/vmem.c |
 | TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
 
 ## Files
@@ -84,3 +86,7 @@ None yet.
 | `tests/expected/crt_basic.stdout` | Captured on Windows 11 from tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
 | `tests/programs/critsec.c` | Original |
 | `tests/programs/crt_basic.c` | Original |
+| `nt/src/vm.rs` | Original |
+| `tests/expected/vmem.exitcode` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
+| `tests/expected/vmem.stdout` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
+| `tests/programs/vmem.c` | Original |
