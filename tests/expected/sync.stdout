@@ -1,0 +1,65 @@
+-- events
+manual event created: yes
+manual, unsignaled: 258
+SetEvent: ok
+manual, signaled: 0
+manual, still signaled: 0
+ResetEvent: ok
+manual, reset: 258
+auto, initially signaled: 0
+auto, reset by the wait: 258
+auto, set twice, first wait: 0
+auto, set twice, second wait: 258
+auto, set by another thread: 0
+SetEvent on a thread handle: error 6
+-- semaphores
+semaphore created: yes
+count 2, wait: 0
+count 1, wait: 0
+count 0, wait: 258
+release 1: ok
+previous count: 0
+release 3 past the maximum: error 298
+release 2 up to the maximum: ok
+previous count: 1
+release 0: error 87
+initial count above maximum fails: yes
+error: 87
+zero maximum fails: yes
+error: 87
+released by another thread: 0
+-- mutexes
+owned mutex created: yes
+owner waits again: 0
+other thread's release error: 288
+release 1: ok
+release 2: ok
+release 3: error 288
+thread's wait for the free mutex: 0
+wait after its owner exited: 128
+wait again: 0
+release after abandonment: ok
+release again: ok
+release once more: error 288
+ReleaseMutex on an event: error 6
+counter under mutex: 8000
+-- multiple objects
+any, none signaled: 258
+all, none signaled: 258
+any, second signaled: 1
+auto event consumed: 258
+any, both signaled: 0
+auto event left signaled: 0
+all, one signaled: 258
+semaphore not consumed: 0
+all, completed by another thread: 0
+semaphore consumed: 258
+auto event consumed: 258
+zero handles: 4294967295
+error: 87
+a bad handle: 4294967295
+error: 6
+close event: ok
+close event: ok
+close semaphore: ok
+close mutex: ok
