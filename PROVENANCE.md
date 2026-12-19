@@ -24,6 +24,8 @@ None yet.
 | x64 unwind data format, language handler and DISPATCHER_CONTEXT contract, RtlUnwindEx, C scope tables | guest/ntdll/src/seh.rs | Microsoft documentation, "x64 exception handling" |
 | Exception codes, flags (including EXCEPTION_SOFTWARE_ORIGINATE on RaiseException), parameters, reported addresses and CONTEXT flags; dispatch order and the top-level filter's outcomes | nt/src/exception.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/seh_vectored.c, seh_unhandled.c, seh_frame.c |
 | Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
+| Thread exit codes from return and ExitThread, STILL_ACTIVE (259) while running, wait results (0, WAIT_TIMEOUT 258, WAIT_FAILED with error 6 on a closed handle), TlsGetValue clearing the last error, ExitProcess ending running threads | nt/src/syscalls.rs, guest/kernel32 | Observed on Windows 11 via tests/programs/threads.c |
+| DLL_THREAD_ATTACH and DLL_THREAD_DETACH notifications; CRITICAL_SECTION LockCount with waiters (-2 minus 4 per waiter) | guest/ntdll/src/thread.rs, guest/kernel32 | Microsoft documentation (DllMain; debugger documentation on displaying a critical section) |
 | TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
 
 ## Files
@@ -109,3 +111,9 @@ None yet.
 | `tests/programs/seh_frame.c` | Original |
 | `tests/programs/seh_unhandled.c` | Original |
 | `tests/programs/seh_vectored.c` | Original |
+| `nt/src/sync.rs` | Original |
+| `nt/src/thread.rs` | Original |
+| `guest/ntdll/src/thread.rs` | Original |
+| `tests/programs/threads.c` | Original |
+| `tests/expected/threads.exitcode` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
+| `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
