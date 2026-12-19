@@ -13,6 +13,8 @@ use core::mem::size_of;
 use core::ptr;
 
 use platform::{Access, FaultKind, GuestContext, GuestFault};
+
+use crate::exception32;
 use windows_sys::Win32::Foundation::{
     NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
 };
@@ -112,31 +114,87 @@ pub fn fault_record(fault: &GuestFault, context: &mut GuestContext) -> Option<EX
     Some(r)
 }
 
-/// Write `record` and `context` below the guest's stack pointer and point the
-/// guest at `dispatcher(record, context)`, entered as if called. Fails if the
-/// stack has no room above `stack_limit`.
+/// The stack a guest thread's exceptions are delivered on: `[limit, base)`, from
+/// nt's own thread record.
+#[derive(Clone, Copy, Debug)]
+pub struct Stack {
+    pub limit: u64,
+    pub base: u64,
+}
+
+/// Direction flag in EFLAGS. Windows clears it before a handler runs, so string
+/// instructions in the dispatcher go forward whatever the faulting code left.
+const EFLAGS_DF: u64 = 0x400;
+
+/// Write `record` and the context of `regs` below the guest's stack pointer and
+/// point the guest at `dispatcher(record, context)`, entered as if called. Fails,
+/// leaving `regs` alone, if the stack pointer is outside `stack` or the frame does
+/// not fit.
+///
+/// A 64-bit thread gets a CONTEXT and EXCEPTION_RECORD, with the arguments in rcx
+/// and rdx below a zero return address and 32 bytes of shadow space. A 32-bit
+/// thread (`compat`) gets a WOW64_CONTEXT and EXCEPTION_RECORD32, with the
+/// arguments on the stack below a zero return address, as stdcall passes them.
 ///
 /// # Safety
-/// The guest stack between `stack_limit` and the current stack pointer must be
-/// writable memory the guest owns.
-pub unsafe fn deliver(record: &EXCEPTION_RECORD, context: &CONTEXT, regs: &mut GuestContext, dispatcher: u64, stack_limit: u64) -> Result<(), ()> {
-    let rsp = regs.gpr[GuestContext::RSP];
-    let context_at = rsp.checked_sub(size_of::<CONTEXT>() as u64).ok_or(())? & !15;
-    let record_at = context_at.checked_sub(size_of::<EXCEPTION_RECORD>() as u64).ok_or(())? & !15;
-    // A zero return address, then the 32-byte shadow space a callee may use.
-    let entry_rsp = record_at.checked_sub(0x28).ok_or(())?;
-    if entry_rsp < stack_limit {
-        return Err(());
+/// `stack` must be writable memory the guest thread owns.
+pub unsafe fn deliver(record: &EXCEPTION_RECORD, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
+    if compat {
+        let (record, context) = (exception32::record32(record), exception32::to_wow64(regs));
+        // SAFETY: caller contract.
+        unsafe { place(&record, &context, regs, dispatcher, stack, true) }
+    } else {
+        let context = to_windows(regs);
+        // SAFETY: caller contract.
+        unsafe { place(record, &context, regs, dispatcher, stack, false) }
     }
-    // SAFETY: the caller vouches for the stack; the ranges were checked above.
+}
+
+/// Where `place` puts a frame: the context, the record, and the stack pointer the
+/// dispatcher is entered with.
+fn frame_layout(sp: u64, context_size: u64, record_size: u64, stack: Stack, compat: bool) -> Option<(u64, u64, u64)> {
+    if sp <= stack.limit || sp > stack.base {
+        return None;
+    }
+    let context_at = sp.checked_sub(context_size)? & !15;
+    let record_at = context_at.checked_sub(record_size)? & !15;
+    let entry_sp = if compat {
+        // The two arguments 16-byte aligned, the return address below them.
+        (record_at.checked_sub(8)? & !15).checked_sub(4)?
+    } else {
+        record_at.checked_sub(0x28)?
+    };
+    (entry_sp >= stack.limit).then_some((context_at, record_at, entry_sp))
+}
+
+/// # Safety
+/// As for `deliver`.
+unsafe fn place<R: Copy, C: Copy>(record: &R, context: &C, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
+    let mut sp = regs.gpr[GuestContext::RSP];
+    if compat {
+        // Compatibility mode uses only esp; the upper half is undefined.
+        sp &= 0xffff_ffff;
+    }
+    let (context_at, record_at, entry_sp) = frame_layout(sp, size_of::<C>() as u64, size_of::<R>() as u64, stack, compat).ok_or(())?;
+    // SAFETY: the caller vouches for the stack; frame_layout kept the frame in it.
     unsafe {
-        ptr::write(context_at as *mut CONTEXT, *context);
-        ptr::write(record_at as *mut EXCEPTION_RECORD, *record);
-        ptr::write(entry_rsp as *mut u64, 0);
+        ptr::write_unaligned(context_at as *mut C, *context);
+        ptr::write_unaligned(record_at as *mut R, *record);
+        if compat {
+            let frame = entry_sp as *mut u32;
+            frame.write(0);
+            frame.add(1).write(record_at as u32);
+            frame.add(2).write(context_at as u32);
+        } else {
+            ptr::write(entry_sp as *mut u64, 0);
+        }
     }
-    regs.gpr[GuestContext::RSP] = entry_rsp;
-    regs.gpr[GuestContext::RCX] = record_at;
-    regs.gpr[GuestContext::RDX] = context_at;
+    regs.gpr[GuestContext::RSP] = entry_sp;
+    if !compat {
+        regs.gpr[GuestContext::RCX] = record_at;
+        regs.gpr[GuestContext::RDX] = context_at;
+    }
+    regs.rflags &= !EFLAGS_DF;
     regs.rip = dispatcher;
     Ok(())
 }
@@ -176,7 +234,7 @@ mod tests {
 
     #[test]
     fn breakpoint_moves_back_to_the_int3() {
-        let fault = GuestFault { kind: FaultKind::Breakpoint, pc: 0x1001, address: 0, access: Access::Read };
+        let fault = GuestFault { kind: FaultKind::Breakpoint, pc: 0x1001, address: 0, access: Access::Read, compat: false };
         let mut g = GuestContext { rip: 0x1001, ..GuestContext::default() };
         let r = fault_record(&fault, &mut g).unwrap();
         assert_eq!((r.ExceptionCode, r.ExceptionAddress as u64, g.rip, r.NumberParameters), (STATUS_BREAKPOINT, 0x1000, 0x1000, 1));
@@ -184,7 +242,7 @@ mod tests {
 
     #[test]
     fn access_violation_reports_access_and_address() {
-        let fault = GuestFault { kind: FaultKind::AccessViolation, pc: 0x10, address: 0x20, access: Access::Write };
+        let fault = GuestFault { kind: FaultKind::AccessViolation, pc: 0x10, address: 0x20, access: Access::Write, compat: false };
         let r = fault_record(&fault, &mut GuestContext::default()).unwrap();
         assert_eq!((r.NumberParameters, r.ExceptionInformation[0], r.ExceptionInformation[1]), (2, 1, 0x20));
     }
@@ -195,19 +253,36 @@ mod tests {
         let top = (stack.as_mut_ptr() as u64 + 0x2000) & !15;
         let mut regs = GuestContext::default();
         regs.gpr[GuestContext::RSP] = top;
-        let record = fault_record(&GuestFault { kind: FaultKind::IllegalInstruction, pc: 5, address: 0, access: Access::Read }, &mut regs).unwrap();
-        let context = to_windows(&regs);
+        let record = fault_record(&GuestFault { kind: FaultKind::IllegalInstruction, pc: 5, address: 0, access: Access::Read, compat: false }, &mut regs).unwrap();
+        let bounds = Stack { limit: stack.as_ptr() as u64, base: top };
+        regs.rflags = 0x646;
         // SAFETY: the vector is the "stack".
-        unsafe { deliver(&record, &context, &mut regs, 0x7777, stack.as_ptr() as u64).unwrap() };
+        unsafe { deliver(&record, &mut regs, 0x7777, bounds, false).unwrap() };
         let rsp = regs.gpr[GuestContext::RSP];
-        assert_eq!((regs.rip, rsp % 16), (0x7777, 8));
+        assert_eq!((regs.rip, rsp % 16, regs.rflags), (0x7777, 8, 0x246));
         assert!(regs.gpr[GuestContext::RCX] >= rsp + 0x28 && regs.gpr[GuestContext::RDX] % 16 == 0);
         // SAFETY: written by deliver.
         assert_eq!(unsafe { (*(regs.gpr[GuestContext::RCX] as *const EXCEPTION_RECORD)).ExceptionCode }, STATUS_ILLEGAL_INSTRUCTION);
         // Not enough room: fails without touching the registers.
         let mut small = GuestContext::default();
         small.gpr[GuestContext::RSP] = top;
-        assert!(unsafe { deliver(&record, &context, &mut small, 1, top - 0x100) }.is_err());
+        assert!(unsafe { deliver(&record, &mut small, 1, Stack { limit: top - 0x100, base: top }, false) }.is_err());
         assert_eq!(small.rip, 0);
+        // A stack pointer above the stack base: refused.
+        small.gpr[GuestContext::RSP] = top + 16;
+        assert!(unsafe { deliver(&record, &mut small, 1, bounds, false) }.is_err());
+        assert_eq!(small.rip, 0);
+    }
+
+    #[test]
+    fn compat_frame_passes_stdcall_arguments_aligned() {
+        let stack = Stack { limit: 0x1_0000, base: 0x2_0000 };
+        let (context_at, record_at, entry) = frame_layout(0x1_fffc, 0x2cc, 0x50, stack, true).unwrap();
+        assert_eq!((context_at % 16, record_at % 16, (entry + 4) % 16), (0, 0, 0));
+        assert!(context_at + 0x2cc <= 0x1_fffc && record_at + 0x50 <= context_at && entry + 12 <= record_at);
+        // Refused: at or below the limit, above the base, or no room.
+        assert!(frame_layout(0x1_0000, 0x2cc, 0x50, stack, true).is_none());
+        assert!(frame_layout(0x2_0004, 0x2cc, 0x50, stack, true).is_none());
+        assert!(frame_layout(0x1_0100, 0x2cc, 0x50, stack, true).is_none());
     }
 }

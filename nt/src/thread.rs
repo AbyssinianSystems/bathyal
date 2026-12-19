@@ -44,6 +44,9 @@ pub struct Thread {
     pub teb32: u64,
     /// Lowest usable stack address: exceptions are delivered above it.
     pub stack_limit: u64,
+    /// One past the highest stack address. Kept here, not read from the guest's TIB,
+    /// so a guest cannot move the bounds exceptions are delivered within.
+    pub stack_base: u64,
     /// Allocations released when the thread ends.
     memory: Vec<usize>,
     exit_status: AtomicU32,
@@ -98,9 +101,9 @@ pub fn create<P: Platform>(
     let mut memory = Vec::new();
     let result = build(platform, vm, peb, tls, id, reserve, wow64, page, &mut memory);
     match result {
-        Ok((teb, stack_limit, rsp)) => {
+        Ok((teb, stack_limit, stack_base, rsp)) => {
             let teb32 = if wow64 { teb + abi::TEB32_OFFSET as u64 } else { 0 };
-            let thread = Thread { id, teb, teb32, stack_limit, memory, exit_status: AtomicU32::new(STATUS_PENDING as u32), ended: AtomicU32::new(0) };
+            let thread = Thread { id, teb, teb32, stack_limit, stack_base, memory, exit_status: AtomicU32::new(STATUS_PENDING as u32), ended: AtomicU32::new(0) };
             Ok((Arc::new(thread), rsp))
         }
         Err(status) => {
@@ -123,7 +126,7 @@ fn build<P: Platform>(
     wow64: bool,
     page: usize,
     memory: &mut Vec<usize>,
-) -> Result<(u64, u64, u64), NTSTATUS> {
+) -> Result<(u64, u64, u64, u64), NTSTATUS> {
     let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
     let (stack_bottom, _) = vm.allocate(platform, 0, stack_size + page, MEM_RESERVE, PAGE_READWRITE)?;
     memory.push(stack_bottom);
@@ -189,12 +192,12 @@ fn build<P: Platform>(
         let esp = ((stack_base - 0x40) & !0xf) - 4;
         // SAFETY: inside the stack committed above.
         unsafe { *(esp as *mut u32) = 0 };
-        return Ok((teb as u64, stack_limit as u64, esp as u64));
+        return Ok((teb as u64, stack_limit as u64, stack_base as u64, esp as u64));
     }
     let rsp = ((stack_base - 0x40) & !0xf) - 8;
     // SAFETY: inside the stack committed above.
     unsafe { *(rsp as *mut u64) = 0 };
-    Ok((teb as u64, stack_limit as u64, rsp as u64))
+    Ok((teb as u64, stack_limit as u64, stack_base as u64, rsp as u64))
 }
 
 /// Put a 32-bit thread's two start arguments on its stack, above the zero return

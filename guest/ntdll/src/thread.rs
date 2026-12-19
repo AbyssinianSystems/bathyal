@@ -48,6 +48,7 @@ fn notify(reason: u32) {
 /// `start` must be a thread start routine.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalThreadStart(start: usize, argument: usize) -> ! {
+    crate::set_initial_fpu_control();
     // A 32-bit thread's TEB gets the 32-bit PEB, which only guest ntdll knows.
     #[cfg(target_arch = "x86")]
     // SAFETY: this thread's TEB is mapped and its own.

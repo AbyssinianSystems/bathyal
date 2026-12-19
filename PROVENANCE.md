@@ -24,8 +24,11 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | 64K allocation granularity, user address range 0x10000 to 0x7FFFFFFEFFFF; VirtualAlloc rejects copy-on-write protections | nt/src/vm.rs | Microsoft documentation (`SYSTEM_INFO`, memory protection constants) |
 | Virtual memory region reporting, image page protections and Win32 error codes; the NTSTATUS behind each error is Bathyal's choice | nt/src/vm.rs, guest/ntdll | Observed on Windows 11 via tests/programs/vmem.c |
 | x64 unwind data format, language handler and DISPATCHER_CONTEXT contract, RtlUnwindEx, C scope tables | guest/ntdll/src/seh.rs | Microsoft documentation, "x64 exception handling" |
-| Exception codes, flags (including EXCEPTION_SOFTWARE_ORIGINATE on RaiseException), parameters, reported addresses and CONTEXT flags; dispatch order and the top-level filter's outcomes | nt/src/exception.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/seh_vectored.c, seh_unhandled.c, seh_frame.c |
+| Exception codes, flags (including EXCEPTION_SOFTWARE_ORIGINATE on RaiseException on x64, and its absence under WoW64), parameters, reported addresses and CONTEXT flags (0x10001f on x64, 0x1003f under WoW64); dispatch order and the top-level filter's outcomes; x86 RtlUnwind returning to its caller and setting EXCEPTION_UNWINDING | nt/src/exception.rs, nt/src/exception32.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/seh_vectored.c, seh_unhandled.c, seh_frame.c, as 64-bit and 32-bit builds |
 | Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
+| x86 exception model: the registration chain from fs:[0] ending in 0xFFFFFFFF, the EXCEPTION_ROUTINE contract and its dispositions, RtlUnwind calling and unlinking the frames above a target with EXCEPTION_UNWINDING, registration records checked against the TIB stack bounds | guest/ntdll/src/seh32.rs, tests/programs/seh_frame.c | General public knowledge of Win32 SEH (Matt Pietrek, "A Crash Course on the Depths of Win32 Structured Exception Handling", MSJ, January 1997) and the MinGW-w64 public `excpt.h`; no code copied |
+| FSAVE and FXSAVE formats, and the full tag word computed from the abridged one | nt/src/exception32.rs | Intel 64 and IA-32 Architectures Software Developer's Manual, Vol. 1, x87 FPU and FXSAVE chapters |
+| Segment selectors in a fault's CONTEXT (0x23 code and 0x53 FS under WoW64), DF clear while handlers run, the x87 full tag word, x87 error and data selectors reported as 0, and the initial x87 control word 0x27f on both bitnesses | nt/src/exception32.rs, guest/ntdll | Observed on Windows 11 via tests/programs/seh_context.c, as 64-bit and 32-bit builds |
 | Thread exit codes from return and ExitThread, STILL_ACTIVE (259) while running, wait results (0, WAIT_TIMEOUT 258, WAIT_FAILED with error 6 on a closed handle), TlsGetValue clearing the last error, ExitProcess ending running threads | nt/src/syscalls.rs, guest/kernel32 | Observed on Windows 11 via tests/programs/threads.c |
 | DLL_THREAD_ATTACH and DLL_THREAD_DETACH notifications; CRITICAL_SECTION LockCount with waiters (-2 minus 4 per waiter) | guest/ntdll/src/thread.rs, guest/kernel32 | Microsoft documentation (DllMain; debugger documentation on displaying a critical section) |
 | Event, mutex and semaphore results: auto and manual reset, wait-any index and wait-all behavior, WAIT_ABANDONED (128) after the owner exits, errors 6 (wrong object type), 87, 288 (not owner), 298 (too many posts) | nt/src/objects.rs, nt/src/syscalls.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/sync.c |
@@ -124,6 +127,11 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/seh_vectored.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_vectored.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/programs/seh_common.h` | Original |
+| `tests/programs/seh_context.c` | Original |
+| `tests/expected/seh_context.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
+| `tests/expected/seh_context.stdout` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
+| `tests/expected/seh_context.32.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
+| `tests/expected/seh_context.32.stdout` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
 | `tests/programs/seh_frame.c` | Original |
 | `tests/programs/seh_unhandled.c` | Original |
 | `tests/programs/seh_vectored.c` | Original |
@@ -175,6 +183,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/ntdll/src/wow64.rs` | Original |
 | `guest/ntdll/src/process32.rs` | Original |
 | `guest/ntdll/src/seh32.rs` | Original |
+| `guest/ntdll/src/vectored.rs` | Original |
+| `nt/src/exception32.rs` | Original |
 | `guest/kernel32/forwards-x86.def` | Original |
 | `tests/expected/hello.32.exitcode` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
 | `tests/expected/hello.32.stdout` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
@@ -198,6 +208,12 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/files.32.stdout` | Captured on Windows 11 from tests/programs/files.c built for i686 (scripts/diff-run.sh --capture files.32) |
 | `tests/expected/locks.32.exitcode` | Captured on Windows 11 from tests/programs/locks.c built for i686 (scripts/diff-run.sh --capture locks.32) |
 | `tests/expected/locks.32.stdout` | Captured on Windows 11 from tests/programs/locks.c built for i686 (scripts/diff-run.sh --capture locks.32) |
+| `tests/expected/seh_frame.32.exitcode` | Captured on Windows 11 from tests/programs/seh_frame.c built for i686 (scripts/diff-run.sh --capture seh_frame.32) |
+| `tests/expected/seh_frame.32.stdout` | Captured on Windows 11 from tests/programs/seh_frame.c built for i686 (scripts/diff-run.sh --capture seh_frame.32) |
+| `tests/expected/seh_unhandled.32.exitcode` | Captured on Windows 11 from tests/programs/seh_unhandled.c built for i686 (scripts/diff-run.sh --capture seh_unhandled.32) |
+| `tests/expected/seh_unhandled.32.stdout` | Captured on Windows 11 from tests/programs/seh_unhandled.c built for i686 (scripts/diff-run.sh --capture seh_unhandled.32) |
+| `tests/expected/seh_vectored.32.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
+| `tests/expected/seh_vectored.32.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
 | `tests/expected/sync.32.exitcode` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/sync.32.stdout` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/threads.32.exitcode` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |

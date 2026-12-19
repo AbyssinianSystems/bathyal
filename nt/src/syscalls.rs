@@ -25,12 +25,12 @@ use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED,
     STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_MUTANT_NOT_OWNED,
     STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
+use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD, EXCEPTION_RECORD32};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 
 use crate::abi;
-use crate::exception;
+use crate::{exception, exception32};
 use crate::handles::{Handles, Object, CURRENT_PROCESS};
 use crate::objects::{self, Event, Mutant, Semaphore};
 use crate::sync::Lock;
@@ -364,8 +364,15 @@ impl<P: Platform> Nt<P> {
             return self.not_implemented(format_args!("NtContinue with TestAlert"));
         }
         let mut regs = f.context();
-        // SAFETY: guest pointer; see the module note on validation.
-        exception::apply_windows(&unsafe { ptr::read_unaligned(context) }, &mut regs);
+        // SAFETY: guest pointers; see the module note on validation. A 32-bit
+        // process passes the x86 layout.
+        unsafe {
+            if self.setup.wow64 {
+                exception32::apply_wow64(&ptr::read_unaligned(context.cast()), &mut regs);
+            } else {
+                exception::apply_windows(&ptr::read_unaligned(context), &mut regs);
+            }
+        }
         f.set_context(&regs);
         STATUS_SUCCESS
     }
@@ -380,9 +387,18 @@ impl<P: Platform> Nt<P> {
         if first != 0 {
             return self.not_implemented(format_args!("NtRaiseException first chance"));
         }
-        // SAFETY: guest pointer; see the module note on validation.
-        let record = unsafe { ptr::read_unaligned(record) };
-        self.unhandled(record.ExceptionCode, record.ExceptionAddress as u64, "no handler")
+        // SAFETY: guest pointer; see the module note on validation. A 32-bit
+        // process passes the x86 layout.
+        let (code, address) = unsafe {
+            if self.setup.wow64 {
+                let r = ptr::read_unaligned(record.cast::<EXCEPTION_RECORD32>());
+                (r.ExceptionCode, u64::from(r.ExceptionAddress))
+            } else {
+                let r = ptr::read_unaligned(record);
+                (r.ExceptionCode, r.ExceptionAddress as u64)
+            }
+        };
+        self.unhandled(code, address, "no handler")
     }
 
     /// Virtual memory calls act on the current process only, so far.
@@ -619,13 +635,12 @@ impl<P: Platform> Nt<P> {
             self.platform.log(format_args!("guest fault {:?} at {:#x}: no Windows exception for it", fault.kind, fault.pc));
             self.unhandled(STATUS_UNHANDLED_EXCEPTION, fault.pc, "untranslated fault");
         };
-        let stack_limit = match self.current_thread() {
-            Some(t) if self.dispatcher != 0 => t.stack_limit,
+        let stack = match self.current_thread() {
+            Some(t) if self.dispatcher != 0 => exception::Stack { limit: t.stack_limit, base: t.stack_base },
             _ => self.unhandled(record.ExceptionCode, fault.pc, "before exception dispatch was set up"),
         };
-        let context = exception::to_windows(regs);
-        // SAFETY: the stack from its limit up is the guest thread's own memory.
-        if unsafe { exception::deliver(&record, &context, regs, self.dispatcher, stack_limit) }.is_err() {
+        // SAFETY: the stack is the guest thread's own memory.
+        if unsafe { exception::deliver(&record, regs, self.dispatcher, stack, fault.compat) }.is_err() {
             self.unhandled(record.ExceptionCode, fault.pc, "no stack left to dispatch it");
         }
     }

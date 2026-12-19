@@ -198,10 +198,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     }
 
     let mut nt = Nt::new(platform, handles, vm);
-    // 32-bit exceptions are not dispatched yet: a fault ends the process.
-    if !wow64 {
-        nt.set_exception_dispatcher(dispatcher as u64);
-    }
+    nt.set_exception_dispatcher(dispatcher as u64);
     let stack_reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(thread::MAX_STACK);
     nt.set_thread_setup(ThreadSetup { peb: peb as u64, start: thread_start as u64, stack_reserve, tls: tls_template, wow64 });
     let (main, rsp) = nt.new_thread(0).map_err(StartError::Memory)?;

@@ -1,0 +1,51 @@
+handlers added: yes
+read from 0x10
+exception: code=0xc0000005 flags=0x0 params=0x2 0x0 0x10
+  exception address is the instruction: yes
+  context rip is the instruction: yes
+  context rbx kept: yes
+  context segments: yes
+  context flags: 0x1003f
+  rbx changed by handler: yes
+write to 0x20
+exception: code=0xc0000005 flags=0x0 params=0x2 0x1 0x20
+  exception address is the instruction: yes
+  context rip is the instruction: yes
+  context rbx kept: yes
+  context segments: yes
+  context flags: 0x1003f
+  rbx changed by handler: yes
+ud2
+exception: code=0xc000001d flags=0x0 params=0x0
+  exception address is the instruction: yes
+  context rip is the instruction: yes
+  context rbx kept: yes
+  context segments: yes
+  context flags: 0x1003f
+  rbx changed by handler: yes
+int3
+exception: code=0x80000003 flags=0x0 params=0x1 0x0
+  exception address is the instruction: yes
+  context rip is the instruction: yes
+  context rbx kept: yes
+  context segments: yes
+  context flags: 0x1003f
+  rbx changed by handler: yes
+divide by zero
+exception: code=0xc0000094 flags=0x0 params=0x0
+  exception address is the instruction: yes
+  context rip is the instruction: yes
+  context rbx kept: yes
+  context segments: yes
+  context flags: 0x1003f
+  rbx changed by handler: yes
+RaiseException
+exception: code=0xe0000001 flags=0x0 params=0x2 0x1234 0xabcd
+  exception address set: yes
+RaiseException returned
+handler order: first skip first skip first skip first skip
+remove first: yes
+remove first again: no
+exception: code=0xe0000001 flags=0x0 params=0x0
+  exception address set: yes
+after removal, handlers called: skip

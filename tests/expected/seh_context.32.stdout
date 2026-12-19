@@ -1,0 +1,13 @@
+ud2 with 1.0 and 0.0 on the x87 stack, xmm0 set, DF set
+exception: code=0xc000001d flags=0x0 params=0x0
+  segments: cs=0x23 ds=0x2b es=0x2b fs=0x53 gs=0x2b ss=0x2b
+  context DF set: yes
+  handler runs with DF clear: yes
+  x87 control 0x27f, status 0x3000, tag 0x1fff
+  x87 st0 bytes 9..0: 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0x0
+  x87 error selector 0x0, extended abridged tag 0xc0
+  mxcsr 0x1f80, xmm0 low 0x12345678
+after continuing:
+  DF still set: yes
+  x87 stack kept (0.0 over 1.0): yes
+  xmm0 kept: yes

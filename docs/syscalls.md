@@ -88,9 +88,13 @@ A fault in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP on Linux) reache
 
 Dispatch runs in guest ntdll (`guest/ntdll/src/seh.rs`), written from Microsoft's documentation of x64 exception handling: vectored handlers, then frame-based handlers found through each image's `.pdata` and `.xdata`, then the filter `SetUnhandledExceptionFilter` set. A handler that continues execution resumes through `NtContinue`. `RaiseException` takes the same path from `RtlRaiseException`. `__C_specific_handler` lives in ntdll; kernel32 and msvcrt forward to it, and kernel32 also forwards `RtlRaiseException` and `RtlUnwindEx`. If nothing handles an exception, `NtRaiseException` (second chance) logs it and the process exits with the exception code.
 
+A 32-bit thread takes the x86 path (`docs/wow64.md`). The platform reports whether the guest ran in compatibility mode at the fault; nt then writes a `WOW64_CONTEXT` and an `EXCEPTION_RECORD32` (`nt/src/exception32.rs`) and passes their addresses on the stack, stdcall. The i686 ntdll (`guest/ntdll/src/seh32.rs`) runs the vectored handlers, then the registration chain from `fs:[0]`, then the top-level filter. Each record must be 4-byte aligned and inside the TIB's stack bounds, and a walk stops after 4096 records. `RtlUnwind` calls the handlers of the records above its target with `EXCEPTION_UNWINDING` set, unlinks them and returns; kernel32 forwards it. `NtContinue` and `NtRaiseException` read the x86 layouts from a 32-bit process. Segment selectors are never taken from a guest context.
+
+Delivery writes only inside the thread's stack as nt recorded it at creation, not as the guest-writable TIB says, and clears the direction flag before the dispatcher runs.
+
 Each thread keeps the dispatch in progress in Bathyal's private area past the end of its TEB (`abi::TEB_BATHYAL_PRIVATE`); the vectored list is shared under a lock and handlers run without it.
 
-Limits: `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses it; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
+Limits: on x86, SafeSEH handler tables and SEHOP chain validation are not checked, and nested exceptions and collided unwinds are not marked (Windows wraps each handler call in a frame of its own). `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses it; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
 
 ## Threads
 

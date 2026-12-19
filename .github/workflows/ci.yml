@@ -47,3 +47,13 @@ jobs:
             scripts/diff-run.sh "$(basename "$src" .c).32" || status=1
           done
           exit $status
+
+      # M4 gate (#15): diff-run.sh reports a skipped 32-bit build as SKIP and exits
+      # 0, so without this CI stays green with M4 unfinished. bathyal-pending-32
+      # stays allowed: those tests still run and show as PENDING.
+      - name: No test skips its 32-bit build
+        run: |
+          if grep -l '^// bathyal-skip-32:' tests/programs/*.c; then
+            echo "the tests above still skip their i686 build" >&2
+            exit 1
+          fi
