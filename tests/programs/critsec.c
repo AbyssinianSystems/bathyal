@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // Critical sections on one thread (initialize, recursive enter, leave, delete) and
 // SetUnhandledExceptionFilter returning the previous filter. Prints the documented

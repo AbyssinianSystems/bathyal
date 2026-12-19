@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // C runtime streams shared between threads: four threads fprintf and fputs
 // whole lines into one FILE at once, then the file is read back. Each call locks

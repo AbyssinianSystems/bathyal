@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // Virtual memory: VirtualAlloc, VirtualFree, VirtualProtect and VirtualQuery.
 // Reserve vs commit, 64K allocation granularity, page rounding, decommit, release,

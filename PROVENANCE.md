@@ -172,3 +172,5 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/crt_stat.exitcode` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_stat.stdout` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
 | `docs/wow64.md` | Original |
+| `tests/expected/hello.32.exitcode` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
+| `tests/expected/hello.32.stdout` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |

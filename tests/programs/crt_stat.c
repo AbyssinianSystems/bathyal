@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // The C runtime's _stat64 and _wstat64 on files and directories: mode bits
 // (including execute bits by extension), size, link count, drive numbers, and

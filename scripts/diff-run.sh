@@ -8,6 +8,7 @@
 #   scripts/diff-run.sh --capture TEST    run on Windows, write tests/expected (WSL only)
 #
 # TEST is a name (hello), a source (tests/programs/hello.c) or an exe (build/tests/hello.exe).
+# NAME.32 (hello.32) is the i686 build of tests/programs/NAME.c.
 # Expected results live in tests/expected/TEST.stdout and tests/expected/TEST.exitcode.
 # Stdout is captured through a pipe on both sides, so neither side has a console.
 # If tests/programs/TEST.stdin exists, it is the program's standard input on both
@@ -17,7 +18,8 @@
 #
 # A test whose source has a "// bathyal-pending: REASON" line is expected to fail
 # on Bathyal: in expected mode a failure prints PENDING and exits 0, and a pass
-# exits 1 so the marker gets removed.
+# exits 1 so the marker gets removed. "// bathyal-pending-32: REASON" does the same
+# for the i686 build only, and "// bathyal-skip-32: REASON" prints SKIP for it.
 #
 # Environment: BATHYAL_BIN (default target/debug/bathyal).
 set -euo pipefail
@@ -34,12 +36,23 @@ if [ $# -ne 1 ]; then
 fi
 
 name=$(basename "$1"); name=${name%.exe}; name=${name%.c}
+base=${name%.32}
+source="$root/tests/programs/$base.c"
+pending_tag="bathyal-pending"
+if [ "$base" != "$name" ]; then
+    pending_tag="bathyal-pending-32"
+    skip=$(sed -n 's|^// bathyal-skip-32:[[:space:]]*||p' "$source" 2>/dev/null | head -n1)
+    if [ -n "$skip" ]; then
+        echo "SKIP $name: $skip"
+        exit 0
+    fi
+fi
 exe="$root/build/tests/$name.exe"
 bathyal=${BATHYAL_BIN:-$root/target/debug/bathyal}
 expected="$root/tests/expected"
 [ -f "$exe" ] || { echo "missing $exe: run scripts/build-tests.sh" >&2; exit 2; }
 
-stdin="$root/tests/programs/$name.stdin"
+stdin="$root/tests/programs/$base.stdin"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -129,12 +142,12 @@ if ! cmp -s "$work/want.exitcode" "$work/got.exitcode"; then
     status=1
 fi
 pending=""
-if [ -f "$root/tests/programs/$name.c" ]; then
-    pending=$(sed -n 's|^// bathyal-pending:[[:space:]]*||p' "$root/tests/programs/$name.c" | head -n1)
+if [ -f "$source" ]; then
+    pending=$(sed -n "s|^// $pending_tag:[[:space:]]*||p" "$source" | head -n1)
 fi
 if [ -n "$pending" ] && [ "$mode" = expected ]; then
     if [ $status -eq 0 ]; then
-        echo "UNEXPECTED PASS $name: remove its bathyal-pending line"
+        echo "UNEXPECTED PASS $name: remove its $pending_tag line"
         exit 1
     fi
     echo "PENDING $name: $pending"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // Byte-range locks against reads and writes, and waiting for a lock: what a
 // second handle on the same file may do inside a range the first handle locked

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -fno-builtin
+// bathyal-skip-32: not yet ported to i686 (M4)
 //
 // The msvcrt functions MinGW's default CRT startup relies on, called directly:
 // heap (malloc, calloc, free), memory (memcpy, memmove, memset, memcmp), strings
