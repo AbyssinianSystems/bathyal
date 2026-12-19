@@ -732,9 +732,11 @@ pub extern "system" fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u3
     unsafe { RtlRemoveVectoredExceptionHandler(handle) }
 }
 
-/// Raise a software exception. Windows marks it EXCEPTION_SOFTWARE_ORIGINATE (observed
-/// via tests/programs/seh_vectored.c) and keeps only EXCEPTION_NONCONTINUABLE of
-/// `flags`. At most 15 arguments (EXCEPTION_MAXIMUM_PARAMETERS) are kept.
+/// Raise a software exception. Windows keeps only EXCEPTION_NONCONTINUABLE of
+/// `flags`, and on x64 also marks the exception EXCEPTION_SOFTWARE_ORIGINATE; a
+/// 32-bit program under WoW64 does not see that flag (both observed via
+/// tests/programs/seh_vectored.c). At most 15 arguments
+/// (EXCEPTION_MAXIMUM_PARAMETERS) are kept.
 ///
 /// # Safety
 /// `arguments` must hold `count` values, or be null.
@@ -743,7 +745,10 @@ pub unsafe extern "system" fn RaiseException(code: u32, flags: u32, count: u32, 
     // SAFETY: plain data; all-zero is valid.
     let mut record: EXCEPTION_RECORD = unsafe { core::mem::zeroed() };
     record.ExceptionCode = code as NTSTATUS;
-    record.ExceptionFlags = (flags & EXCEPTION_NONCONTINUABLE) | EXCEPTION_SOFTWARE_ORIGINATE;
+    record.ExceptionFlags = flags & EXCEPTION_NONCONTINUABLE;
+    if cfg!(target_arch = "x86_64") {
+        record.ExceptionFlags |= EXCEPTION_SOFTWARE_ORIGINATE;
+    }
     if !arguments.is_null() {
         let n = (count as usize).min(record.ExceptionInformation.len());
         // SAFETY: caller contract.
