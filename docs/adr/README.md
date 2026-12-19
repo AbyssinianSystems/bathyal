@@ -18,4 +18,18 @@ These mirror the org's BDR rules.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [ADR-001](ADR-001-record-architecture-decisions.md) | Record architecture decisions | Draft |
+| [ADR-001](ADR-001-record-architecture-decisions.md) | Record Architecture Decisions | Approved |
+| [ADR-002](ADR-002-platform-trait-boundary.md) | NT Personality Behind a Platform Trait | Approved |
+| [ADR-003](ADR-003-existing-linux-kernel-features-only.md) | Existing Linux Kernel Features Only | Approved |
+| [ADR-004](ADR-004-syscall-with-syscall-user-dispatch.md) | Guest ntdll Runs syscall, Trapped by Syscall User Dispatch | Approved |
+| [ADR-005](ADR-005-windows-is-the-test-oracle.md) | Real Windows Is the Test Oracle | Approved |
+| [ADR-006](ADR-006-no-microsoft-code-and-provenance.md) | No Microsoft Code; Provenance Before Porting | Approved |
+| [ADR-007](ADR-007-windows-rs-metadata-and-no-std-core.md) | Win32 Types From windows-rs Metadata; no_std Core | Approved |
+| [ADR-008](ADR-008-direct3d-via-dxvk-and-vkd3d-proton.md) | Direct3D via DXVK and vkd3d-proton | Approved |
+| [ADR-009](ADR-009-futex-waits-instead-of-ntsync.md) | Futex Waits Instead of ntsync | Approved |
+| [ADR-010](ADR-010-wow64-in-one-process.md) | WoW64 in One 64-bit Process | Approved |
+| [ADR-011](ADR-011-wow64-far-call-syscall-stub.md) | 32-bit NT Calls via a Far Call to a 64-bit syscall Stub | Approved |
+| [ADR-012](ADR-012-strict-import-loading.md) | Strict Import Loading That Logs Every Missing Import | Approved |
+| [ADR-013](ADR-013-guest-environment-block.md) | Guest Environment From Fixed Defaults and --env | Approved |
+| [ADR-014](ADR-014-msvcrt-in-rust.md) | Guest msvcrt in Original Rust, Only What Tests Call | Approved |
+| [ADR-015](ADR-015-drive-c-is-the-working-directory.md) | Drive C: Is the Working Directory Until M7 | Approved |

@@ -1,6 +1,6 @@
 # ADR-001: Record Architecture Decisions
 
-Status: Draft
+Status: Approved
 Date: 2026-12-19
 Owners: Rihoj
 Approvers: Rihoj
@@ -18,7 +18,7 @@ Record each architecture decision as an ADR in `docs/adr/`, following the rules 
 - One place to find why Bathyal works the way it does, with a date and an approver.
 - The org ownership matrix can link a real ADR index.
 - Each decision costs a short document.
-- Existing decisions need backfilling; that is tracked separately and not done by this ADR.
+- Existing decisions are backfilled as ADR-002 to ADR-015, dated to when each was made.
 
 ## Alternatives Considered
 
