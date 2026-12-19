@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-pending: threads are not implemented yet
 //
 // Threads: CreateThread with a parameter, return value and ExitThread as exit codes,
 // thread ids, WaitForSingleObject with and without a timeout, STILL_ACTIVE, Sleep,
