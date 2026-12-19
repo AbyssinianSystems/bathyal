@@ -1,0 +1,8 @@
+fclose: 0
+eof 1, error 0
+lines 12000, bad 0, out of order 0
+thread 0 wrote 3000 lines
+thread 1 wrote 3000 lines
+thread 2 wrote 3000 lines
+thread 3 wrote 3000 lines
+delete: 1

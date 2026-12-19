@@ -8,12 +8,15 @@
 //! are unbuffered. FILE has msvcrt's documented `_iobuf` layout and flag values
 //! where programs can see them: MinGW's static code sets and clears `_IOLOCKED`
 //! (0x8000) in `_flag` around stream calls, and treats streams past `_iob[19]` as
-//! `_FILEX`, a FILE with a lock after it. So `_iob` has msvcrt's 20 entries. Streams
-//! are not locked here: one thread at a time. `ftell` on a text-mode stream counts
+//! `_FILEX`, a FILE with a lock after it. So `_iob` has msvcrt's 20 entries. Each
+//! stream call holds that stream's lock (`_lock(16 + index)`), as msvcrt's do, so
+//! threads may share a stream; opening a stream and first-use setup hold lock 1.
+//! A descriptor used directly is not locked. `ftell` on a text-mode stream counts
 //! bytes as read after translation.
 
 use core::ffi::c_void;
 use core::ptr;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ,
@@ -78,15 +81,45 @@ struct Fd {
 
 const CLOSED: Fd = Fd { handle: ptr::null_mut(), flags: 0, peek: -1 };
 static mut FDS: [Fd; MAX_FDS] = [CLOSED; MAX_FDS];
-static mut STD_READY: bool = false;
+static STD_READY: AtomicBool = AtomicBool::new(false);
+
+/// The lock that guards opening streams and descriptors and first-use setup.
+const OPEN_LOCK: i32 = 1;
+/// msvcrt's lock number for `_iob[0]`; stream `i` uses `STREAM_LOCKS + i`.
+const STREAM_LOCKS: i32 = 16;
+
+/// Holds a lock from crate::misc for its lifetime.
+struct Held(i32);
+
+impl Held {
+    fn new(number: i32) -> Self {
+        crate::misc::_lock(number);
+        Self(number)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        crate::misc::_unlock(self.0);
+    }
+}
+
+/// Lock the stream `f` for one call, if it is one of `_iob`'s.
+fn lock_stream(f: *mut FILE) -> Option<Held> {
+    let index = (f as usize).checked_sub(iob() as usize)? / size_of::<FILE>();
+    (index < MAX_STREAMS && (f as usize - iob() as usize) % size_of::<FILE>() == 0).then(|| Held::new(STREAM_LOCKS + index as i32))
+}
 
 fn fds() -> &'static mut [Fd; MAX_FDS] {
-    // SAFETY: one thread at a time (see the module note). The standard
-    // descriptors are opened on first use.
+    // SAFETY: entries change under a stream's lock or OPEN_LOCK (see the module
+    // note). The standard descriptors are opened on first use.
     unsafe {
         let fds = (&raw mut FDS).as_mut().unwrap_unchecked();
-        if !STD_READY {
-            STD_READY = true;
+        if !STD_READY.load(Ordering::Acquire) {
+            let _open = Held::new(OPEN_LOCK);
+            if STD_READY.load(Ordering::Relaxed) {
+                return fds;
+            }
             for (fd, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().enumerate() {
                 let handle = GetStdHandle(which);
                 if handle.is_null() || handle == INVALID_HANDLE_VALUE {
@@ -95,6 +128,7 @@ fn fds() -> &'static mut [Fd; MAX_FDS] {
                 let device = if GetFileType(handle) == FILE_TYPE_CHAR { FD_DEVICE } else { 0 };
                 fds[fd] = Fd { handle, flags: FD_OPEN | FD_TEXT | device, peek: -1 };
             }
+            STD_READY.store(true, Ordering::Release);
         }
         fds
     }
@@ -334,14 +368,17 @@ const MAX_STREAMS: usize = 20;
 const EMPTY: FILE = FILE { pos: 0, len: 0, _cnt: 0, _pad: 0, buf: ptr::null_mut(), flags: 0, fd: -1, ungot: -1, cap: 0, _tmpfname: ptr::null_mut() };
 /// `_iob`: stdin, stdout and stderr, then streams fopen opens.
 static mut IOB: [FILE; MAX_STREAMS] = [EMPTY; MAX_STREAMS];
-static mut IOB_READY: bool = false;
+static IOB_READY: AtomicBool = AtomicBool::new(false);
 
 fn iob() -> *mut FILE {
-    // SAFETY: one thread at a time (see the module note).
+    // SAFETY: setup runs once under OPEN_LOCK.
     unsafe {
         let iob = (&raw mut IOB).cast::<FILE>();
-        if !IOB_READY {
-            IOB_READY = true;
+        if !IOB_READY.load(Ordering::Acquire) {
+            let _open = Held::new(OPEN_LOCK);
+            if IOB_READY.load(Ordering::Relaxed) {
+                return iob;
+            }
             for fd in 0..3 {
                 let s = &mut *iob.add(fd);
                 s.fd = fd as i32;
@@ -351,6 +388,7 @@ fn iob() -> *mut FILE {
                     s.flags |= S_NOBUF;
                 }
             }
+            IOB_READY.store(true, Ordering::Release);
         }
         iob
     }
@@ -514,7 +552,8 @@ fn fflush_stream(s: &mut FILE) -> i32 {
 pub fn flush_all() {
     let iob = iob();
     for i in 0..MAX_STREAMS {
-        // SAFETY: an element of _iob.
+        let _held = Held::new(STREAM_LOCKS + i as i32);
+        // SAFETY: an element of _iob, under its lock.
         let s = unsafe { &mut *iob.add(i) };
         if s.flags & S_OPEN != 0 && s.flags & S_WRITING != 0 {
             flush_stream(s);
@@ -526,6 +565,7 @@ pub fn flush_all() {
 /// `f` must be null or a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fflush(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     if f.is_null() {
         flush_all();
         return 0;
@@ -541,6 +581,7 @@ pub unsafe extern "C" fn fflush(f: *mut FILE) -> i32 {
 /// `data` must hold `size * count` bytes; `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fwrite(data: *const c_void, size: usize, count: usize, f: *mut FILE) -> usize {
+    let _held = lock_stream(f);
     let Some(total) = size.checked_mul(count).filter(|&t| t > 0) else { return 0 };
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return 0 };
@@ -553,6 +594,7 @@ pub unsafe extern "C" fn fwrite(data: *const c_void, size: usize, count: usize, 
 /// `text` must be NUL-terminated; `f` a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fputs(text: *const u8, f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     // SAFETY: caller contract.
@@ -566,9 +608,10 @@ pub unsafe extern "C" fn fputs(text: *const u8, f: *mut FILE) -> i32 {
 /// `text` must be NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn puts(text: *const u8) -> i32 {
+    let out = iob().wrapping_add(1);
+    let _held = lock_stream(out);
     // SAFETY: _iob[1] is stdout; caller contract for `text`.
     unsafe {
-        let out = iob().add(1);
         if fputs(text, out) == EOF {
             return EOF;
         }
@@ -580,6 +623,7 @@ pub unsafe extern "C" fn puts(text: *const u8) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fputc(c: i32, f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     if put_bytes(s, &[c as u8]) == 1 { i32::from(c as u8) } else { EOF }
@@ -589,6 +633,7 @@ pub unsafe extern "C" fn fputc(c: i32, f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn putc(c: i32, f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe { fputc(c, f) }
 }
@@ -597,6 +642,7 @@ pub unsafe extern "C" fn putc(c: i32, f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fgetc(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     match unsafe { stream(f) } {
         Some(s) => get_byte(s),
@@ -608,6 +654,7 @@ pub unsafe extern "C" fn fgetc(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getc(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe { fgetc(f) }
 }
@@ -616,6 +663,7 @@ pub unsafe extern "C" fn getc(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ungetc(c: i32, f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     if c == EOF || s.ungot >= 0 {
@@ -630,6 +678,7 @@ pub unsafe extern "C" fn ungetc(c: i32, f: *mut FILE) -> i32 {
 /// `buf` must be writable for `n` bytes; `f` a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fgets(buf: *mut u8, n: i32, f: *mut FILE) -> *mut u8 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return ptr::null_mut() };
     if n <= 0 {
@@ -660,6 +709,7 @@ pub unsafe extern "C" fn fgets(buf: *mut u8, n: i32, f: *mut FILE) -> *mut u8 {
 /// `data` must be writable for `size * count` bytes; `f` a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fread(data: *mut c_void, size: usize, count: usize, f: *mut FILE) -> usize {
+    let _held = lock_stream(f);
     let Some(total) = size.checked_mul(count).filter(|&t| t > 0) else { return 0 };
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return 0 };
@@ -681,6 +731,7 @@ pub unsafe extern "C" fn fread(data: *mut c_void, size: usize, count: usize, f: 
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferror(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe { stream(f) }.map_or(0, |s| (s.flags & S_ERR) as i32)
 }
@@ -689,6 +740,7 @@ pub unsafe extern "C" fn ferror(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn feof(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe { stream(f) }.map_or(0, |s| (s.flags & S_EOF) as i32)
 }
@@ -697,6 +749,7 @@ pub unsafe extern "C" fn feof(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn clearerr(f: *mut FILE) {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     if let Some(s) = unsafe { stream(f) } {
         s.flags &= !(S_ERR | S_EOF);
@@ -707,6 +760,7 @@ pub unsafe extern "C" fn clearerr(f: *mut FILE) {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _fileno(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe { stream(f) }.map_or(-1, |s| s.fd)
 }
@@ -715,6 +769,7 @@ pub unsafe extern "C" fn _fileno(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fseek(f: *mut FILE, offset: i32, whence: i32) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return -1 };
     if !(0..=2).contains(&whence) {
@@ -732,6 +787,7 @@ pub unsafe extern "C" fn fseek(f: *mut FILE, offset: i32, whence: i32) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ftell(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return -1 };
     let Ok(position) = fd_seek(s.fd, 0, 1) else { return -1 };
@@ -755,6 +811,7 @@ pub unsafe extern "C" fn ftell(f: *mut FILE) -> i32 {
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rewind(f: *mut FILE) {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     unsafe {
         fseek(f, 0, 0);
@@ -767,6 +824,7 @@ pub unsafe extern "C" fn rewind(f: *mut FILE) {
 /// while the stream uses it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setvbuf(f: *mut FILE, buf: *mut u8, mode: i32, size: usize) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return -1 };
     if mode != IONBF && mode != IOFBF && mode != IOLBF || (mode != IONBF && !(2..=i32::MAX as usize).contains(&size)) {
@@ -802,6 +860,7 @@ pub unsafe extern "C" fn setvbuf(f: *mut FILE, buf: *mut u8, mode: i32, size: us
 /// `f` must be a stream from this runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fclose(f: *mut FILE) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     let mut result = flush_stream(s);
@@ -857,7 +916,8 @@ pub unsafe extern "C" fn _wfopen(name: *const u16, mode: *const u16) -> *mut FIL
         }
     }
     let iob = iob();
-    // SAFETY: elements of _iob.
+    let _open = Held::new(OPEN_LOCK);
+    // SAFETY: elements of _iob, claimed under OPEN_LOCK.
     let Some(slot) = (3..MAX_STREAMS).map(|i| unsafe { &mut *iob.add(i) }).find(|s| s.flags & S_OPEN == 0) else {
         set_errno(EMFILE);
         return ptr::null_mut();
@@ -879,6 +939,43 @@ pub unsafe extern "C" fn _wfopen(name: *const u16, mode: *const u16) -> *mut FIL
     slot.fd = fd;
     slot.flags = flags;
     slot
+}
+
+/// Narrow names are ASCII until code pages exist.
+///
+/// # Safety
+/// Both strings must be NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fopen(name: *const u8, mode: *const u8) -> *mut FILE {
+    let (mut wide_name, mut wide_mode) = ([0u16; 261], [0u16; 16]);
+    // SAFETY: caller contract.
+    let widened = unsafe { widen_ascii(name, &mut wide_name) && widen_ascii(mode, &mut wide_mode) };
+    if !widened {
+        not_implemented("msvcrt.fopen: a name or mode beyond ASCII or too long");
+        set_errno(EINVAL);
+        return ptr::null_mut();
+    }
+    // SAFETY: both are NUL-terminated.
+    unsafe { _wfopen(wide_name.as_ptr(), wide_mode.as_ptr()) }
+}
+
+/// Copy a NUL-terminated ASCII string into `out` as UTF-16, NUL included.
+///
+/// # Safety
+/// `text` must be NUL-terminated.
+unsafe fn widen_ascii(text: *const u8, out: &mut [u16]) -> bool {
+    for (i, w) in out.iter_mut().enumerate() {
+        // SAFETY: caller contract; stops at the NUL.
+        let b = unsafe { *text.add(i) };
+        if b >= 0x80 {
+            return false;
+        }
+        *w = u16::from(b);
+        if b == 0 {
+            return true;
+        }
+    }
+    false
 }
 
 #[unsafe(no_mangle)]
@@ -917,6 +1014,7 @@ pub extern "C" fn fprintf() {
 /// `format` must be NUL-terminated and `args` hold the arguments it names.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vfprintf(f: *mut FILE, format: *const u8, args: *const u64) -> i32 {
+    let _held = lock_stream(f);
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return -1 };
     let mut out = StreamOut { stream: s, count: 0, failed: false };
@@ -947,6 +1045,7 @@ impl crate::printf::Sink for StreamOut<'_> {
 /// The strings must be NUL-terminated.
 pub unsafe fn report_assertion(expression: *const u8, file: *const u8, line: u32) {
     let err = iob().wrapping_add(2);
+    let _held = lock_stream(err);
     // SAFETY: caller contract; stderr is a stream from this runtime.
     unsafe {
         let s = &mut *err;

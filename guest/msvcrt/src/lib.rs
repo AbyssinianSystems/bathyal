@@ -228,19 +228,24 @@ pub unsafe extern "C" fn _initterm(start: *mut Handler, end: *mut Handler) {
 const MAX_ONEXIT: usize = 64;
 static mut ONEXIT: [Handler; MAX_ONEXIT] = [None; MAX_ONEXIT];
 static mut ONEXIT_COUNT: usize = 0;
+/// The crate::misc lock that guards the table.
+const ONEXIT_LOCK: i32 = 8;
 
 /// Register `handler` to run at exit. Returns it, or null when the table is full.
 #[unsafe(no_mangle)]
 pub extern "C" fn _onexit(handler: Handler) -> Handler {
-    // SAFETY: one thread so far.
-    unsafe {
-        if ONEXIT_COUNT == MAX_ONEXIT || handler.is_none() {
-            return None;
+    misc::_lock(ONEXIT_LOCK);
+    // SAFETY: the table changes only under ONEXIT_LOCK.
+    let added = unsafe {
+        let room = ONEXIT_COUNT < MAX_ONEXIT && handler.is_some();
+        if room {
+            ONEXIT[ONEXIT_COUNT] = handler;
+            ONEXIT_COUNT += 1;
         }
-        ONEXIT[ONEXIT_COUNT] = handler;
-        ONEXIT_COUNT += 1;
-    }
-    handler
+        room
+    };
+    misc::_unlock(ONEXIT_LOCK);
+    if added { handler } else { None }
 }
 
 /// Run the registered exit functions, newest first, then flush every stream,
@@ -252,13 +257,24 @@ pub extern "C" fn _cexit() {
 }
 
 fn run_onexit() {
-    // SAFETY: one thread so far. A handler may register more; they run too.
-    unsafe {
-        while ONEXIT_COUNT > 0 {
-            ONEXIT_COUNT -= 1;
-            if let Some(f) = ONEXIT[ONEXIT_COUNT] {
-                f();
+    // Each handler runs without the lock. A handler may register more; they run too.
+    loop {
+        misc::_lock(ONEXIT_LOCK);
+        // SAFETY: the table changes only under ONEXIT_LOCK.
+        let next = unsafe {
+            if ONEXIT_COUNT == 0 {
+                None
+            } else {
+                ONEXIT_COUNT -= 1;
+                Some(ONEXIT[ONEXIT_COUNT])
             }
+        };
+        misc::_unlock(ONEXIT_LOCK);
+        match next {
+            // SAFETY: a function the program registered.
+            Some(Some(f)) => unsafe { f() },
+            Some(None) => {}
+            None => break,
         }
     }
 }
