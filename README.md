@@ -2,7 +2,7 @@
 
 Bathyal is a Rust runtime that runs unmodified Windows PE programs by acting as the Windows NT kernel and its core services. Guest code runs natively on the CPU; every system call it makes is answered by Bathyal. It runs on Linux first and on its own Rust kernel later.
 
-Status: Milestone 1 (hello console). See [docs/milestones.md](docs/milestones.md).
+Status: Milestone 4 (32-bit programs). M1 to M3 are closed. See [docs/milestones.md](docs/milestones.md).
 
 ## Layout
 

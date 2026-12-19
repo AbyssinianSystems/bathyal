@@ -65,6 +65,7 @@ cargo clippy --workspace -- -D warnings
 - **One test suite, two backends.** Tests must not depend on Linux details, so they pass unchanged on Bathyal's own kernel later.
 - **Stay in scope.** Implement only what the current milestone's test programs call. Stub everything else with a logged `STATUS_NOT_IMPLEMENTED`.
 - **Ask before widening scope** or changing any decision in this file.
+- **Record decisions.** Architecture decisions are ADRs in `docs/adr/` (rules in its README). A decision made in an issue gets its ADR in the PR that implements it. Product-level decisions are BDRs in AbyssinianSystems/AbyssinianSystems; Bathyal has no cross-system contract in AbyssinianSystems/Contracts.
 - **Commits:** small, one concern each.
 
 ## Known hard problems
@@ -92,8 +93,10 @@ M3 (real console app) closed Dec 18, 2026: the unmodified SQLite 3.55.0 shell (`
 
 ## Open decisions
 
-- ~~Guest-to-host call mechanism for M1~~: decided. Guest ntdll stubs run `syscall`; Syscall User Dispatch traps it on Linux. See `docs/syscalls.md`.
-- ~~32-bit execution for M4~~: decided. WoW64 in one 64-bit process: 32-bit code runs in compatibility mode below 2 GB, and the i686 ntdll thunks calls to the 64-bit ABI. See `docs/wow64.md`.
+Decided ones have ADRs in `docs/adr/`.
+
+- ~~Guest-to-host call mechanism for M1~~: decided. Guest ntdll stubs run `syscall`; Syscall User Dispatch traps it on Linux. See `docs/syscalls.md`, ADR-004.
+- ~~32-bit execution for M4~~: decided. WoW64 in one 64-bit process: 32-bit code runs in compatibility mode below 2 GB, and the i686 ntdll thunks calls to the 64-bit ABI. See `docs/wow64.md`, ADR-010; the trap is a far call to a 64-bit `syscall` stub, ADR-011 (#31).
 - Kernel boot path: decided when the kernel track starts.
 
 ## Working with Rihoj
