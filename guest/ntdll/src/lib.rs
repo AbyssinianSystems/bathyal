@@ -21,6 +21,7 @@ mod mem;
 mem_exports!();
 
 mod seh;
+mod thread;
 
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
@@ -45,6 +46,14 @@ syscall_stub!(NtProtectVirtualMemory, abi::NT_PROTECT_VIRTUAL_MEMORY);
 syscall_stub!(NtQueryVirtualMemory, abi::NT_QUERY_VIRTUAL_MEMORY);
 syscall_stub!(NtContinue, abi::NT_CONTINUE);
 syscall_stub!(NtRaiseException, abi::NT_RAISE_EXCEPTION);
+syscall_stub!(NtTerminateThread, abi::NT_TERMINATE_THREAD);
+syscall_stub!(NtWaitForSingleObject, abi::NT_WAIT_FOR_SINGLE_OBJECT);
+syscall_stub!(NtClose, abi::NT_CLOSE);
+syscall_stub!(NtQueryInformationThread, abi::NT_QUERY_INFORMATION_THREAD);
+syscall_stub!(NtDelayExecution, abi::NT_DELAY_EXECUTION);
+syscall_stub!(BathyalCreateThread, abi::NT_BATHYAL_CREATE_THREAD);
+syscall_stub!(BathyalWaitOnAddress, abi::NT_BATHYAL_WAIT_ON_ADDRESS);
+syscall_stub!(BathyalWakeAddress, abi::NT_BATHYAL_WAKE_ADDRESS);
 // Bathyal-private: BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS.
 // Guest DLLs call it from every stub so the host logs which function was reached.
 syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);
@@ -72,6 +81,7 @@ fn terminate(status: i32) -> ! {
 /// `block` must be the start block Bathyal built for this process.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
+    thread::set_start_block(block);
     // SAFETY: the host built the block; routines are code in loaded images.
     unsafe {
         let block = &*block;
