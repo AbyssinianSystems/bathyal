@@ -58,7 +58,8 @@ run_windows() {
     case "$winexe" in
         *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
     esac
-    (cd /mnt/c && cmd.exe /v:on /c "$winexe & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    # Run from the exe's own fresh directory, so tests that create files do so there.
+    (cd "$dir" && cmd.exe /v:on /c "$winexe & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
     rm -rf "$dir"
     local code
     code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')
@@ -75,9 +76,12 @@ run_windows() {
 
 run_bathyal() {
     rm -f "$work/bathyal.code"
+    # Run from an empty directory, as on Windows.
+    rm -rf "$work/cwd"
+    mkdir "$work/cwd"
     local status
     set +e
-    "$bathyal" --exit-code-file "$work/bathyal.code" "$exe" | cat >"$1"
+    (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe") | cat >"$1"
     status=${PIPESTATUS[0]}
     set -e
     if [ -s "$work/bathyal.code" ]; then
