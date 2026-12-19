@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-pending: files and directories are not implemented yet
 //
 // Files and directories by relative path: CreateFileW dispositions and the last
 // error each leaves, reading, writing, the file pointer, sizes and end of file,
