@@ -28,7 +28,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
 | x86 exception model: the registration chain from fs:[0] ending in 0xFFFFFFFF, the EXCEPTION_ROUTINE contract and its dispositions, RtlUnwind calling and unlinking the frames above a target with EXCEPTION_UNWINDING, registration records checked against the TIB stack bounds | guest/ntdll/src/seh32.rs, tests/programs/seh_frame.c | General public knowledge of Win32 SEH (Matt Pietrek, "A Crash Course on the Depths of Win32 Structured Exception Handling", MSJ, January 1997) and the MinGW-w64 public `excpt.h`; no code copied |
 | FSAVE and FXSAVE formats, and the full tag word computed from the abridged one | nt/src/exception32.rs | Intel 64 and IA-32 Architectures Software Developer's Manual, Vol. 1, x87 FPU and FXSAVE chapters |
-| WoW64 segment selectors 0x23 (code) and 0x53 (FS) in a 32-bit CONTEXT | nt/src/exception32.rs, guest/ntdll/src/seh32.rs | General public knowledge; not confirmed by a test yet |
+| Segment selectors in a fault's CONTEXT (0x23 code and 0x53 FS under WoW64), DF clear while handlers run, the x87 full tag word, x87 error and data selectors reported as 0, and the initial x87 control word 0x27f on both bitnesses | nt/src/exception32.rs, guest/ntdll | Observed on Windows 11 via tests/programs/seh_context.c, as 64-bit and 32-bit builds |
 | Thread exit codes from return and ExitThread, STILL_ACTIVE (259) while running, wait results (0, WAIT_TIMEOUT 258, WAIT_FAILED with error 6 on a closed handle), TlsGetValue clearing the last error, ExitProcess ending running threads | nt/src/syscalls.rs, guest/kernel32 | Observed on Windows 11 via tests/programs/threads.c |
 | DLL_THREAD_ATTACH and DLL_THREAD_DETACH notifications; CRITICAL_SECTION LockCount with waiters (-2 minus 4 per waiter) | guest/ntdll/src/thread.rs, guest/kernel32 | Microsoft documentation (DllMain; debugger documentation on displaying a critical section) |
 | Event, mutex and semaphore results: auto and manual reset, wait-any index and wait-all behavior, WAIT_ABANDONED (128) after the owner exits, errors 6 (wrong object type), 87, 288 (not owner), 298 (too many posts) | nt/src/objects.rs, nt/src/syscalls.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/sync.c |
@@ -128,6 +128,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/seh_vectored.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/programs/seh_common.h` | Original |
 | `tests/programs/seh_context.c` | Original |
+| `tests/expected/seh_context.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
+| `tests/expected/seh_context.stdout` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
+| `tests/expected/seh_context.32.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
+| `tests/expected/seh_context.32.stdout` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
 | `tests/programs/seh_frame.c` | Original |
 | `tests/programs/seh_unhandled.c` | Original |
 | `tests/programs/seh_vectored.c` | Original |

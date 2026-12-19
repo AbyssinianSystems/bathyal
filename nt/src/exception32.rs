@@ -28,15 +28,15 @@ const SEG_FS: u32 = 0x53;
 
 // FXSAVE image offsets. The host saves the 64-bit format, where the instruction and
 // data pointers are 8 bytes; the 32-bit format a WoW64 context carries has a 4-byte
-// offset followed by a selector instead.
+// offset followed by a selector. Windows reports both selectors as 0 (observed via
+// tests/programs/seh_context.c; current processors deprecate them), and a 32-bit
+// thread's pointers fit in 4 bytes, so the two formats hold the same bytes.
 const FX_FCW: usize = 0;
 const FX_FSW: usize = 2;
 const FX_FTW: usize = 4;
 const FX_FOP: usize = 6;
 const FX_FIP: usize = 8;
-const FX_FCS: usize = 12;
 const FX_FDP: usize = 16;
-const FX_FDS: usize = 20;
 const FX_ST0: usize = 32;
 /// Bytes of one x87 register: a 64-bit significand and a 16-bit sign and exponent.
 const ST_BYTES: usize = 10;
@@ -51,10 +51,6 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 fn put_u16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());
-}
-
-fn put_u32(b: &mut [u8], at: usize, v: u32) {
-    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
 /// The full two-bit tag of each physical x87 register, from the abridged FXSAVE tag
@@ -91,9 +87,9 @@ fn float_save(fx: &[u8; 512]) -> WOW64_FLOATING_SAVE_AREA {
         StatusWord: u32::from(u16_at(fx, FX_FSW)),
         TagWord: u32::from(full_tag(fx)),
         ErrorOffset: u32_at(fx, FX_FIP),
-        ErrorSelector: SEG_CS | (u32::from(u16_at(fx, FX_FOP)) << 16),
+        ErrorSelector: u32::from(u16_at(fx, FX_FOP)) << 16,
         DataOffset: u32_at(fx, FX_FDP),
-        DataSelector: SEG_DATA,
+        DataSelector: 0,
         RegisterArea: [0; 80],
         Cr0NpxState: 0,
     };
@@ -125,23 +121,6 @@ fn apply_float_save(f: &WOW64_FLOATING_SAVE_AREA, fx: &mut [u8; 512]) {
     }
 }
 
-/// The 32-bit FXSAVE format of the host's 64-bit image: the pointers' upper halves
-/// become the code and data selectors.
-fn fxsave32(fx: &[u8; 512]) -> [u8; 512] {
-    let mut out = *fx;
-    put_u32(&mut out, FX_FCS, SEG_CS);
-    put_u32(&mut out, FX_FDS, SEG_DATA);
-    out
-}
-
-/// The host's 64-bit FXSAVE format of a 32-bit image: the pointers are zero-extended.
-fn fxsave64(fx: &[u8; 512]) -> [u8; 512] {
-    let mut out = *fx;
-    put_u32(&mut out, FX_FCS, 0);
-    put_u32(&mut out, FX_FDS, 0);
-    out
-}
-
 /// A WoW64 context for a 32-bit thread's registers.
 pub fn to_wow64(g: &GuestContext) -> WOW64_CONTEXT {
     let r = |i: usize| g.gpr[i] as u32;
@@ -164,7 +143,7 @@ pub fn to_wow64(g: &GuestContext) -> WOW64_CONTEXT {
         EFlags: g.rflags as u32,
         Esp: r(4),
         SegSs: SEG_DATA,
-        ExtendedRegisters: fxsave32(&g.fxsave),
+        ExtendedRegisters: g.fxsave,
         ..WOW64_CONTEXT::default()
     }
 }
@@ -187,7 +166,7 @@ pub fn apply_wow64(c: &WOW64_CONTEXT, g: &mut GuestContext) {
         g.rflags = u64::from(c.EFlags);
     }
     if flags & WOW64_CONTEXT_EXTENDED_REGISTERS == WOW64_CONTEXT_EXTENDED_REGISTERS {
-        g.fxsave = fxsave64(&c.ExtendedRegisters);
+        g.fxsave = c.ExtendedRegisters;
     } else if flags & WOW64_CONTEXT_FLOATING_POINT == WOW64_CONTEXT_FLOATING_POINT {
         apply_float_save(&c.FloatSave, &mut g.fxsave);
     }
@@ -213,6 +192,10 @@ pub fn record32(r: &EXCEPTION_RECORD) -> EXCEPTION_RECORD32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn put_u32(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
     use windows_sys::Win32::System::Diagnostics::Debug::WOW64_CONTEXT_INTEGER;
 
     fn sample() -> GuestContext {
@@ -241,9 +224,9 @@ mod tests {
         assert_eq!((c.SegCs, c.SegSs, c.SegFs, c.ContextFlags), (0x23, 0x2b, 0x53, FAULT_CONTEXT_FLAGS));
         // Physical 0 to 5 empty, 6 valid, 7 zero.
         assert_eq!(c.FloatSave.TagWord, 0b0100_1111_1111_1111);
-        assert_eq!((c.FloatSave.ControlWord, c.FloatSave.ErrorOffset, c.FloatSave.ErrorSelector & 0xffff), (0x37f, 0x40_2000, 0x23));
+        assert_eq!((c.FloatSave.ControlWord, c.FloatSave.ErrorOffset, c.FloatSave.ErrorSelector & 0xffff), (0x37f, 0x40_2000, 0));
         assert_eq!(&c.FloatSave.RegisterArea[..10], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
-        assert_eq!((u32_at(&c.ExtendedRegisters, FX_FCS), c.ExtendedRegisters[160]), (0x23, 0xaa));
+        assert_eq!((u32_at(&c.ExtendedRegisters, 12), c.ExtendedRegisters[160]), (0, 0xaa));
     }
 
     #[test]
