@@ -126,6 +126,7 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
 /// `si_code` for an integer divide by zero (Linux uapi asm-generic/siginfo.h).
 const FPE_INTDIV: libc::c_int = 1;
 
+/// Signals that mean the guest hit a processor fault.
 const FAULT_SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
 
 /// Install `handler` for `signal` with Bathyal's restorer on the alternate stack.
