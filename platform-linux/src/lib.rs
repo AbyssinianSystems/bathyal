@@ -19,6 +19,14 @@
 //! GS base. Guest threads enter through `bathyal_enter_guest`, which saves the host
 //! stack pointer; a guest thread ends when the SIGSYS handler returns into
 //! `bathyal_guest_exited` on that saved stack, so the host thread finishes normally.
+//!
+//! A 32-bit guest thread (WoW64, `docs/wow64.md`) runs in compatibility mode (code
+//! selector 0x23) with FS based at its 32-bit TEB. Its ntdll traps with `int 0x80`,
+//! which Syscall User Dispatch also turns into SIGSYS. glibc keeps its thread pointer
+//! in FS, so every signal enters through a trampoline: if the interrupted code ran in
+//! compatibility mode, it saves the guest FS base and loads the host one (kept at the
+//! base of the thread's signal stack), and restores the guest's before returning to
+//! it. This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
 
 use core::arch::global_asm;
 use core::cell::Cell;
@@ -37,6 +45,16 @@ const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
 const SYSCALL_DISPATCH_FILTER_ALLOW: u8 = 0;
 const SYSCALL_DISPATCH_FILTER_BLOCK: u8 = 1;
 const ARCH_SET_GS: libc::c_int = 0x1001;
+const ARCH_GET_FS: libc::c_int = 0x1003;
+/// Linux's x86-64 user segment selectors: 32-bit code, and data (flat, base 0).
+const USER32_CS: u64 = 0x23;
+const USER_CS: u64 = 0x33;
+/// `AT_HWCAP2` bit for user-mode FSGSBASE (Linux uapi asm/hwcap2.h).
+const HWCAP2_FSGSBASE: libc::c_ulong = 1 << 1;
+/// Offset in `ucontext_t` of the saved code selector: the low 16 bits of
+/// `gregs[REG_CSGSFS]`.
+const CS_OFFSET: usize =
+    core::mem::offset_of!(libc::ucontext_t, uc_mcontext) + core::mem::offset_of!(libc::mcontext_t, gregs) + 8 * libc::REG_CSGSFS as usize;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SIGNAL_STACK_SIZE: usize = 256 * 1024;
 
@@ -113,11 +131,92 @@ global_asm!(
     ".popsection",
 );
 
+// Enter a 32-bit guest thread: bathyal_enter_guest32(entry, stack, teb32, save)
+// saves the host state as bathyal_enter_guest does, loads DS, ES and FS with the flat
+// user data selector (a null selector faults in compatibility mode), sets the FS base
+// to the 32-bit TEB, and far-returns to `entry` in compatibility mode on `stack`. Its
+// arguments are already on that stack. It ends the same way, at bathyal_guest_exited.
+global_asm!(
+    ".globl bathyal_enter_guest32",
+    "bathyal_enter_guest32:",
+    "push rbx",
+    "push rbp",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov [rcx], rsp",
+    "mov eax, 0x2b",
+    "mov ds, eax",
+    "mov es, eax",
+    "mov fs, eax",
+    // No FS-relative access from here on: the FS base is the guest's.
+    "wrfsbase rdx",
+    "mov rsp, rsi",
+    "xor ebp, ebp",
+    "push 0x23",
+    "push rdi",
+    // retfq: pop RIP, then CS.
+    ".byte 0x48, 0xcb",
+);
+
+// Signal trampolines: trampoline(sig, info, ucontext) calls the Rust handler between
+// the FS swaps described in the module note. The host FS base is the first word of
+// the signal stack, which is aligned to its size.
+macro_rules! signal_trampoline {
+    ($name:literal, $handler:ident) => {
+        global_asm!(
+            concat!(".globl ", $name),
+            concat!($name, ":"),
+            "push rbx",
+            "push r12",
+            "sub rsp, 8",
+            "xor r12d, r12d",
+            "mov rbx, rdx",
+            "movzx eax, word ptr [rdx + {cs}]",
+            "cmp eax, {cs32}",
+            "jne 2f",
+            "rdfsbase r12",
+            "mov rax, rsp",
+            "and rax, {mask}",
+            "mov rax, [rax]",
+            "wrfsbase rax",
+            "2:",
+            "call {handler}",
+            "test r12, r12",
+            "jz 3f",
+            "movzx eax, word ptr [rbx + {cs}]",
+            "cmp eax, {cs32}",
+            "jne 3f",
+            "wrfsbase r12",
+            "3:",
+            "add rsp, 8",
+            "pop r12",
+            "pop rbx",
+            "ret",
+            cs = const CS_OFFSET,
+            cs32 = const USER32_CS,
+            mask = const !(SIGNAL_STACK_SIZE - 1),
+            handler = sym $handler,
+        );
+    };
+}
+signal_trampoline!("bathyal_sigsys_trampoline", on_sigsys);
+signal_trampoline!("bathyal_fault_trampoline", on_fault);
+
 extern "C" {
     static bathyal_sigreturn: u8;
     static bathyal_sigreturn_end: u8;
     fn bathyal_enter_guest(entry: u64, stack: u64, arg0: u64, save: *mut u64, arg1: u64);
+    fn bathyal_enter_guest32(entry: u64, stack: u64, teb32: u64, save: *mut u64);
     fn bathyal_guest_exited();
+    fn bathyal_sigsys_trampoline();
+    fn bathyal_fault_trampoline();
+}
+
+/// Whether the interrupted code ran in compatibility mode: a 32-bit guest thread.
+fn compat_mode(uc: &libc::ucontext_t) -> bool {
+    uc.uc_mcontext.gregs[libc::REG_CSGSFS as usize] as u64 & 0xffff == USER32_CS
 }
 
 /// The `struct sigaction` the kernel's `rt_sigaction` takes, which differs from glibc's.
@@ -198,6 +297,13 @@ impl SyscallFrame for Frame<'_> {
     }
 
     fn arg(&self, index: usize) -> u64 {
+        if compat_mode(self.uc) {
+            // A 32-bit ntdll passes `edx` pointing at its arguments, widened to u64.
+            let args = self.uc.uc_mcontext.gregs[libc::REG_RDX as usize] as u64 & 0xffff_ffff;
+            // SAFETY: the guest ntdll's argument array, on its stack. A bad pointer
+            // faults here, in Bathyal, and ends the process.
+            return unsafe { ptr::read_unaligned((args + 8 * index as u64) as *const u64) };
+        }
         match index {
             0 => self.uc.uc_mcontext.gregs[libc::REG_R10 as usize] as u64,
             1 => self.uc.uc_mcontext.gregs[libc::REG_RDX as usize] as u64,
@@ -230,6 +336,9 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
         let g = &mut frame.uc.uc_mcontext.gregs;
         g[libc::REG_RIP as usize] = bathyal_guest_exited as usize as libc::greg_t;
         g[libc::REG_RSP as usize] = HOST_RSP.with(Cell::get) as libc::greg_t;
+        // Back to 64-bit mode, which also keeps the host FS base (see the trampoline).
+        let csgsfs = g[libc::REG_CSGSFS as usize] as u64;
+        g[libc::REG_CSGSFS as usize] = ((csgsfs & !0xffff) | USER_CS) as libc::greg_t;
         if !frame.uc.uc_mcontext.fpregs.is_null() {
             // SAFETY: the kernel's FPU state for this signal.
             unsafe {
@@ -388,12 +497,12 @@ impl LinuxPlatform {
 
     /// Install the process-wide signal handlers, once.
     fn install_handlers(&self) -> Result<()> {
-        install_handler(libc::SIGSYS, on_sigsys as usize)?;
+        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as usize)?;
         // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
         // handler's own system calls would trap. This replaces Rust's stack-overflow
         // handler; a fault in Bathyal itself still ends the process.
         for signal in FAULT_SIGNALS {
-            install_handler(signal, on_fault as usize)?;
+            install_handler(signal, bathyal_fault_trampoline as usize)?;
         }
         Ok(())
     }
@@ -402,6 +511,10 @@ impl LinuxPlatform {
     /// once the guest thread ends. `ready` hears whether setup worked, before the
     /// guest starts.
     fn run_on_this_thread(&self, entry: GuestEntry, ready: impl FnOnce(Result<()>)) {
+        if entry.teb32 != 0 && !has_fsgsbase() {
+            self.log(format_args!("32-bit programs need the FSGSBASE instructions (Linux 5.9 or later on a CPU with them)"));
+            return ready(Err(errno_error(libc::ENOSYS)));
+        }
         let stack = match self.prepare_thread(entry.teb) {
             Ok(stack) => stack,
             Err(e) => return ready(Err(e)),
@@ -411,7 +524,13 @@ impl LinuxPlatform {
         // From here every system call traps until the guest thread ends.
         // SAFETY: the NT personality built a valid stack, TEB and entry point; the
         // guest thread ends through end_thread, which returns here.
-        unsafe { bathyal_enter_guest(entry.entry, entry.stack_pointer, entry.arg0, HOST_RSP.with(Cell::as_ptr), entry.arg1) };
+        unsafe {
+            if entry.teb32 != 0 {
+                bathyal_enter_guest32(entry.entry, entry.stack_pointer, entry.teb32, HOST_RSP.with(Cell::as_ptr));
+            } else {
+                bathyal_enter_guest(entry.entry, entry.stack_pointer, entry.arg0, HOST_RSP.with(Cell::as_ptr), entry.arg1);
+            }
+        }
         // Back on the host with the selector at ALLOW. Drop the signal stack.
         let off = libc::stack_t { ss_sp: ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: 0 };
         // SAFETY: the stack is no longer in use: this code runs on the host stack.
@@ -431,8 +550,17 @@ impl LinuxPlatform {
             libc::sigemptyset(&mut none);
             libc::pthread_sigmask(libc::SIG_SETMASK, &none, ptr::null_mut());
         }
-        // Alternate signal stack, so the handler never runs on the guest stack.
-        let stack = self.map(None, SIGNAL_STACK_SIZE, Protection::ReadWrite)?;
+        // Alternate signal stack, so the handler never runs on the guest stack. It is
+        // aligned to its size so the trampolines find its base, which holds this
+        // thread's host FS base.
+        let stack = self.map_aligned_signal_stack()?;
+        let mut host_fs: u64 = 0;
+        // SAFETY: ARCH_GET_FS writes the FS base to a valid u64.
+        if unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_FS, &mut host_fs as *mut u64) } != 0 {
+            return Err(last_error());
+        }
+        // SAFETY: the first word of the stack we just mapped.
+        unsafe { stack.cast::<u64>().write(host_fs) };
         let ss = libc::stack_t { ss_sp: stack.cast(), ss_flags: 0, ss_size: SIGNAL_STACK_SIZE };
         // SAFETY: ss describes memory we just mapped.
         if unsafe { libc::sigaltstack(&ss, ptr::null_mut()) } != 0 {
@@ -453,6 +581,31 @@ impl LinuxPlatform {
         }
         TEB.with(|t| t.set(teb));
         Ok(stack)
+    }
+}
+
+/// Whether user code may use RDFSBASE and WRFSBASE.
+fn has_fsgsbase() -> bool {
+    // SAFETY: getauxval has no preconditions.
+    unsafe { libc::getauxval(libc::AT_HWCAP2) & HWCAP2_FSGSBASE != 0 }
+}
+
+impl LinuxPlatform {
+    /// Map a signal stack of SIGNAL_STACK_SIZE bytes aligned to its size.
+    fn map_aligned_signal_stack(&self) -> Result<*mut u8> {
+        let p = self.map(None, 2 * SIGNAL_STACK_SIZE, Protection::ReadWrite)? as usize;
+        let base = (p + SIGNAL_STACK_SIZE - 1) & !(SIGNAL_STACK_SIZE - 1);
+        // SAFETY: both pieces lie inside the mapping just made and are not in use.
+        unsafe {
+            if base > p {
+                libc::munmap(p as *mut libc::c_void, base - p);
+            }
+            let end = base + SIGNAL_STACK_SIZE;
+            if p + 2 * SIGNAL_STACK_SIZE > end {
+                libc::munmap(end as *mut libc::c_void, p + 2 * SIGNAL_STACK_SIZE - end);
+            }
+        }
+        Ok(base as *mut u8)
     }
 }
 

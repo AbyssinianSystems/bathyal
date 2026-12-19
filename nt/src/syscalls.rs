@@ -46,6 +46,8 @@ pub struct ThreadSetup {
     /// The executable's stack reservation, used when a thread asks for none.
     pub stack_reserve: usize,
     pub tls: Option<TlsTemplate>,
+    /// A 32-bit process: threads get a 32-bit TEB and run in compatibility mode.
+    pub wow64: bool,
 }
 
 /// The process state, behind [`Shared`]'s lock.
@@ -233,7 +235,7 @@ impl<P: Platform> Nt<P> {
     /// initial stack pointer; the caller starts it.
     pub fn new_thread(&mut self, reserve: usize) -> Result<(Arc<Thread>, u64), NTSTATUS> {
         let reserve = if reserve == 0 { self.setup.stack_reserve } else { reserve };
-        let (thread, rsp) = thread::create(self.platform, &mut self.vm, self.setup.peb, self.setup.tls, self.next_thread_id, reserve)?;
+        let (thread, rsp) = thread::create(self.platform, &mut self.vm, self.setup.peb, self.setup.tls, self.next_thread_id, reserve, self.setup.wow64)?;
         self.next_thread_id += 4;
         self.threads.insert(thread.teb, thread.clone());
         Ok((thread, rsp))
@@ -268,7 +270,7 @@ impl<P: Platform> Nt<P> {
         let reserve = if reserve == 0 { self.setup.stack_reserve as u64 } else { reserve };
         let reserve = usize::try_from(reserve.max(commit)).unwrap_or(thread::MAX_STACK);
         let (thread, rsp) = self.new_thread(reserve)?;
-        let entry = GuestEntry { entry: self.setup.start, stack_pointer: rsp, teb: thread.teb, arg0: start, arg1: argument };
+        let entry = thread_entry(&thread, self.setup.start, rsp, start, argument);
         if let Err(e) = self.platform.spawn_guest(entry) {
             self.platform.log(format_args!("cannot start a guest thread: {e}"));
             self.threads.remove(&thread.teb);
@@ -913,6 +915,16 @@ pub(crate) unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {
     }
 }
 
+/// Where `thread` starts: `entry(arg0, arg1)` on the stack at `sp`, in the thread's
+/// mode. A 32-bit thread takes its arguments on the stack.
+pub fn thread_entry(thread: &Thread, entry: u64, sp: u64, arg0: u64, arg1: u64) -> GuestEntry {
+    if thread.teb32 != 0 {
+        // SAFETY: `sp` is the WoW64 stack pointer thread::create returned with `thread`.
+        unsafe { thread::set_wow64_arguments(sp, arg0, arg1) };
+    }
+    GuestEntry { entry, stack_pointer: sp, teb: thread.teb, arg0, arg1, teb32: thread.teb32 }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::boxed::Box;
@@ -1095,7 +1107,7 @@ mod tests {
 
         fn shared() -> (&'static Shared<MockPlatform>, &'static MockPlatform) {
             let (mut nt, platform) = nt(false);
-            nt.set_thread_setup(ThreadSetup { peb: 0x7000, start: THREAD_START, stack_reserve: 0x10000, tls: None });
+            nt.set_thread_setup(ThreadSetup { peb: 0x7000, start: THREAD_START, stack_reserve: 0x10000, tls: None, wow64: false });
             (Box::leak(Box::new(Shared::new(platform, nt))), platform)
         }
 
@@ -1211,3 +1223,4 @@ mod tests {
         }
     }
 }
+

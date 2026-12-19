@@ -124,12 +124,17 @@ pub struct GuestEntry {
     pub arg0: u64,
     /// Second integer argument (`rdx`).
     pub arg1: u64,
+    /// For a 32-bit thread (WoW64, `docs/wow64.md`): the value for the FS base, its
+    /// 32-bit TEB. The thread then runs in compatibility mode; its arguments are on
+    /// the stack, so `arg0` and `arg1` are not used. 0 for a 64-bit thread.
+    pub teb32: u64,
 }
 
 /// One guest system call, as the guest's `syscall` instruction left it.
 ///
 /// Arguments follow the Windows x64 system call convention: the first four in `r10`,
-/// `rdx`, `r8`, `r9`, the rest on the guest stack. The backend hides where they live.
+/// `rdx`, `r8`, `r9`, the rest on the guest stack. A 32-bit thread's ntdll passes them
+/// already widened to 64 bits (`docs/wow64.md`). The backend hides where they live.
 pub trait SyscallFrame {
     /// The system call number from `eax`.
     fn number(&self) -> u32;

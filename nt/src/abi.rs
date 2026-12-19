@@ -152,3 +152,31 @@ pub const DRIVE_ROOT: &str = "C:\\";
 /// Index into `TEB.Reserved1` of `ClientId` (TEB offset 0x40): the process id, then
 /// the thread id at the next slot.
 pub const TEB_CLIENT_ID_SLOT: usize = 8;
+
+/// WoW64: a 32-bit process's thread has a 64-bit TEB and, this far after it, a 32-bit
+/// TEB, as on Windows. FS points at the 32-bit one.
+pub const TEB32_OFFSET: usize = 0x2000;
+
+/// Bytes allocated for each TEB of a 32-bit process: the 64-bit TEB (with Bathyal's
+/// private area), then the 32-bit TEB.
+pub const TEB_ALLOCATION_WOW64: usize = 0x3000;
+
+/// The process facts a 32-bit process's guest ntdll needs to build its 32-bit PEB and
+/// process parameters (`docs/wow64.md`): the host builds only the 64-bit ones. Each
+/// string is a pointer to UTF-16 code units below 4 GB and its length in bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ProcessInfo {
+    pub std_handles: [u64; 3],
+    pub image_path: [u64; 2],
+    pub command_line: [u64; 2],
+    pub current_directory: [u64; 2],
+}
+
+/// What a 32-bit process's `BathyalProcessStart` receives: the start block, then the
+/// process facts.
+#[repr(C)]
+pub struct StartBlock32 {
+    pub start: StartBlock,
+    pub process: ProcessInfo,
+}

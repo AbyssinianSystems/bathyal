@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Process start: load the executable, build the PEB, process parameters, TEB and
 //! stack, then hand the thread to the guest.
+//!
+//! A 32-bit executable gets a WoW64 process (`docs/wow64.md`): 32-bit DLLs, memory
+//! below 2 GB, and threads with a 32-bit TEB in compatibility mode. Its guest ntdll
+//! builds the 32-bit PEB from `abi::ProcessInfo`.
 
 use alloc::boxed::Box;
 use core::convert::Infallible;
 use core::fmt;
 use core::mem::size_of;
 
-use platform::{GuestEntry, Platform, StdStream};
+use platform::{Platform, StdStream};
 use windows_sys::Win32::Foundation::{NTSTATUS, UNICODE_STRING};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS};
@@ -15,7 +19,8 @@ use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS};
 use crate::abi;
 use crate::handles::{Handles, Object};
 use crate::loader::{ImageSource, LoadError, Loader};
-use crate::syscalls::{Nt, Shared, ThreadSetup};
+use crate::pe::Machine;
+use crate::syscalls::{thread_entry, Nt, Shared, ThreadSetup};
 use crate::thread::{self, TlsTemplate};
 use crate::vm::AddressSpace;
 
@@ -62,6 +67,10 @@ impl fmt::Display for StartError {
 /// guest code has run.
 pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
     let mut loader = Loader::new(platform, source);
+    // The executable decides the process's machine, and so which ntdll loads.
+    let machine = crate::pe::machine(exe).map_err(|e| StartError::Load(LoadError::BadImage(exe_name.into(), e)))?;
+    loader.machine = Some(machine);
+    let wow64 = machine == Machine::I386;
     // Every process has ntdll, imported or not; it holds the process start routine.
     let ntdll = loader.load_system("ntdll.dll").map_err(StartError::Load)?;
     let exe_index = loader.load_exe(exe_name, exe).map_err(StartError::Load)?;
@@ -78,7 +87,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
 
     // Every image, then everything process start allocates, goes in the address space.
     let page = platform.page_size();
-    let mut vm = AddressSpace::new(page);
+    let mut vm = if wow64 { AddressSpace::new_wow64(page) } else { AddressSpace::new(page) };
     for m in &loader.modules {
         vm.add_image(m.base, m.size, m.page_protect.clone());
     }
@@ -148,7 +157,24 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     }
     // What guest ntdll runs before the executable: per module, in dependency order,
     // TLS callbacks then the DLL entry point. Windows does not call ntdll's entry.
-    let block = map(&mut vm, size_of::<abi::StartBlock>())?.cast::<abi::StartBlock>();
+    // A 32-bit process's block is a StartBlock32: the start block, then the facts its
+    // ntdll needs for the 32-bit PEB. The strings are the process parameters' own,
+    // which lie below 2 GB like all of its memory.
+    let block_size = if wow64 { size_of::<abi::StartBlock32>() } else { size_of::<abi::StartBlock>() };
+    let block = map(&mut vm, block_size)?.cast::<abi::StartBlock>();
+    if wow64 {
+        // SAFETY: fresh zeroed mapping sized for a StartBlock32; params was filled above.
+        unsafe {
+            let string = |s: &UNICODE_STRING| [s.Buffer as u64, u64::from(s.Length)];
+            let info = &mut (*block.cast::<abi::StartBlock32>()).process;
+            for (i, h) in std_handles.iter().enumerate() {
+                info.std_handles[i] = *h;
+            }
+            info.image_path = string(&(*params).ImagePathName);
+            info.command_line = string(&(*params).CommandLine);
+            info.current_directory = string(&*(&raw const (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>());
+        }
+    }
     let mut routines = alloc::vec::Vec::new();
     for &i in &loader.init_order {
         let m = &loader.modules[i];
@@ -172,10 +198,13 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     }
 
     let mut nt = Nt::new(platform, handles, vm);
-    nt.set_exception_dispatcher(dispatcher as u64);
+    // 32-bit exceptions are not dispatched yet: a fault ends the process.
+    if !wow64 {
+        nt.set_exception_dispatcher(dispatcher as u64);
+    }
     let stack_reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(thread::MAX_STACK);
-    nt.set_thread_setup(ThreadSetup { peb: peb as u64, start: thread_start as u64, stack_reserve, tls: tls_template });
+    nt.set_thread_setup(ThreadSetup { peb: peb as u64, start: thread_start as u64, stack_reserve, tls: tls_template, wow64 });
     let (main, rsp) = nt.new_thread(0).map_err(StartError::Memory)?;
     let shared: &'static Shared<P> = Box::leak(Box::new(Shared::new(platform, nt)));
-    platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp, teb: main.teb, arg0: block as u64, arg1: 0 }, shared)
+    platform.run_guest(thread_entry(&main, start_routine as u64, rsp, block as u64, 0), shared)
 }

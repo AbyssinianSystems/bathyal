@@ -7,7 +7,8 @@
 //! Linux keeps. `--exit-code-file` also writes the full 32-bit code to FILE in decimal.
 //!
 //! Bathyal's own DLLs (ntdll.dll, kernel32.dll, ...) are read from `--guest-dir`, else
-//! `$BATHYAL_GUEST_DIR`, else the guest workspace's release build directory.
+//! `$BATHYAL_GUEST_DIR`, else the guest workspace's release build directory for the
+//! program's machine: x86_64 for a 64-bit program, i686 for a 32-bit one.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,8 +28,12 @@ impl nt::ImageSource for GuestDir {
     }
 }
 
-fn default_guest_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/target/x86_64-pc-windows-gnu/release")
+fn default_guest_dir(exe: &[u8]) -> PathBuf {
+    let target = match nt::machine(exe) {
+        Ok(nt::Machine::I386) => "i686-pc-windows-gnu",
+        _ => "x86_64-pc-windows-gnu",
+    };
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/target").join(target).join("release")
 }
 
 fn usage() -> ExitCode {
@@ -56,7 +61,6 @@ fn main() -> ExitCode {
         }
     }
     let Some(program) = program else { return usage() };
-    let guest_dir = guest_dir.unwrap_or_else(default_guest_dir);
 
     let platform = match exit_code_file {
         None => LinuxPlatform::default(),
@@ -78,6 +82,7 @@ fn main() -> ExitCode {
         }
     };
     let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let guest_dir = guest_dir.unwrap_or_else(|| default_guest_dir(&exe));
 
     let source = GuestDir(guest_dir);
     match nt::start(platform, &name, &exe, &source) {

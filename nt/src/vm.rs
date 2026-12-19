@@ -36,6 +36,8 @@ pub const GRANULARITY: usize = 0x10000;
 /// `SYSTEM_INFO` values).
 pub const MIN_ADDRESS: usize = 0x10000;
 pub const MAX_ADDRESS: usize = 0x7FFF_FFFE_FFFF;
+/// The highest user-mode address of a 32-bit process without /LARGEADDRESSAWARE.
+pub const MAX_ADDRESS_WOW64: usize = 0x7FFE_FFFF;
 
 /// A page's state inside an allocation: reserved, or committed with a protection.
 const RESERVED: u32 = 0;
@@ -54,6 +56,8 @@ struct Allocation {
 
 pub struct AddressSpace {
     page: usize,
+    /// The highest address an allocation may cover.
+    max_address: usize,
     allocations: BTreeMap<usize, Allocation>,
 }
 
@@ -85,7 +89,12 @@ fn check_protection<P: Platform>(platform: &P, protect: u32) -> Result<u32, NTST
 
 impl AddressSpace {
     pub fn new(page: usize) -> Self {
-        Self { page, allocations: BTreeMap::new() }
+        Self { page, max_address: MAX_ADDRESS, allocations: BTreeMap::new() }
+    }
+
+    /// An address space for a 32-bit process: every allocation below 2 GB.
+    pub fn new_wow64(page: usize) -> Self {
+        Self { page, max_address: MAX_ADDRESS_WOW64, allocations: BTreeMap::new() }
     }
 
     fn page_down(&self, addr: usize) -> usize {
@@ -127,7 +136,7 @@ impl AddressSpace {
         if matches!(protect, PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) {
             return Err(STATUS_INVALID_PAGE_PROTECTION);
         }
-        let end = addr.checked_add(size).filter(|&e| e <= MAX_ADDRESS + 1).ok_or(STATUS_INVALID_PARAMETER)?;
+        let end = addr.checked_add(size).filter(|&e| e <= self.max_address + 1).ok_or(STATUS_INVALID_PARAMETER)?;
         let end = align_up(end, self.page);
 
         if kind & MEM_RESERVE == 0 && addr != 0 {
@@ -163,7 +172,12 @@ impl AddressSpace {
     /// Map `span` inaccessible bytes on a 64K boundary wherever the host has room.
     fn map_aligned<P: Platform>(&self, platform: &P, span: usize) -> Result<usize, NTSTATUS> {
         let len = span + GRANULARITY;
-        let p = platform.map(None, len, Protection::NoAccess).map_err(|_| STATUS_NO_MEMORY)? as usize;
+        let p = if self.max_address == MAX_ADDRESS {
+            platform.map(None, len, Protection::NoAccess)
+        } else {
+            platform.map_below(self.max_address + 1, len, Protection::NoAccess)
+        };
+        let p = p.map_err(|_| STATUS_NO_MEMORY)? as usize;
         let base = align_up(p, GRANULARITY);
         let (head, tail) = (base - p, len - (base - p) - span);
         // Giving back the slack cannot fail in a way that matters: if it does, the
@@ -259,7 +273,7 @@ impl AddressSpace {
     /// NtQueryVirtualMemory, MemoryBasicInformation: the run of pages from `addr`
     /// that share one state and protection.
     pub fn query(&self, addr: usize) -> Result<MEMORY_BASIC_INFORMATION, NTSTATUS> {
-        if addr > MAX_ADDRESS {
+        if addr > self.max_address {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let start = self.page_down(addr);
@@ -279,7 +293,7 @@ impl AddressSpace {
                 m.Type = if a.image { MEM_IMAGE } else { MEM_PRIVATE };
             }
             None => {
-                let next = self.allocations.range(start + 1..).next().map_or(MAX_ADDRESS + 1, |(&b, _)| b);
+                let next = self.allocations.range(start + 1..).next().map_or(self.max_address + 1, |(&b, _)| b);
                 m.RegionSize = next - start;
                 m.State = MEM_FREE;
                 m.Protect = PAGE_NOACCESS;
