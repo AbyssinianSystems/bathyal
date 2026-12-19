@@ -16,21 +16,111 @@ use platform::{FaultKind, GuestFault, GuestHandler, Platform, StdStream, Syscall
 use windows_sys::Win32::Foundation::{
     NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
     STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
-    STATUS_UNHANDLED_EXCEPTION,
+    STATUS_INFO_LENGTH_MISMATCH, STATUS_UNHANDLED_EXCEPTION,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 
 use crate::abi;
 use crate::handles::{Handles, Object, CURRENT_PROCESS};
+use crate::vm::AddressSpace;
 
 pub struct Nt<P: Platform + 'static> {
     platform: &'static P,
     handles: Handles,
+    vm: AddressSpace,
 }
 
 impl<P: Platform> Nt<P> {
-    pub fn new(platform: &'static P, handles: Handles) -> Self {
-        Self { platform, handles }
+    pub fn new(platform: &'static P, handles: Handles, vm: AddressSpace) -> Self {
+        Self { platform, handles, vm }
+    }
+
+    /// Virtual memory calls act on the current process only, so far.
+    fn check_process(&self, call: &str, process: u64) -> Result<(), NTSTATUS> {
+        if process == CURRENT_PROCESS {
+            Ok(())
+        } else {
+            Err(self.not_implemented(format_args!("{call} on handle {process:#x}")))
+        }
+    }
+
+    /// NtAllocateVirtualMemory(ProcessHandle, *BaseAddress, ZeroBits, *RegionSize,
+    /// AllocationType, Protect)
+    fn allocate_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (process, base, zero_bits, size, kind, protect) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3), f.arg(4) as u32, f.arg(5) as u32);
+        self.check_process("NtAllocateVirtualMemory", process)?;
+        if zero_bits != 0 {
+            return Err(self.not_implemented(format_args!("NtAllocateVirtualMemory with ZeroBits")));
+        }
+        let (base, size) = (base as *mut usize, size as *mut usize);
+        if base.is_null() || size.is_null() {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        // SAFETY: guest pointers; see the module note on validation.
+        unsafe {
+            let (b, s) = self.vm.allocate(self.platform, *base, *size, kind, protect)?;
+            (*base, *size) = (b, s);
+        }
+        Ok(())
+    }
+
+    /// NtFreeVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize, FreeType)
+    fn free_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (process, base, size, kind) = (f.arg(0), f.arg(1) as *mut usize, f.arg(2) as *mut usize, f.arg(3) as u32);
+        self.check_process("NtFreeVirtualMemory", process)?;
+        if base.is_null() || size.is_null() {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        // SAFETY: guest pointers; see the module note on validation.
+        unsafe {
+            let (b, s) = self.vm.free(self.platform, *base, *size, kind)?;
+            (*base, *size) = (b, s);
+        }
+        Ok(())
+    }
+
+    /// NtProtectVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize, NewProtect,
+    /// *OldProtect)
+    fn protect_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (process, base, size, protect, old) = (f.arg(0), f.arg(1) as *mut usize, f.arg(2) as *mut usize, f.arg(3) as u32, f.arg(4) as *mut u32);
+        self.check_process("NtProtectVirtualMemory", process)?;
+        if base.is_null() || size.is_null() || old.is_null() {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        // SAFETY: guest pointers; see the module note on validation.
+        unsafe {
+            let (b, s, o) = self.vm.protect(self.platform, *base, *size, protect)?;
+            (*base, *size, *old) = (b, s, o);
+        }
+        Ok(())
+    }
+
+    /// NtQueryVirtualMemory(ProcessHandle, BaseAddress, MemoryInformationClass,
+    /// MemoryInformation, MemoryInformationLength, *ReturnLength)
+    fn query_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (process, addr, class, buffer, length, returned) = (f.arg(0), f.arg(1) as usize, f.arg(2), f.arg(3), f.arg(4) as usize, f.arg(5) as *mut usize);
+        self.check_process("NtQueryVirtualMemory", process)?;
+        // MemoryBasicInformation is class 0.
+        if class != 0 {
+            return Err(self.not_implemented(format_args!("NtQueryVirtualMemory class {class}")));
+        }
+        let size = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        if length < size {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        if buffer == 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        let info = self.vm.query(addr)?;
+        // SAFETY: guest pointers; see the module note on validation.
+        unsafe {
+            core::ptr::write_unaligned(buffer as *mut MEMORY_BASIC_INFORMATION, info);
+            if !returned.is_null() {
+                *returned = size;
+            }
+        }
+        Ok(())
     }
 
     fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
@@ -145,12 +235,20 @@ impl<P: Platform> GuestHandler for Nt<P> {
             abi::NT_TERMINATE_PROCESS => self.terminate_process(f.arg(0), f.arg(1) as u32),
             abi::NT_WRITE_FILE => self.write_file(f),
             abi::NT_DEVICE_IO_CONTROL_FILE => self.device_io_control(f),
+            abi::NT_ALLOCATE_VIRTUAL_MEMORY => status(self.allocate_virtual_memory(f)),
+            abi::NT_FREE_VIRTUAL_MEMORY => status(self.free_virtual_memory(f)),
+            abi::NT_PROTECT_VIRTUAL_MEMORY => status(self.protect_virtual_memory(f)),
+            abi::NT_QUERY_VIRTUAL_MEMORY => status(self.query_virtual_memory(f)),
             abi::NT_BATHYAL_NOT_IMPLEMENTED => self.guest_not_implemented(f.arg(0), f.arg(1) as usize),
             n => self.not_implemented(format_args!("system call {n:#x}")),
         };
         // NTSTATUS is 32 bits; the guest reads eax.
         status as u32 as u64
     }
+}
+
+fn status(result: Result<(), NTSTATUS>) -> NTSTATUS {
+    result.err().unwrap_or(STATUS_SUCCESS)
 }
 
 unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
@@ -176,7 +274,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use platform::{StdStream, GuestHandler};
+    use platform::{GuestHandler, Platform, StdStream};
     use windows_sys::Win32::Foundation::{
         NTSTATUS, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
         STATUS_SUCCESS,
@@ -196,7 +294,7 @@ mod tests {
         for s in [StdStream::Input, StdStream::Output, StdStream::Error] {
             handles.insert(Object::Std(s));
         }
-        (Nt::new(platform, handles), platform)
+        (Nt::new(platform, handles, crate::vm::AddressSpace::new(platform.page_size())), platform)
     }
 
     fn call(nt: &mut Nt<MockPlatform>, number: u32, args: Vec<u64>) -> NTSTATUS {

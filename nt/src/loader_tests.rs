@@ -23,6 +23,7 @@ use windows_sys::Win32::System::SystemServices::{
 };
 
 use super::{ImageSource, LoadError, Loader, Tls};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_WRITECOPY};
 use crate::pe::PeError;
 use crate::test_support::{MockPlatform, PAGE};
 
@@ -423,21 +424,28 @@ fn entry_point_is_absolute_and_zero_means_none() {
 
 #[test]
 fn section_and_header_protections() {
+    // Windows protection recorded per page, and what the host is asked for.
     let cases = [
-        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE, Protection::ReadExecute),
-        (IMAGE_SCN_MEM_READ, Protection::ReadOnly),
-        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE, Protection::ReadWrite),
-        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE, Protection::ReadWriteExecute),
-        (0, Protection::NoAccess),
+        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE, PAGE_EXECUTE_READ, Protection::ReadExecute),
+        (IMAGE_SCN_MEM_READ, PAGE_READONLY, Protection::ReadOnly),
+        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE, PAGE_WRITECOPY, Protection::ReadWrite),
+        (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE, PAGE_EXECUTE_WRITECOPY, Protection::ReadWriteExecute),
+        (0, PAGE_NOACCESS, Protection::NoAccess),
     ];
-    for (characteristics, want) in cases {
+    for (characteristics, want, host) in cases {
         let mut exe = Image::exe();
         exe.section_characteristics = characteristics;
         let (result, modules, platform) = load(&exe, Dlls::default());
         let m = &modules[result.unwrap()];
+        assert_eq!(m.page_protect[0], PAGE_READONLY, "headers");
+        let section = &m.page_protect[SECTION_RVA as usize / PAGE..(SECTION_RVA as usize + SECTION_SIZE) / PAGE];
+        assert!(section.iter().all(|&p| p == want), "{characteristics:#x}: {section:x?}");
+        // Every page's host protection was set, in runs.
         let protects = platform.protects.borrow();
-        assert!(protects.contains(&(m.base, PAGE, Protection::ReadOnly)), "headers read-only: {protects:?}");
-        assert!(protects.contains(&(m.base + SECTION_RVA as usize, SECTION_SIZE, want)), "{characteristics:#x}: {protects:?}");
+        let covered: usize = protects.iter().map(|&(_, len, _)| len).sum();
+        assert_eq!(covered, m.size);
+        let at_section = protects.iter().find(|&&(a, len, _)| a <= m.base + SECTION_RVA as usize && m.base + (SECTION_RVA as usize) < a + len);
+        assert_eq!(at_section.map(|p| p.2), Some(host), "{characteristics:#x}: {protects:?}");
     }
 }
 

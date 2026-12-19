@@ -11,6 +11,10 @@
 pub const NT_TERMINATE_PROCESS: u32 = 0x0001;
 pub const NT_WRITE_FILE: u32 = 0x0002;
 pub const NT_DEVICE_IO_CONTROL_FILE: u32 = 0x0003;
+pub const NT_ALLOCATE_VIRTUAL_MEMORY: u32 = 0x0004;
+pub const NT_FREE_VIRTUAL_MEMORY: u32 = 0x0005;
+pub const NT_PROTECT_VIRTUAL_MEMORY: u32 = 0x0006;
+pub const NT_QUERY_VIRTUAL_MEMORY: u32 = 0x0007;
 
 /// Device type of console handles: `FILE_DEVICE_CONSOLE` (windows-sys
 /// `Win32::System::Ioctl`, repeated here because this file has no dependencies).

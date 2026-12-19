@@ -8,6 +8,7 @@
 //! Not yet: forwarded exports, delay imports.
 
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ptr;
@@ -22,7 +23,10 @@ use windows_sys::Win32::System::SystemServices::{
     IMAGE_TLS_DIRECTORY64,
 };
 
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_WRITECOPY};
+
 use crate::pe::{PeError, PeFile};
+use crate::vm::host_protection;
 
 use windows_sys::Win32::System::SystemServices::IMAGE_ORDINAL_FLAG64 as ORDINAL_FLAG;
 
@@ -66,6 +70,8 @@ pub struct Module {
     pub tls: Option<Tls>,
     /// `SizeOfStackReserve` from the optional header.
     pub stack_reserve: u64,
+    /// Each page's Windows protection, as set after loading.
+    pub page_protect: Vec<u32>,
     export_rva: u32,
     export_size: u32,
 }
@@ -284,6 +290,7 @@ impl<'a, P: Platform> Loader<'a, P> {
             is_dll: pe.file_header.Characteristics & IMAGE_FILE_DLL != 0,
             tls: None,
             stack_reserve: pe.optional.SizeOfStackReserve,
+            page_protect: Vec::new(),
             export_rva: export.map_or(0, |d| d.VirtualAddress),
             export_size: export.map_or(0, |d| d.Size),
         });
@@ -380,12 +387,15 @@ impl<'a, P: Platform> Loader<'a, P> {
         Ok(())
     }
 
-    fn protect_sections(&self, index: usize, pe: &PeFile) -> Result<(), LoadError> {
-        let m = &self.modules[index];
+    /// Give each page its Windows protection: headers read-only, sections from their
+    /// characteristics (writable ones copy-on-write, as Windows maps images), and
+    /// pages no section covers left writable. Records them in `page_protect`.
+    fn protect_sections(&mut self, index: usize, pe: &PeFile) -> Result<(), LoadError> {
         let page = self.platform.page_size();
-        let map_err = |e| LoadError::Map(m.name.clone(), e);
+        let m = &self.modules[index];
+        let mut pages = vec![PAGE_WRITECOPY; m.size / page];
         let headers = align_up(pe.optional.SizeOfHeaders as usize, page).min(m.size);
-        self.platform.protect(m.base as *mut u8, headers, Protection::ReadOnly).map_err(map_err)?;
+        pages[..headers / page].fill(PAGE_READONLY);
         for s in &pe.sections {
             let start = s.VirtualAddress as usize;
             let len = align_up((unsafe { s.Misc.VirtualSize } as usize).max(s.SizeOfRawData as usize), page);
@@ -394,14 +404,23 @@ impl<'a, P: Platform> Loader<'a, P> {
             }
             let c = s.Characteristics;
             let prot = match (c & IMAGE_SCN_MEM_READ != 0, c & IMAGE_SCN_MEM_WRITE != 0, c & IMAGE_SCN_MEM_EXECUTE != 0) {
-                (_, true, true) => Protection::ReadWriteExecute,
-                (_, true, false) => Protection::ReadWrite,
-                (_, false, true) => Protection::ReadExecute,
-                (true, false, false) => Protection::ReadOnly,
-                (false, false, false) => Protection::NoAccess,
+                (_, true, true) => PAGE_EXECUTE_WRITECOPY,
+                (_, true, false) => PAGE_WRITECOPY,
+                (_, false, true) => PAGE_EXECUTE_READ,
+                (true, false, false) => PAGE_READONLY,
+                (false, false, false) => PAGE_NOACCESS,
             };
-            self.platform.protect((m.base + start) as *mut u8, len, prot).map_err(map_err)?;
+            pages[start / page..(start + len) / page].fill(prot);
         }
+        // Apply runs of equal protection.
+        let mut i = 0;
+        while i < pages.len() {
+            let run = pages[i..].iter().take_while(|&&p| p == pages[i]).count();
+            let addr = (m.base + i * page) as *mut u8;
+            self.platform.protect(addr, run * page, host_protection(pages[i])).map_err(|e| LoadError::Map(m.name.clone(), e))?;
+            i += run;
+        }
+        self.modules[index].page_protect = pages;
         Ok(())
     }
 }

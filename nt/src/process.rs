@@ -7,18 +7,21 @@ use core::convert::Infallible;
 use core::fmt;
 use core::mem::size_of;
 
-use platform::{GuestEntry, Platform, Protection, StdStream};
+use platform::{GuestEntry, Platform, StdStream};
+use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::System::Kernel::NT_TIB;
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS, TEB};
 
 use crate::abi;
 use crate::handles::{Handles, Object};
 use crate::loader::{align_up, ImageSource, LoadError, Loader};
 use crate::syscalls::Nt;
+use crate::vm::AddressSpace;
 
 /// Bounds on the main thread's stack, which is sized from the executable's
-/// `SizeOfStackReserve`. The whole reserve is committed for now; commit and guard
-/// pages come with the virtual memory work.
+/// `SizeOfStackReserve`. All of it but the lowest page is committed; the stack does
+/// not grow on demand yet.
 const MIN_STACK: usize = 64 * 1024;
 const MAX_STACK: usize = 256 * 1024 * 1024;
 
@@ -33,7 +36,8 @@ const MAIN_THREAD_ID: u64 = 0x104;
 #[derive(Debug)]
 pub enum StartError {
     Load(LoadError),
-    Map(platform::Error),
+    /// Allocating process memory failed with this NTSTATUS.
+    Memory(NTSTATUS),
 }
 
 impl StartError {
@@ -45,7 +49,8 @@ impl StartError {
             Self::Load(LoadError::DllNotFound(_)) => STATUS_DLL_NOT_FOUND,
             Self::Load(LoadError::EntryPointNotFound { .. }) => STATUS_ENTRYPOINT_NOT_FOUND,
             Self::Load(LoadError::Unsupported(_)) => STATUS_NOT_IMPLEMENTED,
-            Self::Load(LoadError::Map(..)) | Self::Map(_) => STATUS_NO_MEMORY,
+            Self::Load(LoadError::Map(..)) => STATUS_NO_MEMORY,
+            Self::Memory(s) => *s,
         };
         s as u32
     }
@@ -55,7 +60,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(e) => e.fmt(f),
-            Self::Map(e) => write!(f, "cannot map process memory: {e}"),
+            Self::Memory(s) => write!(f, "cannot allocate process memory: status {:#x}", *s as u32),
         }
     }
 }
@@ -76,8 +81,16 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         handles.insert(Object::Std(StdStream::Error)),
     ];
 
+    // Every image, then everything process start allocates, goes in the address space.
     let page = platform.page_size();
-    let map = |len: usize, prot| platform.map(None, align_up(len, page), prot).map_err(StartError::Map);
+    let mut vm = AddressSpace::new(page);
+    for m in &loader.modules {
+        vm.add_image(m.base, m.size, m.page_protect.clone());
+    }
+    let allocate = |vm: &mut AddressSpace, addr: usize, len: usize, kind: u32| {
+        vm.allocate(platform, addr, len, kind, PAGE_READWRITE).map(|(base, _)| base).map_err(StartError::Memory)
+    };
+    let map = |vm: &mut AddressSpace, len: usize| allocate(vm, 0, len, MEM_RESERVE | MEM_COMMIT).map(|base| base as *mut u8);
 
     // Process parameters: standard handles, image path and command line. Until the
     // C: drive prefix exists (M7) both are just the executable's file name, quoted
@@ -94,7 +107,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     }
     let params_size = size_of::<RTL_USER_PROCESS_PARAMETERS>();
     let strings_size = 2 * (image_path.len() + command_line.len() + 2);
-    let params = map(params_size + strings_size, Protection::ReadWrite)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
+    let params = map(&mut vm, params_size + strings_size)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
     // SAFETY: fresh zeroed mapping with room for the struct and both strings, each
     // followed by a NUL (already zero).
     unsafe {
@@ -111,19 +124,19 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
         }
     }
 
-    let peb = map(size_of::<PEB>(), Protection::ReadWrite)?.cast::<PEB>();
+    let peb = map(&mut vm, size_of::<PEB>())?.cast::<PEB>();
     // SAFETY: fresh zeroed mapping large enough for the struct.
     unsafe { (*peb).ProcessParameters = params };
 
-    // Stack, with one inaccessible page below it.
+    // Stack: the reserve, committed except for its lowest page.
     let reserve = usize::try_from(loader.modules[exe_index].stack_reserve).unwrap_or(MAX_STACK);
     let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
-    let stack_bottom = map(stack_size + page, Protection::ReadWrite)? as usize;
-    platform.protect(stack_bottom as *mut u8, page, Protection::NoAccess).map_err(StartError::Map)?;
+    let stack_bottom = allocate(&mut vm, 0, stack_size + page, MEM_RESERVE)?;
     let stack_limit = stack_bottom + page;
     let stack_base = stack_bottom + page + stack_size;
+    allocate(&mut vm, stack_limit, stack_size, MEM_COMMIT)?;
 
-    let teb = map(size_of::<TEB>(), Protection::ReadWrite)?.cast::<TEB>();
+    let teb = map(&mut vm, size_of::<TEB>())?.cast::<TEB>();
     // SAFETY: fresh zeroed mapping; NT_TIB is the first member of the TEB.
     unsafe {
         let tib = teb.cast::<NT_TIB>();
@@ -137,7 +150,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
 
     // Implicit TLS: the executable gets index 0. DLLs with a TLS directory are not
     // supported yet (Windows supports them since Vista).
-    let tls_pointer = map(8, Protection::ReadWrite)?.cast::<u64>();
+    let tls_pointer = map(&mut vm, 8)?.cast::<u64>();
     // SAFETY: fresh zeroed mappings sized for what is written.
     unsafe { (*teb).Reserved1[abi::TEB_TLS_POINTER_SLOT] = tls_pointer.cast() };
     for &i in &loader.init_order {
@@ -148,7 +161,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
             return Err(StartError::Load(LoadError::Unsupported(alloc::format!("TLS in DLL {}", m.name))));
         }
         let raw = tls.raw_end - tls.raw_start;
-        let block = map((raw + tls.zero_fill).max(1), Protection::ReadWrite)?;
+        let block = map(&mut vm, (raw + tls.zero_fill).max(1))?;
         // SAFETY: the template lies inside the mapped image (checked by the loader);
         // the block was just mapped with room for it and the zero fill.
         unsafe {
@@ -162,7 +175,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
 
     // What guest ntdll runs before the executable: per module, in dependency order,
     // TLS callbacks then the DLL entry point. Windows does not call ntdll's entry.
-    let block = map(size_of::<abi::StartBlock>(), Protection::ReadWrite)?.cast::<abi::StartBlock>();
+    let block = map(&mut vm, size_of::<abi::StartBlock>())?.cast::<abi::StartBlock>();
     let mut routines = alloc::vec::Vec::new();
     for &i in &loader.init_order {
         let m = &loader.modules[i];
@@ -191,6 +204,6 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     // SAFETY: inside the stack mapped above.
     unsafe { *(rsp as *mut u64) = 0 };
 
-    let nt: &'static mut Nt<P> = Box::leak(Box::new(Nt::new(platform, handles)));
+    let nt: &'static mut Nt<P> = Box::leak(Box::new(Nt::new(platform, handles, vm)));
     platform.run_guest(GuestEntry { entry: start_routine as u64, stack_pointer: rsp as u64, teb: teb as u64, arg0: block as u64 }, nt)
 }
