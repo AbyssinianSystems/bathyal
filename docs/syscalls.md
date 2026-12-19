@@ -51,13 +51,20 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0014 | `NtCreateSemaphore` | Unnamed only |
 | 0x0015 | `NtReleaseSemaphore` | |
 | 0x0016 | `NtWaitForMultipleObjects` | Up to 64 handles, wait any or all; same limits as `NtWaitForSingleObject` |
-| 0x0017 | `NtCreateFile` | Files and directories by relative name; share access and file attributes ignored |
+| 0x0017 | `NtCreateFile` | Files and directories on drive C: (see Drive C:); share access and file attributes ignored |
 | 0x0018 | `NtOpenFile` | As `NtCreateFile` with `FILE_OPEN` |
-| 0x0019 | `NtReadFile` | Files only, synchronous |
+| 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only |
 | 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (attributes only), `FileStandardInformation`, `FilePositionInformation` |
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
+| 0x001E | `NtQuerySystemTime` | |
+| 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock |
+| 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in |
+| 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
+| 0x0022 | `NtLockFile` | Byte-range locks, fail immediately only; see Files |
+| 0x0023 | `NtUnlockFile` | |
+| 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` only (what `GetFileType` needs) |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -95,13 +102,29 @@ Limits: no suspended creation, security attributes or `TerminateThread` of anoth
 
 ## Files
 
-`nt/src/files.rs` resolves a Windows name onto a host path: names are relative to the working directory, with `\` or `/` between components, and each component is found without regard to case (the exact name first, then a scan of its directory). The platform does the host I/O (`open_file`, `read_at`, `write_at`, `read_dir`, `rename` and so on) and reports failures as portable error kinds, which nt turns into the NTSTATUS Windows gives. Each handle keeps its own file position. Directory listings are sorted as NTFS returns them, `.` and `..` first, then by upcased name. kernel32 builds `CreateFileW`, `ReadFile`, `SetFilePointerEx`, `FindFirstFileW` and the rest from these calls, including the last-error quirks Windows shows. `tests/programs/files.c` covers what is implemented; the harness runs every test from an empty directory on both sides.
+`nt/src/files.rs` resolves a Windows name onto a host path: names are on drive C: (below), with `\` or `/` between components, and each component is found without regard to case (the exact name first, then a scan of its directory). The platform does the host I/O (`open_file`, `read_at`, `write_at`, `read_dir`, `rename` and so on) and reports failures as portable error kinds, which nt turns into the NTSTATUS Windows gives. Each handle keeps its own file position. Directory listings are sorted as NTFS returns them, `.` and `..` first, then by upcased name. kernel32 builds `CreateFileW`, `ReadFile`, `SetFilePointerEx`, `FindFirstFileW` and the rest from these calls, including the last-error quirks Windows shows. `tests/programs/files.c` covers what is implemented; the harness runs every test from an empty directory on both sides.
 
-Limits: no drive letters, absolute paths or `\??\` names until the C: drive prefix (M7); no share modes, timestamps, read-only or hidden attributes; files report `FILE_ATTRIBUTE_ARCHIVE`, directories `FILE_ATTRIBUTE_DIRECTORY`; no overlapped I/O; reading standard input is not implemented; a renamed handle keeps its old path for a later rename; case-insensitive lookup scans the directory on every miss.
+Byte-range locks (`LockFileEx`, `UnlockFileEx`) live in nt and follow Windows' rules: an exclusive lock conflicts with any overlapping lock, a shared lock only with another handle's exclusive lock, and zero-length locks never conflict. Unlocking needs the exact range. Closing a handle releases its locks. `ReadFile` with an `OVERLAPPED` on a synchronous handle reads at its offset, and fails with `ERROR_HANDLE_EOF` at end of file, as documented.
+
+Limits: no share modes, timestamps, read-only or hidden attributes; files report `FILE_ATTRIBUTE_ARCHIVE`, directories `FILE_ATTRIBUTE_DIRECTORY`; no overlapped handles or `OVERLAPPED` events; reads and writes are not checked against byte-range locks, and a lock request that would have to wait logs `STATUS_NOT_IMPLEMENTED`; no file mappings; no alternate data streams; a renamed handle keeps its old path for a later rename; case-insensitive lookup scans the directory on every miss.
+
+## Drive C:
+
+Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names, device names and `SetCurrentDirectoryW` are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
+
+This keeps every test's files inside the empty directory the harness gives it, on both sides.
+
+## C runtime
+
+Guest msvcrt is written for what the test programs call, now including the SQLite shell (M3). The process heap is ntdll's (`guest/ntdll/src/heap.rs`): power-of-two size classes from 16 bytes to 32 KiB carved from 1 MiB chunks, larger blocks mapped on their own, one lock. Its handle is in the PEB before any DLL starts. kernel32's `HeapAlloc` family and msvcrt's `malloc` family use it. Other heaps (`HeapCreate`) are not implemented.
+
+msvcrt's stdio (`guest/msvcrt/src/stdio.rs`) has a file descriptor table over kernel32 handles, with text-mode newline translation at the descriptor level, and `FILE` streams over it. `FILE` keeps msvcrt's documented `_iobuf` layout and flag values, and `_iob` has msvcrt's 20 entries: MinGW's static startup and stdio code sets and clears `_IOLOCKED` in `_flag` and indexes `_iob` itself. `printf` formatting (`guest/msvcrt/src/printf.rs`) covers the C conversions and Microsoft's size prefixes; floating point uses Rust's correctly rounded formatting.
+
+Limits: streams are not locked, so one thread at a time; the environment is empty; the ANSI and OEM code pages are ASCII only (UTF-8 conversions are complete); `strftime`, `_localtime64`, `_stat64`, `system`, `_popen` and the `_find` family log `STATUS_NOT_IMPLEMENTED`; `printf` of infinities and NaNs is not implemented; console control events are never delivered.
 
 ## Known limits
 
-- msvcrt's heap and `_onexit` list assume one thread: a multithreaded program that uses the C runtime can corrupt them. `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.
+- msvcrt's stdio and `_onexit` list assume one thread: a multithreaded program that uses them from several threads can corrupt them. The heap is locked. `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes and one generation word for the whole process.
 - Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. No M2 test needs it; not yet scheduled.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.

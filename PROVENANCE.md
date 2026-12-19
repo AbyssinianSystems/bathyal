@@ -6,7 +6,9 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 
 ## Third-party code
 
-None yet.
+| Code | Used in | Source |
+| --- | --- | --- |
+| SQLite amalgamation 3.55.0 (`sqlite3.c`, `shell.c`) | tests/programs/sqlite.c (the M3 workload), compiled into a test program only | Public domain, https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip, SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. Not stored in this repository: `scripts/fetch-sqlite.sh` downloads and verifies it into `build/sqlite` |
 
 ## Third-party references (facts, not code)
 
@@ -29,6 +31,14 @@ None yet.
 | Event, mutex and semaphore results: auto and manual reset, wait-any index and wait-all behavior, WAIT_ABANDONED (128) after the owner exits, errors 6 (wrong object type), 87, 288 (not owner), 298 (too many posts) | nt/src/objects.rs, nt/src/syscalls.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/sync.c |
 | File and directory results: CreateFileW dispositions and the last error each leaves (0, 80, 183), seek and size behavior, ERROR_NEGATIVE_SEEK, case-insensitive names, attributes 0x20 and 0x10, listing order with "." and "..", wildcard results, and errors 2, 3, 5, 18, 145, 183, 267 | nt/src/files.rs, guest/kernel32/src/files.rs, guest/ntdll | Observed on Windows 11 via tests/programs/files.c |
 | TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
+| PEB `ProcessHeap` at 0x30 (`Reserved4[1]`); `RTL_USER_PROCESS_PARAMETERS.CurrentDirectory` at 0x38 (`Reserved2[5]`) | nt/src/abi.rs, nt/src/process.rs, guest/ntdll, guest/kernel32 | General public knowledge of the private layout; not checked against any source. Only Bathyal's own DLLs read them |
+| Win32 path normalization (full paths, `.` and `..`, `\\?\` names) and the `\??\` NT prefix | guest/kernel32/src/paths.rs, nt/src/files.rs | Microsoft documentation, "File path formats on Windows systems" and "Naming Files, Paths, and Namespaces" |
+| Byte-range lock rules (shared and exclusive, exact-range unlock, release on close); `ReadFile` at end of file with and without an `OVERLAPPED` | nt/src/files.rs, guest/kernel32/src/files.rs | Microsoft documentation (`LockFileEx`, `UnlockFileEx`, `ReadFile`) |
+| FILETIME epoch (1601) and its offset from 1970, 116444736000000000 | nt/src/system.rs, guest/kernel32/src/time.rs | Microsoft documentation (`FILETIME`) |
+| Civil date from a day count | guest/kernel32/src/time.rs | Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (public domain); reimplemented, not copied |
+| msvcrt `_iobuf` layout, `_flag` values, `_IOB_ENTRIES` (20); MinGW's `_IOLOCKED` (0x8000) handling of `_iob` streams | guest/msvcrt/src/stdio.rs | MinGW-w64 public headers (`stdio.h`, public domain) and the behavior of MinGW's static library as linked into the test programs; no code copied |
+| printf format specification syntax, Microsoft size prefixes and `%p` form; C runtime function contracts | guest/msvcrt | C standard; Microsoft documentation, "Format specification syntax" |
+| SQLite shell output for the M3 workload, including CRLF in text mode and LF in box mode | tests/expected/sqlite.stdout | Observed on Windows 11 via tests/programs/sqlite.c |
 
 ## Files
 
@@ -128,3 +138,20 @@ None yet.
 | `tests/programs/files.c` | Original |
 | `tests/expected/files.exitcode` | Captured on Windows 11 from tests/programs/files.c (scripts/diff-run.sh --capture) |
 | `tests/expected/files.stdout` | Captured on Windows 11 from tests/programs/files.c (scripts/diff-run.sh --capture) |
+| `nt/src/system.rs` | Original |
+| `guest/ntdll/src/heap.rs` | Original |
+| `guest/kernel32/src/heap.rs` | Original |
+| `guest/kernel32/src/paths.rs` | Original |
+| `guest/kernel32/src/system.rs` | Original |
+| `guest/kernel32/src/text.rs` | Original |
+| `guest/kernel32/src/time.rs` | Original |
+| `guest/msvcrt/src/heap.rs` | Original |
+| `guest/msvcrt/src/misc.rs` | Original |
+| `guest/msvcrt/src/printf.rs` | Original |
+| `guest/msvcrt/src/stdio.rs` | Original |
+| `guest/msvcrt/src/string.rs` | Original |
+| `scripts/fetch-sqlite.sh` | Original |
+| `tests/programs/sqlite.c` | Original (it includes SQLite's `shell.c`; see Third-party code) |
+| `tests/programs/sqlite.stdin` | Original |
+| `tests/expected/sqlite.exitcode` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
+| `tests/expected/sqlite.stdout` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
