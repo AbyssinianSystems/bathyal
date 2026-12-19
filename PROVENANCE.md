@@ -17,6 +17,9 @@ None yet.
 | `TEB.LastErrorValue` at offset 0x68 (first slot after `ProcessEnvironmentBlock`) | nt/src/process.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source. Only Bathyal's own kernel32 reads it. `NT_TIB.Self` at `gs:[0x30]` is confirmed by hello.exe on Windows |
 | `WriteConsoleW` fails with error 1 when stdout is a pipe (files not yet tested) | guest/kernel32, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/hello.c |
 | Bad-handle and zero-length behavior of `GetStdHandle`, `WriteFile`, `WriteConsoleW` | guest/kernel32, nt/src/syscalls.rs | Observed on Windows 11 via tests/programs/errors.c |
+| `CRITICAL_SECTION` LockCount -1 when free, -2 when held; RecursionCount; OwningThread | guest/kernel32 | Observed on Windows 11 via tests/programs/critsec.c |
+| C argument parsing rules (quotes, backslashes) used by `__getmainargs` | guest/msvcrt | Microsoft documentation, "Parsing C command-line arguments"; only argv[0] is tested so far |
+| TEB `ClientId` at 0x40, `ThreadLocalStoragePointer` at 0x58 | nt/src/abi.rs, guest/kernel32 | General public knowledge of the private layout; not checked against any source |
 
 ## Files
 
@@ -71,3 +74,13 @@ None yet.
 | `tests/programs/hello_crt.c` | Original |
 | `tests/expected/hello_crt.exitcode` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello_crt.stdout` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
+| `guest/mem.rs` | Original |
+| `guest/msvcrt/Cargo.toml` | Original |
+| `guest/msvcrt/src/lib.rs` | Original |
+| `guest/rt.rs` | Original |
+| `tests/expected/critsec.exitcode` | Captured on Windows 11 from tests/programs/critsec.c (scripts/diff-run.sh --capture) |
+| `tests/expected/critsec.stdout` | Captured on Windows 11 from tests/programs/critsec.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_basic.exitcode` | Captured on Windows 11 from tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_basic.stdout` | Captured on Windows 11 from tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
+| `tests/programs/critsec.c` | Original |
+| `tests/programs/crt_basic.c` | Original |

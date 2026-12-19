@@ -25,19 +25,30 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | Host function-pointer table | Fastest, no signals | Diverges from Windows; M10 needs Syscall User Dispatch anyway |
 | Trap instruction (`int3`, `ud2`) | Reuses the fault path M2 needs for SEH | Slow like a signal; collides with debuggers |
 
-## Calls (Milestone 1)
+## Calls
 
 | Number | Call | Notes |
 | --- | --- | --- |
 | 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
 | 0x0002 | `NtWriteFile` | Synchronous only; event, APC or byte offset logs `STATUS_NOT_IMPLEMENTED` |
 | 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
+| 0x1000 | `BathyalNotImplemented` | Bathyal-private: a guest stub reports its name; the host logs it and returns `STATUS_NOT_IMPLEMENTED` |
+
+## Process start
+
+The host does not jump to the executable's entry point. It enters guest ntdll's `BathyalProcessStart` (the role `LdrInitializeThunk` plays on Windows) with a start block (`nt/src/abi.rs`, `StartBlock`). For each module, dependencies first, ntdll runs its TLS callbacks and then its DLL entry point with `DLL_PROCESS_ATTACH`; a DLL entry returning FALSE ends the process with `STATUS_DLL_INIT_FAILED`. ntdll's own entry is not called, as on Windows. Then it calls the executable's entry point with the PEB and exits with its return value.
+
+The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStoragePointer`). A DLL with a TLS directory fails to start for now.
+
+## Guest faults
+
+SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP in guest code reach `GuestHandler::fault` with the selector switched to ALLOW. Until structured exceptions exist, `nt` logs the fault and exits with its exception code (for example 0xC0000005 for an access violation). This is a stopgap with no Windows test behind it. A fault in Bathyal itself still crashes normally.
 
 `WriteConsoleW` on a handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`, which `RtlNtStatusToDosError` maps to `ERROR_INVALID_FUNCTION` (1). That matches what Windows does when stdout is a pipe (the only case observed so far), as captured in `tests/expected/hello.stdout`.
 
 ## Known limits
 
-- One guest thread: the selector byte and handler are process globals. M2 makes them per thread.
+- One guest thread: the selector byte and handler are process globals. M2 makes them per thread. Guest critical sections, the C heap, `_onexit` and the exception filter also assume one thread.
 - Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. M2.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
