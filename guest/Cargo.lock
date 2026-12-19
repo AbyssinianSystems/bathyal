@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "msvcrt"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "ntdll"
 version = "0.1.0"
 dependencies = [
