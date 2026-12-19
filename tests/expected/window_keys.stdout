@@ -1,0 +1,74 @@
+A
+ dispatch 031f translated=0
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0041 lParam=001e0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0041 lParam=c01e0001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=0061 lParam=001e0001
+1
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0031 lParam=00020001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0031 lParam=c0020001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=0031 lParam=00020001
+space
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0020 lParam=00390001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0020 lParam=c0390001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=0020 lParam=00390001
+return
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=000d lParam=001c0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=000d lParam=c01c0001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=000d lParam=001c0001
+backspace
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0008 lParam=000e0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0008 lParam=c00e0001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=0008 lParam=000e0001
+escape
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=001b lParam=00010001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=001b lParam=c0010001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=001b lParam=00010001
+tab
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0009 lParam=000f0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0009 lParam=c00f0001
+ dispatch 0102 translated=0
+  WM_CHAR wParam=0009 lParam=000f0001
+F1
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0070 lParam=003b0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0070 lParam=c03b0001
+left
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0025 lParam=004b0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0025 lParam=c04b0001
+shift
+ dispatch 0100 translated=1
+  WM_KEYDOWN wParam=0010 lParam=002a0001
+ dispatch 0101 translated=1
+  WM_KEYUP wParam=0010 lParam=c02a0001
+alt+A
+ dispatch 0104 translated=1
+  WM_SYSKEYDOWN wParam=0041 lParam=201e0001
+ dispatch 0105 translated=1
+  WM_SYSKEYUP wParam=0041 lParam=e01e0001
+ dispatch 0106 translated=0
+  WM_SYSCHAR wParam=0061 lParam=201e0001
+not a key message
+ dispatch 0400 translated=0
