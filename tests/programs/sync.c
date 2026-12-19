@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32
-// bathyal-pending: events, mutexes and semaphores are not implemented yet
 //
 // Unnamed events, mutexes and semaphores: signaled state, auto and manual reset,
 // counts and limits, ownership, recursion and abandonment, WaitForSingleObject and
