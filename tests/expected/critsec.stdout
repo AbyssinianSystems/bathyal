@@ -1,0 +1,8 @@
+initialized: LockCount=-1 RecursionCount=0 unowned
+entered once: LockCount=-2 RecursionCount=1 owned
+entered twice: LockCount=-2 RecursionCount=2 owned
+left once: LockCount=-2 RecursionCount=1 owned
+left twice: LockCount=-1 RecursionCount=0 unowned
+first filter: previous was null
+second filter: previous was filter_a
+reset: previous was filter_b
