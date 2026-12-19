@@ -79,7 +79,7 @@ cargo clippy --workspace -- -D warnings
 
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
-Current milestone: **M4** (32-bit programs). Scope: i686 guest DLLs, 32-bit and 64-bit programs side by side. Done when the M1 to M3 tests pass as 32-bit builds in CI, with output matching Windows. The 32-bit execution design is not chosen yet.
+Current milestone: **M4** (32-bit programs). Scope: i686 guest DLLs, 32-bit and 64-bit programs side by side. Done when the M1 to M3 tests pass as 32-bit builds in CI, with output matching Windows. Design: WoW64 in one 64-bit process (`docs/wow64.md`).
 
 M1 (hello console) closed Dec 18, 2026: `hello.exe` (built `-nostdlib`) matches Windows output and exit code 42 in CI. Details: `docs/handoff.md`, M1 note.
 
@@ -90,6 +90,7 @@ M3 (real console app) closed Dec 18, 2026: the unmodified SQLite 3.55.0 shell (`
 ## Open decisions
 
 - ~~Guest-to-host call mechanism for M1~~: decided. Guest ntdll stubs run `syscall`; Syscall User Dispatch traps it on Linux. See `docs/syscalls.md`.
+- ~~32-bit execution for M4~~: decided. WoW64 in one 64-bit process: 32-bit code runs in compatibility mode below 2 GB, and the i686 ntdll thunks calls to the 64-bit ABI. See `docs/wow64.md`.
 - Kernel boot path: decided when the kernel track starts.
 
 ## Working with Rihoj
