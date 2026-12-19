@@ -270,3 +270,5 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `LICENSES/Apache-2.0.txt` | Apache License 2.0 text, Apache Software Foundation (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
 | `LICENSES/LLVM-exception.txt` | LLVM Exception text, LLVM Project (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
 | `LICENSES/MIT.txt` | MIT License text (copied from the Rust 1.89.0 toolchain, `share/doc/rust/licenses`) |
+| `scripts/mingw-packages.txt` | Original |
+| `.github/dependabot.yml` | Original |
