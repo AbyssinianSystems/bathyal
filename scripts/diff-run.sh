@@ -21,7 +21,12 @@
 # exits 1 so the marker gets removed. "// bathyal-pending-32: REASON" does the same
 # for the i686 build only, and "// bathyal-skip-32: REASON" prints SKIP for it.
 #
-# Environment: BATHYAL_BIN (default target/debug/bathyal).
+# Bathyal runs under a time limit: BATHYAL_TIMEOUT seconds (default 120). A run
+# that hits it prints TIMEOUT and fails (or is PENDING for a pending test).
+# Bathyal's stderr is captured: a failing run prints it, and every run lists the
+# distinct STATUS_NOT_IMPLEMENTED lines it logged, with counts.
+#
+# Environment: BATHYAL_BIN (default target/debug/bathyal), BATHYAL_TIMEOUT.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,6 +54,8 @@ if [ "$base" != "$name" ]; then
 fi
 exe="$root/build/tests/$name.exe"
 bathyal=${BATHYAL_BIN:-$root/target/debug/bathyal}
+limit=${BATHYAL_TIMEOUT:-120}
+timed_out=0
 expected="$root/tests/expected"
 [ -f "$exe" ] || { echo "missing $exe: run scripts/build-tests.sh" >&2; exit 2; }
 
@@ -102,14 +109,19 @@ run_bathyal() {
     mkdir "$work/cwd"
     local status
     set +e
+    # --foreground keeps an inherited terminal usable; Bathyal starts no children.
+    local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code" "$exe")
     if [ -f "$stdin" ]; then
-        (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe" <"$stdin") | cat >"$1"
+        (cd "$work/cwd" && "${run[@]}" <"$stdin" 2>"$work/bathyal.stderr") | cat >"$1"
     else
-        (cd "$work/cwd" && "$bathyal" --exit-code-file "$work/bathyal.code" "$exe") | cat >"$1"
+        (cd "$work/cwd" && "${run[@]}" 2>"$work/bathyal.stderr") | cat >"$1"
     fi
     status=${PIPESTATUS[0]}
     set -e
-    if [ -s "$work/bathyal.code" ]; then
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        timed_out=1
+        echo "timed out after ${limit}s" >"$2"
+    elif [ -s "$work/bathyal.code" ]; then
         cat "$work/bathyal.code" >"$2"
     else
         # No recorded code: Bathyal crashed or was killed.
@@ -141,6 +153,20 @@ if ! cmp -s "$work/want.exitcode" "$work/got.exitcode"; then
     echo "exit code: $label $(cat "$work/want.exitcode"), bathyal $(cat "$work/got.exitcode")"
     status=1
 fi
+# show_stderr: Bathyal's whole stderr after a failure, otherwise only the distinct
+# STATUS_NOT_IMPLEMENTED lines, so stub hits are visible even when a test passes.
+show_stderr() {
+    local log="$work/bathyal.stderr"
+    [ -s "$log" ] || return 0
+    if [ "$1" = all ]; then
+        # Repeated lines in a row are counted, so a stub in a loop is one line.
+        echo "bathyal stderr ($name):"
+        uniq -c "$log" | head -n 50 | sed -E 's/^ *([0-9]+) /  \1x /'
+    else
+        { grep -F 'STATUS_NOT_IMPLEMENTED' "$log" || true; } | sort | uniq -c | sort -rn | head -n 20 | sed -E 's/^ *([0-9]+) /  stub \1x /'
+    fi
+}
+
 pending=""
 if [ -f "$source" ]; then
     pending=$(sed -n "s|^// $pending_tag:[[:space:]]*||p" "$source" | head -n1)
@@ -151,11 +177,17 @@ if [ -n "$pending" ] && [ "$mode" = expected ]; then
         exit 1
     fi
     echo "PENDING $name: $pending"
+    show_stderr stubs
     exit 0
 fi
 if [ $status -eq 0 ]; then
     echo "PASS $name (exit $(cat "$work/got.exitcode"))"
+    show_stderr stubs
+elif [ $timed_out -eq 1 ]; then
+    echo "TIMEOUT $name (${limit}s)"
+    show_stderr all
 else
     echo "FAIL $name"
+    show_stderr all
 fi
 exit $status
