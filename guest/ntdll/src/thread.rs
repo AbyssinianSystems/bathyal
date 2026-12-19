@@ -48,6 +48,12 @@ fn notify(reason: u32) {
 /// `start` must be a thread start routine.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalThreadStart(start: usize, argument: usize) -> ! {
+    // A 32-bit thread's TEB gets the 32-bit PEB, which only guest ntdll knows.
+    #[cfg(target_arch = "x86")]
+    // SAFETY: this thread's TEB is mapped and its own.
+    unsafe {
+        (*(crate::rt::teb() as *mut windows_sys::Win32::System::Threading::TEB)).ProcessEnvironmentBlock = crate::process32::peb();
+    }
     notify(DLL_THREAD_ATTACH);
     // SAFETY: the creator passed a start routine.
     let code = unsafe { core::mem::transmute::<usize, StartFn>(start)(argument) };
@@ -110,9 +116,12 @@ impl Lock {
 }
 
 /// This thread's Bathyal-private TEB data (see `abi::TEB_BATHYAL_PRIVATE`).
+#[cfg_attr(target_arch = "x86", allow(dead_code))]
 pub fn private() -> *mut u64 {
-    let teb: usize;
-    // SAFETY: Bathyal points GS at the TEB; NT_TIB.Self is at 0x30.
-    unsafe { core::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags)) };
+    // On x86 this is the 32-bit TEB; the private area belongs to the 64-bit one.
+    #[cfg(target_arch = "x86")]
+    let teb = crate::rt::teb() - abi::TEB32_OFFSET;
+    #[cfg(target_arch = "x86_64")]
+    let teb = crate::rt::teb();
     (teb + abi::TEB_BATHYAL_PRIVATE) as *mut u64
 }

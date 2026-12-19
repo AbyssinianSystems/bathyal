@@ -5,12 +5,16 @@
 //! argument from `rcx` to `r10` (the `syscall` instruction overwrites `rcx`), load the
 //! call number into `eax`, `syscall`, return. The numbers are Bathyal's own, from
 //! nt/src/abi.rs. On Linux, Syscall User Dispatch turns each `syscall` into a SIGSYS
-//! that Bathyal answers.
+//! that Bathyal answers. The 32-bit build thunks its calls to that ABI instead
+//! (wow64.rs).
 
 #![no_std]
 #![allow(non_snake_case)]
 
+#[cfg(target_arch = "x86_64")]
 use core::arch::naked_asm;
+#[cfg(target_arch = "x86")]
+pub use wow64::*;
 
 #[path = "../../rt.rs"]
 mod rt;
@@ -21,13 +25,22 @@ mod mem;
 mem_exports!();
 
 mod heap;
+#[cfg(target_arch = "x86")]
+mod process32;
+#[cfg(target_arch = "x86_64")]
 mod seh;
+#[cfg(target_arch = "x86")]
+mod seh32;
 mod thread;
+#[cfg(target_arch = "x86")]
+mod wow64;
 
 #[path = "../../../nt/src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
 
+// On x86 these are wow64.rs's thunks instead.
+#[cfg(target_arch = "x86_64")]
 macro_rules! syscall_stub {
     ($name:ident, $number:expr) => {
         #[unsafe(no_mangle)]
@@ -36,6 +49,10 @@ macro_rules! syscall_stub {
             naked_asm!("mov r10, rcx", "mov eax, {n}", "syscall", "ret", n = const $number)
         }
     };
+}
+#[cfg(target_arch = "x86")]
+macro_rules! syscall_stub {
+    ($name:ident, $number:expr) => {};
 }
 
 syscall_stub!(NtTerminateProcess, abi::NT_TERMINATE_PROCESS);
@@ -105,11 +122,16 @@ fn terminate(status: i32) -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
     thread::set_start_block(block);
-    // SAFETY: the host built the block; routines are code in loaded images. The PEB
-    // is mapped (gs:[0x60]); the process heap is set before any DLL runs.
+    // A 32-bit process builds its 32-bit PEB and process parameters first.
+    // SAFETY: a 32-bit process's block is a StartBlock32.
+    #[cfg(target_arch = "x86")]
     unsafe {
-        let peb: usize;
-        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
+        process32::build_peb(block.cast())
+    };
+    // SAFETY: the host built the block; routines are code in loaded images. The PEB
+    // is mapped; the process heap is set before any DLL runs.
+    unsafe {
+        let peb = (*(rt::teb() as *const windows_sys::Win32::System::Threading::TEB)).ProcessEnvironmentBlock as usize;
         (*(peb as *mut windows_sys::Win32::System::Threading::PEB)).Reserved4[1] = heap::process_heap();
         let block = &*block;
         // DllMain's reserved argument is non-NULL for DLLs loaded at process start.
