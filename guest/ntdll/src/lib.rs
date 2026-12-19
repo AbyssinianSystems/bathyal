@@ -32,6 +32,7 @@ mod seh;
 #[cfg(target_arch = "x86")]
 mod seh32;
 mod thread;
+mod vectored;
 #[cfg(target_arch = "x86")]
 mod wow64;
 

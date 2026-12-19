@@ -21,16 +21,16 @@ use core::arch::naked_asm;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of, zeroed};
 use core::ptr;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::thread::{self, Lock};
+use crate::thread;
+use crate::vectored;
 
 use windows_sys::Win32::Foundation::{
     NTSTATUS, STATUS_INVALID_DISPOSITION, STATUS_INVALID_UNWIND_TARGET, STATUS_NONCONTINUABLE_EXCEPTION, STATUS_UNWIND,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, DISPATCHER_CONTEXT, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_POINTERS, EXCEPTION_RECORD,
-    IMAGE_RUNTIME_FUNCTION_ENTRY, LPTOP_LEVEL_EXCEPTION_FILTER, PVECTORED_EXCEPTION_HANDLER, UNW_FLAG_CHAININFO,
+    IMAGE_RUNTIME_FUNCTION_ENTRY, UNW_FLAG_CHAININFO,
     UNW_FLAG_EHANDLER, UNW_FLAG_UHANDLER,
 };
 use windows_sys::Win32::System::Kernel::{EXCEPTION_ROUTINE, ExceptionContinueExecution, ExceptionContinueSearch};
@@ -79,22 +79,8 @@ fn not_implemented(name: &str) -> ! {
 }
 
 // ---------------------------------------------------------------------------------
-// Vectored handlers and the top-level filter.
-
-const MAX_VECTORED: usize = 64;
-
-struct Vectored {
-    handlers: [PVECTORED_EXCEPTION_HANDLER; MAX_VECTORED],
-    /// Indices into `handlers`, in calling order.
-    order: [usize; MAX_VECTORED],
-    count: usize,
-}
-
-/// Guarded by VECTORED_LOCK.
-static mut VECTORED: Vectored = Vectored { handlers: [None; MAX_VECTORED], order: [0; MAX_VECTORED], count: 0 };
-static VECTORED_LOCK: Lock = Lock::new();
-/// The top-level filter's address, or 0.
-static TOP_LEVEL_FILTER: AtomicUsize = AtomicUsize::new(0);
+// The exception being dispatched. Vectored handlers and the top-level filter are
+// in vectored.rs, shared with the 32-bit ntdll.
 
 /// The context of the exception this thread is dispatching, where RtlUnwindEx
 /// starts, kept in the thread's private TEB data.
@@ -106,52 +92,6 @@ fn dispatching() -> *const CONTEXT {
 fn set_dispatching(context: *const CONTEXT) -> *const CONTEXT {
     // SAFETY: as above.
     unsafe { core::mem::replace(&mut *thread::private(), context as u64) as *const CONTEXT }
-}
-
-/// Add a vectored handler, first in line if `first` is nonzero. Returns a handle for
-/// RtlRemoveVectoredExceptionHandler, or null if the table is full.
-#[unsafe(no_mangle)]
-pub extern "system" fn RtlAddVectoredExceptionHandler(first: u32, handler: PVECTORED_EXCEPTION_HANDLER) -> *mut c_void {
-    // SAFETY: VECTORED is only touched under its lock.
-    VECTORED_LOCK.with(|| unsafe {
-        let v = &mut *ptr::addr_of_mut!(VECTORED);
-        let Some(slot) = v.handlers.iter().position(|h| h.is_none()) else { return ptr::null_mut() };
-        if handler.is_none() {
-            return ptr::null_mut();
-        }
-        v.handlers[slot] = handler;
-        if first != 0 {
-            v.order.copy_within(0..v.count, 1);
-            v.order[0] = slot;
-        } else {
-            v.order[v.count] = slot;
-        }
-        v.count += 1;
-        ptr::addr_of_mut!(v.handlers[slot]).cast()
-    })
-}
-
-/// Remove a vectored handler. Returns nonzero if `handle` was registered.
-#[unsafe(no_mangle)]
-pub extern "system" fn RtlRemoveVectoredExceptionHandler(handle: *mut c_void) -> u32 {
-    // SAFETY: VECTORED is only touched under its lock.
-    VECTORED_LOCK.with(|| unsafe {
-        let v = &mut *ptr::addr_of_mut!(VECTORED);
-        let Some(pos) = (0..v.count).find(|&i| ptr::addr_of_mut!(v.handlers[v.order[i]]).cast() == handle) else { return 0 };
-        v.handlers[v.order[pos]] = None;
-        v.order.copy_within(pos + 1..v.count, pos);
-        v.count -= 1;
-        1
-    })
-}
-
-/// Bathyal-private: set the filter called for exceptions no handler took, returning
-/// the previous one. kernel32's SetUnhandledExceptionFilter calls it.
-#[unsafe(no_mangle)]
-pub extern "system" fn BathyalSetUnhandledExceptionFilter(filter: LPTOP_LEVEL_EXCEPTION_FILTER) -> LPTOP_LEVEL_EXCEPTION_FILTER {
-    let previous = TOP_LEVEL_FILTER.swap(filter.map_or(0, |f| f as usize), Ordering::AcqRel);
-    // SAFETY: only filters (or 0, None) are stored.
-    unsafe { core::mem::transmute::<usize, LPTOP_LEVEL_EXCEPTION_FILTER>(previous) }
 }
 
 // ---------------------------------------------------------------------------------
@@ -284,18 +224,8 @@ unsafe fn dispatch(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> bool
     // SAFETY: valid record and context from the callers.
     unsafe {
         let mut pointers = EXCEPTION_POINTERS { ExceptionRecord: record, ContextRecord: context };
-        // Handlers run without the lock, and may add or remove handlers: take a copy.
-        // A handler removed meanwhile by another thread may still be called once.
-        let (handlers, order, count) = VECTORED_LOCK.with(|| {
-            let v = &*ptr::addr_of!(VECTORED);
-            (v.handlers, v.order, v.count)
-        });
-        for &slot in &order[..count] {
-            if let Some(h) = handlers[slot] {
-                if h(&mut pointers) == EXCEPTION_CONTINUE_EXECUTION {
-                    return true;
-                }
-            }
+        if vectored::call_handlers(&mut pointers) {
+            return true;
         }
         let previous = set_dispatching(context);
         let handled = dispatch_frames(record, context);
@@ -368,8 +298,7 @@ unsafe fn raise_nested(code: NTSTATUS, record: *mut EXCEPTION_RECORD, context: *
 unsafe fn unhandled(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> ! {
     // SAFETY: valid record and context; only filters are stored.
     unsafe {
-        let filter = core::mem::transmute::<usize, LPTOP_LEVEL_EXCEPTION_FILTER>(TOP_LEVEL_FILTER.load(Ordering::Acquire));
-        if let Some(filter) = filter {
+        if let Some(filter) = vectored::top_level_filter() {
             let pointers = EXCEPTION_POINTERS { ExceptionRecord: record, ContextRecord: context };
             match filter(&pointers) {
                 EXCEPTION_CONTINUE_EXECUTION => nt_continue(context),
