@@ -32,5 +32,5 @@ The M1 to M3 test programs, built with `i686-w64-mingw32-gcc`, produce the same 
 
 ## Open questions
 
-- Whether Syscall User Dispatch intercepts `int 0x80` from compatibility mode on WSL2's 6.6 kernel and on the CI runner.
+- Syscall User Dispatch intercepting `int 0x80` from compatibility mode: confirmed on WSL2's 6.6 kernel on 2026-12-19, with a native probe that far-returns to CS `0x23` and gets SIGSYS with the call number in `eax`. Not yet seen on the CI runner.
 - How the test harness names the 32-bit builds and their expected output, probably `NAME.32.exe` and `tests/expected/NAME.32.*`, captured on Windows separately.
