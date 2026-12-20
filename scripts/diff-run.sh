@@ -26,6 +26,12 @@
 # Bathyal's stderr is captured: a failing run prints it, and every run lists the
 # distinct STATUS_NOT_IMPLEMENTED lines it logged, with counts.
 #
+# A stub hit fails the test unless its source allows it: one line per stub,
+# "// bathyal-allow-stub: WHAT", where WHAT is the text Bathyal logs before
+# ": STATUS_NOT_IMPLEMENTED", without a leading "guest " (for example
+# kernel32.GetModuleHandleA). "// bathyal-allow-stub-32: WHAT" allows it for the
+# i686 build only. A pending test stays PENDING whatever stubs it hits.
+#
 # Environment: BATHYAL_BIN (default target/debug/bathyal), BATHYAL_TIMEOUT.
 set -euo pipefail
 
@@ -153,6 +159,29 @@ if ! cmp -s "$work/want.exitcode" "$work/got.exitcode"; then
     echo "exit code: $label $(cat "$work/want.exitcode"), bathyal $(cat "$work/got.exitcode")"
     status=1
 fi
+# A stub hit the source does not allow fails the run (#53).
+allow_tags="bathyal-allow-stub"
+[ "$base" != "$name" ] && allow_tags="bathyal-allow-stub bathyal-allow-stub-32"
+allowed=""
+if [ -f "$source" ]; then
+    for tag in $allow_tags; do
+        allowed+=$(sed -n "s|^// $tag:[[:space:]]*||p" "$source")$'\n'
+    done
+fi
+unlisted=""
+if [ -s "$work/bathyal.stderr" ]; then
+    while IFS= read -r what; do
+        if ! grep -qxF -- "$what" <<<"$allowed"; then
+            unlisted+="  $what"$'\n'
+        fi
+    done < <(sed -n 's/^bathyal: \(guest \)\{0,1\}\(.*\): STATUS_NOT_IMPLEMENTED$/\2/p' "$work/bathyal.stderr" | sort -u)
+fi
+if [ -n "$unlisted" ]; then
+    echo "stubs hit that $base.c does not allow (see the bathyal-allow-stub note above):"
+    printf '%s' "$unlisted"
+    status=1
+fi
+
 # show_stderr: Bathyal's whole stderr after a failure, otherwise only the distinct
 # STATUS_NOT_IMPLEMENTED lines, so stub hits are visible even when a test passes.
 show_stderr() {
