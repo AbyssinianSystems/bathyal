@@ -1,6 +1,6 @@
 # ADR-006: No Microsoft Code; Provenance Before Porting
 
-Status: Approved
+Status: Superseded by ADR-018
 Date: 2026-12-17
 Owners: Rihoj
 Approvers: Rihoj

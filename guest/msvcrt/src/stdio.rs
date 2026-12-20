@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Standard I/O: low-level file descriptors and FILE streams over kernel32 handles.
 //!
 //! Original, from the C standard and Microsoft's C runtime documentation. As in

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Process and system queries, error modes, console control and the debugger and
 //! library functions programs import but Bathyal does not support yet.
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Code page conversion: MultiByteToWideChar and WideCharToMultiByte.
 //!
 //! Original, from the Win32 documentation. UTF-8 (CP_UTF8) is complete. The ANSI and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Time of day and timers.
 //!
 //! Original, from the Win32 documentation. A FILETIME counts 100 ns intervals since

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Runtime pieces every Bathyal guest DLL needs, included by each crate with
 //! `#[path = "../../rt.rs"] mod rt;`. Symbols defined in assembly stay out of the
 //! export table (rustc exports every #[no_mangle] function).
