@@ -133,13 +133,39 @@ fn sign_extend(v: u32) -> u64 {
 /// its 32-bit offset in the low half, the 64-bit code selector above it, as
 /// `call fword ptr` reads them.
 static SYSCALL_STUB: AtomicU64 = AtomicU64::new(0);
+/// The same for the clock stub.
+static CLOCK_STUB: AtomicU64 = AtomicU64::new(0);
 
-/// The 64-bit user code selector the stub runs under.
+/// The 64-bit user code selector the stubs run under.
 const CS64: u64 = 0x33;
 
-/// Record where the stub is. Called once at process start, before any NT call.
-pub fn set_syscall_stub(address: u64) {
-    SYSCALL_STUB.store((CS64 << 32) | (address & 0xffff_ffff), Ordering::Release);
+/// Record where the stubs are. Called once at process start, before any NT call.
+pub fn set_stubs(syscall: u64, clock: u64) {
+    let far = |address: u64| (CS64 << 32) | (address & 0xffff_ffff);
+    SYSCALL_STUB.store(far(syscall), Ordering::Release);
+    CLOCK_STUB.store(far(clock), Ordering::Release);
+}
+
+/// Call the 64-bit clock function whose address `function` holds, through its stub.
+///
+/// # Safety
+/// `*function` must be the address of a `Platform::guest_clock` function.
+pub unsafe fn read_clock(clock: u32, function: *const u64) -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: caller contract. The stub far-returns with the result in edx:eax. The
+    // function follows the Windows x64 convention, so of what 32-bit code can see it
+    // changes only registers the C convention lets a call change. It uses the stack
+    // below esp.
+    unsafe {
+        core::arch::asm!(
+            "call fword ptr [{stub}]",
+            stub = in(reg) CLOCK_STUB.as_ptr(),
+            inlateout("eax") clock => low,
+            inlateout("edx") function => high,
+            clobber_abi("C"),
+        )
+    };
+    u64::from(high) << 32 | u64::from(low)
 }
 
 /// Make an NT call with a call number and its 64-bit arguments, through the stub.

@@ -45,6 +45,16 @@ pub const NT_LOCK_FILE: u32 = 0x0022;
 pub const NT_UNLOCK_FILE: u32 = 0x0023;
 pub const NT_QUERY_VOLUME_INFORMATION_FILE: u32 = 0x0024;
 
+/// Counts per second of the performance counter.
+pub const PERFORMANCE_FREQUENCY: u64 = 10_000_000;
+/// 100 ns intervals from 1601-01-01 to 1970-01-01.
+pub const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+
+/// Clock numbers `StartBlock::clock` takes: the platform crate's `GUEST_CLOCK_*`,
+/// repeated here because this file has no dependencies.
+pub const CLOCK_MONOTONIC: u32 = 0;
+pub const CLOCK_REALTIME: u32 = 1;
+
 /// Most handles one wait takes (`MAXIMUM_WAIT_OBJECTS`, repeated here because this
 /// file has no dependencies).
 pub const MAXIMUM_WAIT_OBJECTS: usize = 64;
@@ -141,6 +151,9 @@ pub struct InitRoutine {
 #[repr(C)]
 pub struct StartBlock {
     pub exe_entry: u64,
+    /// A 64-bit function, `u64 clock(u32 which)`, that reads a clock in nanoseconds
+    /// without a system call (`Platform::guest_clock`), or 0.
+    pub clock: u64,
     pub count: u64,
     pub routines: [InitRoutine; MAX_INIT_ROUTINES],
 }
@@ -178,6 +191,8 @@ pub struct ProcessInfo {
     /// The 64-bit system call stub the ntdll far-calls through CS 0x33, below 4 GB
     /// (nt/src/wow64_stub.rs).
     pub syscall_stub: u64,
+    /// The stub beside it that calls `StartBlock::clock` for 32-bit code.
+    pub clock_stub: u64,
     /// The executable's load address, for the 32-bit PEB's ImageBaseAddress.
     pub image_base: u64,
 }
