@@ -80,6 +80,10 @@ The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStorag
 
 `nt/src/vm.rs` keeps the process address space: each allocation starts on a 64K boundary, and each page is reserved or committed with a Windows protection. A private allocation is one host mapping rounded up to 64K, so the rest of its last 64K block stays unusable, as on Windows. Images, the stack, PEB, TEB and process parameters are all in the table, so `VirtualQuery` sees them. Image pages report Windows' image protections: headers read-only, code `PAGE_EXECUTE_READ`, writable sections `PAGE_WRITECOPY`. `tests/programs/vmem.c` covers what is implemented.
 
+A range that wraps or ends past the top of user memory fails with `STATUS_INVALID_PARAMETER` before anything else is checked, except `NtProtectVirtualMemory`'s protection. A range that starts in an allocation and leaves it fails with `STATUS_CONFLICTING_ADDRESSES`, or `STATUS_UNABLE_TO_FREE_VM` for a free. In a 32-bit process the limit is still the 64-bit one, and the addresses above 2 GB behave like one reservation that cannot be changed. `tests/programs/vmem_wrap.c` covers these.
+
+Limits: releasing part of an allocation through `NtFreeVirtualMemory` is a logged `STATUS_NOT_IMPLEMENTED`. A range that starts outside every allocation returns `STATUS_MEMORY_NOT_ALLOCATED`; only its Win32 error is confirmed on Windows.
+
 Gaps: memory Bathyal maps for itself is not in the table, so a query can report it as part of a free region. Writable image pages stay `PAGE_WRITECOPY` after a write (Windows switches them to `PAGE_READWRITE`). The stack does not grow and has no `PAGE_GUARD` page; its lowest page is reserved instead.
 
 ## Exceptions

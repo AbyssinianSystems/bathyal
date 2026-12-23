@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     RtlRaiseException, EXCEPTION_RECORD, LPTOP_LEVEL_EXCEPTION_FILTER, PVECTORED_EXCEPTION_HANDLER,
 };
 use windows_sys::Win32::System::SystemServices::{EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE};
-use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
+use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_RELEASE};
 use windows_sys::Win32::System::Threading::{
     CRITICAL_SECTION, SRWLOCK, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
 };
@@ -682,6 +682,11 @@ pub extern "system" fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32
 
 #[unsafe(no_mangle)]
 pub extern "system" fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> BOOL {
+    // Documented: the size must be 0 with MEM_RELEASE. The NT call does take one.
+    if kind == MEM_RELEASE && size != 0 {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
     let (mut base, mut size) = (address, size);
     // SAFETY: plain ntdll call with local out-parameters.
     let status = unsafe { NtFreeVirtualMemory(CURRENT_PROCESS, &mut base, &mut size, kind) };
