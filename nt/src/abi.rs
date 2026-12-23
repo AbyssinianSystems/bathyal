@@ -76,6 +76,17 @@ pub const NT_BATHYAL_WAIT_ON_ADDRESS: u32 = 0x1002;
 /// address, count. Exported by guest ntdll as `BathyalWakeAddress`.
 pub const NT_BATHYAL_WAKE_ADDRESS: u32 = 0x1003;
 
+/// Bathyal-private: copy guest memory. Arguments: destination, source, length (at
+/// most `COPY_MEMORY_LIMIT`). Returns STATUS_SUCCESS, or STATUS_ACCESS_VIOLATION
+/// without faulting if either range is bad. The i686 ntdll's WoW64 thunks read and
+/// write their caller's arguments through it, as Windows' WoW64 layer catches a bad
+/// caller pointer instead of faulting (ADR-020).
+pub const NT_BATHYAL_COPY_MEMORY: u32 = 0x1004;
+
+/// Most bytes one `NT_BATHYAL_COPY_MEMORY` call copies: a FILE_RENAME_INFORMATION
+/// with the longest NT name fits.
+pub const COPY_MEMORY_LIMIT: usize = 0x2_0000;
+
 /// Bathyal-private `NtQueryInformationThread` class: the thread's exit status as a
 /// u32, STATUS_PENDING (STILL_ACTIVE) while it runs. Windows reports this in
 /// `THREAD_BASIC_INFORMATION`, which windows-rs metadata does not describe.
