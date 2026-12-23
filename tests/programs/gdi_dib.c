@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -lgdi32
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // M5: GDI drawing into a memory DC, with no window and no screen. A 16x8 32-bit
 // top-down DIB section is selected into a memory DC; FillRect, SetPixel and
