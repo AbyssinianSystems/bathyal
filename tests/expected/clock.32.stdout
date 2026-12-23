@@ -1,0 +1,16 @@
+QueryPerformanceFrequency: yes
+frequency is 10 MHz: yes
+frequency is fixed: yes
+QueryPerformanceCounter: yes
+counter never goes back: yes
+counter advances: yes
+tick count never goes back: yes
+GetTickCount matches GetTickCount64: yes
+counter never goes back across threads: yes
+counter sees the sleep: yes
+tick count agrees with the counter: yes
+system time agrees with the counter: yes
+precise time agrees with system time: yes
+GetSystemTime agrees with system time: yes
+the year is plausible: yes
+last error kept: yes

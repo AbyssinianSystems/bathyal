@@ -108,7 +108,7 @@ pub struct Resolved {
 
 /// Unix nanoseconds as a FILETIME (100 ns units since 1601).
 fn filetime(ns: i64) -> i64 {
-    ns.div_euclid(100) + crate::system::UNIX_EPOCH_AS_FILETIME as i64
+    ns.div_euclid(100) + crate::abi::UNIX_EPOCH_AS_FILETIME as i64
 }
 
 /// A host failure as Windows reports it for a file call.
