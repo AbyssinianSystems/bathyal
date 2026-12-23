@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // The C runtime's _stat64 and _wstat64 on files and directories: mode bits
 // (including execute bits by extension), size, link count, drive numbers, and

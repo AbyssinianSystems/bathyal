@@ -59,6 +59,8 @@ const RIP_OFFSET: usize =
     core::mem::offset_of!(libc::ucontext_t, uc_mcontext) + core::mem::offset_of!(libc::mcontext_t, gregs) + 8 * libc::REG_RIP as usize;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SIGNAL_STACK_SIZE: usize = 256 * 1024;
+/// `IN_SYSCALL` outside a system call.
+const NO_SYSCALL: u64 = u64::MAX;
 
 thread_local! {
     /// This thread's Syscall User Dispatch selector byte. The kernel reads it on every
@@ -72,6 +74,9 @@ thread_local! {
     /// Whether this thread's guest code is 32-bit, so a replaced context resumes in
     /// compatibility mode.
     static WOW64: Cell<bool> = const { Cell::new(false) };
+    /// The NT system call this thread is answering, or `NO_SYSCALL`: named in the
+    /// report of a fault inside Bathyal.
+    static IN_SYSCALL: Cell<u64> = const { Cell::new(NO_SYSCALL) };
 }
 
 fn set_selector(value: u8) {
@@ -341,7 +346,9 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
         return;
     }
     let mut frame = Frame { uc, resumed: false, end: false };
+    IN_SYSCALL.with(|c| c.set(u64::from(frame.number())));
     let status = handler().syscall(&mut frame);
+    IN_SYSCALL.with(|c| c.set(NO_SYSCALL));
     if frame.end {
         // Return into the host instead of the guest, with the selector left at ALLOW
         // and default floating point control state.
@@ -382,7 +389,12 @@ fn install_handler(signal: libc::c_int, handler: usize) -> Result<()> {
         handler,
         flags: (libc::SA_SIGINFO | libc::SA_ONSTACK) as u64 | SA_RESTORER,
         restorer: ptr::addr_of!(bathyal_sigreturn) as usize,
-        mask: !0,
+        // Block everything but the fault signals, so a fault inside a handler (a bad
+        // guest pointer, say) reaches on_fault and is reported. With a fault signal
+        // blocked, the kernel kills the process without running any handler.
+        // SIGINT and SIGTERM also stay open: a guest blocked in a wait is inside the
+        // SIGSYS handler, and with them blocked Ctrl+C or kill could not end it.
+        mask: !FAULT_SIGNALS.iter().chain(&[libc::SIGINT, libc::SIGTERM]).fold(0u64, |m, &s| m | 1 << (s - 1)),
     };
     // SAFETY: action is a valid kernel sigaction; the mask is 8 bytes.
     let rc = unsafe { libc::syscall(libc::SYS_rt_sigaction, signal, &action as *const KernelSigaction, ptr::null_mut::<KernelSigaction>(), 8usize) };
@@ -396,10 +408,20 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
     // Nothing above this line may make a system call.
     let previous = SELECTOR.with(|s| s.swap(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst));
     if previous != SYSCALL_DISPATCH_FILTER_BLOCK {
-        // A fault in Bathyal itself: restore the default action and return, so the
-        // faulting instruction runs again and the process dies as usual.
-        // SAFETY: plain signal call.
-        unsafe { libc::signal(sig, libc::SIG_DFL) };
+        // A fault in Bathyal itself: report it, restore the default action and return,
+        // so the faulting instruction runs again and the process dies as usual.
+        // SAFETY: the kernel passes valid siginfo and ucontext to an SA_SIGINFO handler.
+        let (info, uc) = unsafe { (&*info, &*(context as *const libc::ucontext_t)) };
+        let mut line = LineBuf::default();
+        // SAFETY: si_addr is valid for the fault signals.
+        let address = unsafe { info.si_addr() } as u64;
+        let rip = uc.uc_mcontext.gregs[libc::REG_RIP as usize] as u64;
+        let report = host_fault_report(&mut line, sig, info.si_code, address, rip, IN_SYSCALL.with(Cell::get));
+        // SAFETY: write(2) and signal(2) are async-signal-safe; the buffer is valid.
+        unsafe {
+            libc::write(2, report.as_ptr().cast(), report.len());
+            libc::signal(sig, libc::SIG_DFL);
+        }
         return;
     }
     // SAFETY: the kernel passes valid siginfo and ucontext to an SA_SIGINFO handler.
@@ -430,6 +452,39 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
 
     // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
     set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
+}
+
+/// A fixed-size line buffer: formatting into it never allocates, so it is safe in a
+/// signal handler that may have interrupted the allocator. Output past its end is cut.
+struct LineBuf {
+    bytes: [u8; 256],
+    len: usize,
+}
+
+impl Default for LineBuf {
+    fn default() -> Self {
+        Self { bytes: [0; 256], len: 0 }
+    }
+}
+
+impl fmt::Write for LineBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let n = s.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// The one line Bathyal writes when it faults itself (#76).
+fn host_fault_report(line: &mut LineBuf, sig: libc::c_int, code: libc::c_int, address: u64, rip: u64, syscall: u64) -> &[u8] {
+    use fmt::Write as _;
+    let _ = write!(line, "bathyal: fault inside Bathyal: signal {sig} code {code} address {address:#x} rip {rip:#x}");
+    let _ = match syscall {
+        NO_SYSCALL => writeln!(line, ", not in a system call"),
+        n => writeln!(line, ", in system call {n:#x}"),
+    };
+    &line.bytes[..line.len]
 }
 
 fn last_error() -> Error {
@@ -963,5 +1018,30 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_fault_report_names_the_system_call() {
+        let mut line = LineBuf::default();
+        let report = host_fault_report(&mut line, libc::SIGSEGV, 1, 0x10, 0x5555_0000_1234, 0x2);
+        assert_eq!(report, b"bathyal: fault inside Bathyal: signal 11 code 1 address 0x10 rip 0x555500001234, in system call 0x2\n");
+        let mut line = LineBuf::default();
+        let report = host_fault_report(&mut line, libc::SIGBUS, 2, 0, 0x1, NO_SYSCALL);
+        assert!(report.ends_with(b", not in a system call\n"));
+    }
+
+    #[test]
+    fn line_buf_cuts_instead_of_growing() {
+        use fmt::Write as _;
+        let mut line = LineBuf::default();
+        for _ in 0..100 {
+            let _ = line.write_str("abcd");
+        }
+        assert_eq!(line.len, 256);
     }
 }

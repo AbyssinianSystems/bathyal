@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // M5: a window class, a hidden top-level window and a child push button, then a
 // click on the button two ways: BM_CLICK, and a posted WM_LBUTTONDOWN/WM_LBUTTONUP
