@@ -358,8 +358,7 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
         let p = a as usize;
         // NT wrote the 64-bit size as the returned length, for a null buffer too.
         if k == kind::SYSTEM_INFO && args[i + 2] != 0 && matches!(status, STATUS_SUCCESS | STATUS_INFO_LENGTH_MISMATCH) {
-            // SAFETY: the caller's returned length, which NT has just written.
-            unsafe { (args[i + 2] as usize as *mut u32).write_unaligned(size_of::<SYSTEM_BASIC_INFORMATION>() as u32) };
+            failure = failure.or(put(args[i + 2] as usize, size_of::<SYSTEM_BASIC_INFORMATION>() as u32).err());
         }
         if p == 0 {
             continue;
@@ -395,8 +394,8 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                     *pointer = *word as usize as *mut c_void;
                 }
                 narrow.NumberOfProcessors = (b[BASIC64_PROCESSORS] as u8).min(MAX_PROCESSORS32) as _;
-                // SAFETY: the caller's buffer: NT succeeds only for the exact length.
-                unsafe { (p as *mut SYSTEM_BASIC_INFORMATION).write_unaligned(narrow) };
+                // NT succeeds only for the exact length, so the buffer holds this.
+                failure = failure.or(put(p, narrow).err());
             }
             kind::IO_STATUS => {
                 // SAFETY: the union's status member is what Bathyal writes.
