@@ -348,6 +348,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `.github/dependabot.yml` | Original |
 | `scripts/check-toolchain-age.sh` | Original |
 | `.github/workflows/toolchain-age.yml` | Original |
+| `tests/programs/vmem_wrap.c` | Original |
+| `tests/expected/vmem_wrap.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/expected/vmem_wrap.32.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/expected/vmem_wrap.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
 | `tests/programs/gdi_dib.c` | Original |
 | `tests/expected/gdi_dib.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
 | `tests/expected/gdi_dib.meta` | Written with the capture of tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
