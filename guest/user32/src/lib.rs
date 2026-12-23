@@ -26,6 +26,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_CONTROL_ID_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_INVALID_WINDOW_HANDLE, ERROR_TLW_WITH_WSCHILD, FALSE, HANDLE,
     HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
 };
+use windows_sys::Win32::Graphics::Gdi::{HBRUSH, HDC, HGDIOBJ, PATCOPY, ROP_CODE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, HMENU, MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_CREATE, WM_DESTROY,
@@ -65,6 +66,13 @@ unsafe extern "system" {
     fn CreateEventW(attributes: *const c_void, manual: BOOL, initial: BOOL, name: PCWSTR) -> HANDLE;
     fn SetEvent(event: HANDLE) -> BOOL;
     fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+}
+
+#[cfg_attr(target_arch = "x86", link(name = "gdi32", kind = "raw-dylib", import_name_type = "undecorated"))]
+#[cfg_attr(not(target_arch = "x86"), link(name = "gdi32", kind = "raw-dylib"))]
+unsafe extern "system" {
+    fn SelectObject(dc: HDC, object: HGDIOBJ) -> HGDIOBJ;
+    fn PatBlt(dc: HDC, x: i32, y: i32, w: i32, h: i32, rop: ROP_CODE) -> BOOL;
 }
 
 const INFINITE: u32 = u32::MAX;
@@ -936,3 +944,32 @@ pub unsafe extern "system" fn TranslateMessage(msg: *const MSG) -> BOOL {
     TRUE
 }
 
+// ---- painting ----
+
+/// Fill a rectangle, right and bottom edges excluded, with a brush through gdi32.
+/// A system color index (COLOR_* + 1) instead of a brush is not implemented.
+///
+/// # Safety
+/// `rect` must be null or point to a RECT.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32 {
+    if rect.is_null() {
+        return 0;
+    }
+    if (brush as usize) <= 0xFF {
+        not_implemented("user32.FillRect with a system color");
+        return 0;
+    }
+    // SAFETY: checked non-null; caller contract.
+    let r = unsafe { *rect };
+    // SAFETY: plain gdi32 calls.
+    unsafe {
+        let old = SelectObject(dc, brush);
+        if old.is_null() {
+            return 0;
+        }
+        let ok = PatBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, PATCOPY);
+        SelectObject(dc, old);
+        ok
+    }
+}
