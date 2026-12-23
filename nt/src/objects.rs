@@ -4,8 +4,8 @@
 //!
 //! State changes only under the process lock (see `syscalls`), so a wait checks and
 //! acquires all its objects at once; the atomics are only for shared ownership.
-//! After any change that could satisfy a wait, the caller bumps the process's wait
-//! generation and wakes everyone blocked on it.
+//! After any change that could satisfy a wait, the caller signals the object, which
+//! satisfies the waits queued on it (see `waits`).
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -41,7 +41,7 @@ impl Event {
 /// Whether a wait by thread `me` on `object` could be satisfied now. `alive` tells
 /// whether a thread id still runs: a mutant whose owner has ended is abandoned and
 /// free.
-fn ready(object: &Object, me: u64, alive: &dyn Fn(u64) -> bool) -> bool {
+pub fn ready(object: &Object, me: u64, alive: &dyn Fn(u64) -> bool) -> bool {
     match object {
         Object::Event(e) => e.signaled.load(Relaxed),
         Object::Semaphore(s) => s.count.load(Relaxed) > 0,
