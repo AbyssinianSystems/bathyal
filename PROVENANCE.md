@@ -283,3 +283,4 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
+| `tests/programs/clock.c` | Original |
