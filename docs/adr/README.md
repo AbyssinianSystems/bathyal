@@ -26,7 +26,7 @@ These mirror the org's BDR rules.
 | [ADR-006](ADR-006-no-microsoft-code-and-provenance.md) | No Microsoft Code; Provenance Before Porting | Superseded by ADR-018 |
 | [ADR-007](ADR-007-windows-rs-metadata-and-no-std-core.md) | Win32 Types From windows-rs Metadata; no_std Core | Approved |
 | [ADR-008](ADR-008-direct3d-via-dxvk-and-vkd3d-proton.md) | Direct3D via DXVK and vkd3d-proton | Approved |
-| [ADR-009](ADR-009-futex-waits-instead-of-ntsync.md) | Futex Waits Instead of ntsync | Approved |
+| [ADR-009](ADR-009-futex-waits-instead-of-ntsync.md) | Futex Waits Instead of ntsync | Superseded by ADR-022 |
 | [ADR-010](ADR-010-wow64-in-one-process.md) | WoW64 in One 64-bit Process | Approved |
 | [ADR-011](ADR-011-wow64-far-call-syscall-stub.md) | 32-bit NT Calls via a Far Call to a 64-bit syscall Stub | Approved |
 | [ADR-012](ADR-012-strict-import-loading.md) | Strict Import Loading That Logs Every Missing Import | Approved |
@@ -36,3 +36,4 @@ These mirror the org's BDR rules.
 | [ADR-016](ADR-016-window-state-in-guest-user32.md) | Window State in Guest user32; Tests Drive Their Own Input | Approved |
 | [ADR-017](ADR-017-guest-dll-exception.md) | Guest DLLs Carry a GPL-3.0 Section 7 Exception for Guest Programs | Approved |
 | [ADR-018](ADR-018-gpl3-compatible-sources-and-checked-provenance.md) | No Microsoft Code; Only GPL-3.0-Compatible Sources; Provenance Checked in CI | Approved |
+| [ADR-022](ADR-022-waits-queue-on-their-objects.md) | Blocked Waits Queue on Their Objects | Approved |

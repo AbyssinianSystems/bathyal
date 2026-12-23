@@ -147,6 +147,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/threads.exitcode` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `nt/src/objects.rs` | Original |
+| `nt/src/waits.rs` | Original |
 | `tests/programs/sync.c` | Original |
 | `tests/programs/waiters.c` | Original |
 | `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
@@ -249,6 +250,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-016-window-state-in-guest-user32.md` | Original |
 | `docs/adr/ADR-017-guest-dll-exception.md` | Original |
 | `docs/adr/ADR-018-gpl3-compatible-sources-and-checked-provenance.md` | Original |
+| `docs/adr/ADR-022-waits-queue-on-their-objects.md` | Original |
 | `LICENSES/AdditionRef-Bathyal-guest-exception.txt` | Original (a GPL-3.0 section 7 additional permission written for Bathyal) |
 | `guest/user32/Cargo.toml` | Original |
 | `guest/user32/src/lib.rs` | Original |
