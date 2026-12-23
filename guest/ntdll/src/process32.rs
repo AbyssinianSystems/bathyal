@@ -26,7 +26,7 @@ pub fn peb() -> *mut PEB {
     addr_of_mut!(PEB32)
 }
 
-/// Record the system call stub, build the PEB and process parameters and point this
+/// Record the 64-bit stubs, build the PEB and process parameters and point this
 /// thread's TEB at the PEB.
 ///
 /// # Safety
@@ -36,7 +36,7 @@ pub unsafe fn build_peb(block: *const abi::StartBlock32) {
     // SAFETY: caller contract; nothing else touches the statics yet.
     unsafe {
         let info = &(*block).process;
-        crate::wow64::set_syscall_stub(info.syscall_stub);
+        crate::wow64::set_stubs(info.syscall_stub, info.clock_stub);
         let params = &mut *addr_of_mut!(PARAMS32);
         for (i, &h) in info.std_handles.iter().enumerate() {
             params.Reserved2[abi::PARAMS_STD_HANDLE_SLOT + i] = h as usize as HANDLE;

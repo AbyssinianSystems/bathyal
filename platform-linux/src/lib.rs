@@ -29,6 +29,8 @@
 //! and loads the host's, and restores the guest's before returning to the guest.
 //! This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
 
+mod clock;
+
 use core::arch::global_asm;
 use core::cell::Cell;
 use core::fmt;
@@ -334,6 +336,10 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
 
     // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
     let uc = unsafe { &mut *(context as *mut libc::ucontext_t) };
+    if clock::forward(uc) {
+        set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
+        return;
+    }
     let mut frame = Frame { uc, resumed: false, end: false };
     let status = handler().syscall(&mut frame);
     if frame.end {
@@ -839,6 +845,10 @@ impl Platform for LinuxPlatform {
         // SAFETY: valid out pointer.
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    fn guest_clock(&self) -> Option<u64> {
+        clock::guest_clock_address()
     }
 
     fn processor_count(&self) -> u32 {

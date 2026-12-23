@@ -11,12 +11,12 @@ use windows_sys::Wdk::System::SystemInformation::SystemBasicInformation;
 use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
+use crate::abi::{PERFORMANCE_FREQUENCY, UNIX_EPOCH_AS_FILETIME};
 use crate::syscalls::Nt;
 
-/// 100 ns intervals from 1601-01-01 to 1970-01-01.
-pub const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
-/// Counts per second of the performance counter.
-pub const PERFORMANCE_FREQUENCY: u64 = 10_000_000;
+const _: () = assert!(
+    crate::abi::CLOCK_MONOTONIC == platform::GUEST_CLOCK_MONOTONIC && crate::abi::CLOCK_REALTIME == platform::GUEST_CLOCK_REALTIME
+);
 
 impl<P: Platform> Nt<P> {
     /// NtQuerySystemTime(*SystemTime)

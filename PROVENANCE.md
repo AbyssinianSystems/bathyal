@@ -283,4 +283,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
+| `platform-linux/src/clock.rs` | Original |
+| `guest/ntdll/src/clock.rs` | Original |
+| `docs/adr/ADR-021-guest-clock-function.md` | Original |
 | `tests/programs/clock.c` | Original |

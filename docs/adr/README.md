@@ -36,3 +36,4 @@ These mirror the org's BDR rules.
 | [ADR-016](ADR-016-window-state-in-guest-user32.md) | Window State in Guest user32; Tests Drive Their Own Input | Approved |
 | [ADR-017](ADR-017-guest-dll-exception.md) | Guest DLLs Carry a GPL-3.0 Section 7 Exception for Guest Programs | Approved |
 | [ADR-018](ADR-018-gpl3-compatible-sources-and-checked-provenance.md) | No Microsoft Code; Only GPL-3.0-Compatible Sources; Provenance Checked in CI | Approved |
+| [ADR-021](ADR-021-guest-clock-function.md) | Guest Clock Reads Call a Host Clock Function, Without a System Call | Approved |

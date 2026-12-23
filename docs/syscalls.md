@@ -58,8 +58,8 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
-| 0x001E | `NtQuerySystemTime` | |
-| 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock |
+| 0x001E | `NtQuerySystemTime` | kernel32 reads the clock without it (see Clocks) |
+| 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock; kernel32 reads it without this call (see Clocks) |
 | 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in |
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
@@ -103,6 +103,12 @@ Each guest thread runs on its own host thread, with its own Syscall User Dispatc
 NT state (handles, address space, threads, events, mutants, semaphores) sits behind one lock built on the platform's wait and wake. Waits and sleeps run outside it. A wait checks and acquires its objects under the lock, so waiting for all of several objects takes them at once or not at all; otherwise it blocks on a process-wide generation word (a futex on Linux) that every signal, release and thread exit bumps. Every waiter wakes to recheck on each change: simple and correct, not fast. A mutant whose owner has ended is abandoned: the next wait takes it and reports `WAIT_ABANDONED`. `tests/programs/sync.c` covers events, mutexes and semaphores. kernel32 critical sections block through `BathyalWaitOnAddress`, so they need no kernel object. `tests/programs/threads.c` covers what is implemented.
 
 Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
+
+## Clocks
+
+kernel32's clock functions make no system call (ADR-021). The start block carries the address of a 64-bit host function that returns nanoseconds on the monotonic or wall clock (`Platform::guest_clock`); guest ntdll calls it for `BathyalPerformanceCounter` and `BathyalSystemTime`, from 32-bit code through a far-call stub, and kernel32 builds `QueryPerformanceCounter`, `GetTickCount`, `GetSystemTimeAsFileTime` and the rest on those. On Linux the function wraps the vDSO's `clock_gettime`, so it runs with the selector at BLOCK. If the kernel's clock source cannot be read from user mode, the vDSO makes a real system call, which the SIGSYS handler answers by itself, without the NT lock. `tests/programs/clock.c` covers what is implemented.
+
+Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not Windows' clock tick; nothing is mapped at `KUSER_SHARED_DATA`'s address.
 
 ## Files
 
