@@ -1,0 +1,91 @@
+-- reserve anywhere
+size max: status=0xc000000d err=87
+size max page: status=0xc000000d err=87
+size max 64K: status=0xc000000d err=87
+size half of max: status=0xc000000d err=87
+size a page past top: status=0xc000000d err=87
+size a byte past top: status=0xc000000d err=87
+size top: status=0xc0000018 err=487
+size top less 64K: status=0xc0000017 err=8
+size max, protection 0: status=0xc000000d err=87
+size max, reserve and commit: status=0xc000000d err=87
+size max, commit: status=0xc000000d err=87
+-- reserve at a free address
+size max: status=0xc0000018 err=487
+size max page: status=0xc0000018 err=487
+end wraps to 1: status=0xc0000018 err=487
+end wraps to 0: status=0xc0000018 err=487
+end max, page end wraps: status=0xc0000018 err=487
+end in last page boundary: status=0xc0000018 err=487
+end a page past top: status=0xc0000018 err=487
+end a byte past top: status=0xc0000018 err=487
+end at top: status=0xc0000018 err=487
+-- reserve at a reserved address
+size max: status=0xc0000018 err=487
+size max page: status=0xc0000018 err=487
+end wraps to 1: status=0xc0000018 err=487
+end wraps to 0: status=0xc0000018 err=487
+end max, page end wraps: status=0xc0000018 err=487
+end in last page boundary: status=0xc0000018 err=487
+end a page past top: status=0xc0000018 err=487
+end a byte past top: status=0xc0000018 err=487
+end at top: status=0xc0000018 err=487
+-- commit
+size max: status=0xc0000018 err=487
+size max page: status=0xc0000018 err=487
+end wraps to 1: status=0xc0000018 err=487
+end wraps to 0: status=0xc0000018 err=487
+end max, page end wraps: status=0xc0000018 err=487
+end in last page boundary: status=0xc0000018 err=487
+end a page past top: status=0xc0000018 err=487
+end a byte past top: status=0xc0000018 err=487
+end at top: status=0xc0000018 err=487
+end past the allocation: status=0xc0000018 err=487
+-- protect
+size max: status=0xc0000018 err=487
+size max page: status=0xc0000018 err=487
+end wraps to 1: status=0xc0000018 err=487
+end wraps to 0: status=0xc0000018 err=487
+end max, page end wraps: status=0xc0000018 err=487
+end in last page boundary: status=0xc0000018 err=487
+end a page past top: status=0xc0000018 err=487
+end a byte past top: status=0xc0000018 err=487
+end at top: status=0xc0000018 err=487
+size max, protection 0: status=0xc0000045 err=87
+end past the allocation: status=0xc0000018 err=487
+end in reserved pages: status=0xc000002d err=487
+-- decommit
+size max: status=0xc000001a err=87
+size max page: status=0xc000001a err=87
+end wraps to 1: status=0xc000001a err=87
+end wraps to 0: status=0xc000001a err=87
+end max, page end wraps: status=0xc000001a err=87
+end in last page boundary: status=0xc000001a err=87
+end a page past top: status=0xc000001a err=87
+end a byte past top: status=0xc000001a err=87
+end at top: status=0xc000001a err=87
+end past the allocation: status=0xc000001a err=87
+-- release
+size max: status=0xc000001a err=87
+size max page: status=0xc000001a err=87
+end wraps to 1: status=0xc000001a err=87
+end wraps to 0: status=0xc000001a err=87
+end max, page end wraps: status=0xc000001a err=87
+end in last page boundary: status=0xc000001a err=87
+end a page past top: status=0xc000001a err=87
+end a byte past top: status=0xc000001a err=87
+end at top: status=0xc000001a err=87
+end past the allocation: status=0xc000001a err=87
+-- addresses past top
+reserve one byte at top: status=0xc0000018 err=487
+commit one byte at top: status=0xc0000018 err=487
+protect one byte at top: status=0xc000002d err=487
+decommit one byte at top: status=0xc0000045 err=87
+release at top: status=0xc0000045 err=87
+reserve the last page: status=0xc0000018 err=487
+commit the last page: status=0xc0000018 err=487
+protect the last page: status=0xc000002d err=487
+decommit the last page: status=0xc0000045 err=87
+release the last page: status=0xc000009f err=487
+contents kept
+still writable
