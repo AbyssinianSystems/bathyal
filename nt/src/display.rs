@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Bathyal-private display calls (ADR-023): guest user32 shows composed window
 //! pixels and polls pointer input through them. They pass straight to the platform
-//! and take no process lock.
+//! and take no process lock. Guest memory goes through `crate::guest` (ADR-020).
 
-use core::ptr;
+use alloc::vec::Vec;
 
 use platform::{Platform, SyscallFrame};
-use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_DATATYPE_MISALIGNMENT, STATUS_INVALID_PARAMETER, STATUS_NO_MORE_ENTRIES, STATUS_SUCCESS};
+use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_INVALID_PARAMETER, STATUS_NO_MORE_ENTRIES, STATUS_SUCCESS};
 
 use crate::abi::InputEvent;
+use crate::guest;
 use crate::syscalls::Shared;
 
 /// The largest window side Bathyal accepts, in pixels.
@@ -22,8 +23,10 @@ impl<P: Platform> Shared<P> {
             return STATUS_INVALID_PARAMETER;
         }
         let id = self.platform().window_show(width as u32, height as u32);
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { ptr::write_unaligned(out as *mut u32, id) };
+        if let Err(status) = guest::write(self.platform(), out, id) {
+            self.platform().window_destroy(id);
+            return status;
+        }
         STATUS_SUCCESS
     }
 
@@ -33,14 +36,13 @@ impl<P: Platform> Shared<P> {
         if width > MAX_SIDE || height > MAX_SIDE || stride < width || stride > MAX_SIDE || pixels == 0 {
             return STATUS_INVALID_PARAMETER;
         }
-        if pixels % 4 != 0 {
-            return STATUS_DATATYPE_MISALIGNMENT;
-        }
         let len = (stride * height.saturating_sub(1) + width) as usize;
-        // SAFETY: an aligned guest pointer to `len` pixels; see the syscalls module
-        // note on validation.
-        let pixels = unsafe { core::slice::from_raw_parts(pixels as *const u32, len) };
-        self.platform().window_present(id, pixels, width as u32, height as u32, stride as u32);
+        let bytes = match guest::read_bytes(self.platform(), pixels, len * 4) {
+            Ok(b) => b,
+            Err(status) => return status,
+        };
+        let pixels: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|&p| u32::from_le_bytes(p)).collect();
+        self.platform().window_present(id, &pixels, width as u32, height as u32, stride as u32);
         STATUS_SUCCESS
     }
 
@@ -60,8 +62,9 @@ impl<P: Platform> Shared<P> {
             return STATUS_NO_MORE_ENTRIES;
         };
         let event = InputEvent { window: e.window, x: e.x, y: e.y, buttons: e.buttons };
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { ptr::write_unaligned(out as *mut InputEvent, event) };
-        STATUS_SUCCESS
+        match guest::write(self.platform(), out, event) {
+            Ok(()) => STATUS_SUCCESS,
+            Err(status) => status,
+        }
     }
 }

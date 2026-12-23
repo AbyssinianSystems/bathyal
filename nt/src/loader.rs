@@ -553,7 +553,7 @@ impl<'a, P: Platform> Loader<'a, P> {
         for s in &pe.sections {
             let start = s.VirtualAddress as usize;
             let len = align_up((unsafe { s.Misc.VirtualSize } as usize).max(s.SizeOfRawData as usize), page);
-            if len == 0 || start % page != 0 || start + len > m.size {
+            if len == 0 || !start.is_multiple_of(page) || start + len > m.size {
                 continue;
             }
             let c = s.Characteristics;
@@ -579,8 +579,11 @@ impl<'a, P: Platform> Loader<'a, P> {
     }
 }
 
+/// `value` rounded up to a multiple of `align` (a power of two). Only for values
+/// that cannot come near `usize::MAX`, such as u32 header fields; guest-supplied
+/// ranges are checked against the top of user memory first (`vm.rs`).
 pub fn align_up(value: usize, align: usize) -> usize {
-    (value + align - 1) & !(align - 1)
+    value.checked_add(align - 1).expect("align_up overflow") & !(align - 1)
 }
 
 #[cfg(test)]

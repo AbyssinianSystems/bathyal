@@ -29,6 +29,8 @@
 //! and loads the host's, and restores the guest's before returning to the guest.
 //! This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
 
+mod clock;
+
 use core::arch::global_asm;
 use core::cell::Cell;
 use core::fmt;
@@ -342,6 +344,10 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
 
     // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
     let uc = unsafe { &mut *(context as *mut libc::ucontext_t) };
+    if clock::forward(uc) {
+        set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
+        return;
+    }
     let mut frame = Frame { uc, resumed: false, end: false };
     IN_SYSCALL.with(|c| c.set(u64::from(frame.number())));
     let status = handler().syscall(&mut frame);
@@ -350,7 +356,7 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
         // Return into the host instead of the guest, with the selector left at ALLOW
         // and default floating point control state.
         let g = &mut frame.uc.uc_mcontext.gregs;
-        g[libc::REG_RIP as usize] = bathyal_guest_exited as usize as libc::greg_t;
+        g[libc::REG_RIP as usize] = bathyal_guest_exited as *const () as usize as libc::greg_t;
         g[libc::REG_RSP as usize] = HOST_RSP.with(Cell::get) as libc::greg_t;
         // Back to 64-bit mode, which also keeps the host FS base (see the trampoline).
         let csgsfs = g[libc::REG_CSGSFS as usize] as u64;
@@ -449,6 +455,19 @@ unsafe extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, cont
 
     // Nothing below this line may make a system call: return goes to bathyal_sigreturn.
     set_selector(SYSCALL_DISPATCH_FILTER_BLOCK);
+}
+
+/// A whole guest copy or an error. process_vm_readv and writev stop at the first
+/// bad page and report the bytes before it; a short copy is a bad pointer too.
+fn guest_copy_result(rc: isize, len: usize) -> Result<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    match rc {
+        -1 => Err(last_error()),
+        n if n as usize == len => Ok(()),
+        _ => Err(errno_error(libc::EFAULT)),
+    }
 }
 
 /// A fixed-size line buffer: formatting into it never allocates, so it is safe in a
@@ -552,6 +571,9 @@ pub struct LinuxPlatform {
     /// Where to record the full 32-bit Windows exit code. A Linux exit status keeps
     /// only the low 8 bits.
     exit_code_file: Option<std::fs::File>,
+    /// The root of drive C: (the working directory), opened on first use. Every
+    /// file path resolves inside it (ADR-019).
+    root: OnceLock<std::os::fd::OwnedFd>,
     /// The Wayland connection, made when the first window is shown (ADR-023).
     display: std::sync::Mutex<Display>,
 }
@@ -603,12 +625,12 @@ impl LinuxPlatform {
 
     /// Install the process-wide signal handlers, once.
     fn install_handlers(&self) -> Result<()> {
-        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as usize)?;
+        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as *const () as usize)?;
         // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
         // handler's own system calls would trap. This replaces Rust's stack-overflow
         // handler; a fault in Bathyal itself still ends the process.
         for signal in FAULT_SIGNALS {
-            install_handler(signal, bathyal_fault_trampoline as usize)?;
+            install_handler(signal, bathyal_fault_trampoline as *const () as usize)?;
         }
         Ok(())
     }
@@ -689,6 +711,83 @@ impl LinuxPlatform {
         TEB.with(|t| t.set(teb));
         Ok(stack)
     }
+}
+
+/// Drive C: on the host (ADR-019). The NT personality passes paths relative to the
+/// working directory, already split on `/` with `.` and `..` removed. Each one is
+/// opened with openat2 and RESOLVE_IN_ROOT from a descriptor for that directory, so
+/// symbolic links are followed as if it were `/`: an absolute or `..` link target
+/// stays inside the drive, as it would in a chroot. Magic links (/proc) are refused.
+impl LinuxPlatform {
+    fn root(&self) -> Result<libc::c_int> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        if let Some(fd) = self.root.get() {
+            return Ok(fd.as_raw_fd());
+        }
+        // SAFETY: a valid C string; the result is a new descriptor we own.
+        let fd = unsafe { libc::open(c".".as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(last_error());
+        }
+        // SAFETY: fd was just opened and is owned here. If another thread won the
+        // race, ours is dropped and closed.
+        let _ = self.root.set(unsafe { OwnedFd::from_raw_fd(fd) });
+        Ok(self.root.get().expect("set above").as_raw_fd())
+    }
+
+    /// Open `path` inside drive C: with `flags` (O_CLOEXEC added) and `mode`.
+    fn open_in_root(&self, path: &str, flags: libc::c_int, mode: libc::mode_t) -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::FromRawFd;
+        let root = self.root()?;
+        let path = c_path(if path.is_empty() { "." } else { path })?;
+        // SAFETY: plain data; zero is valid for every field.
+        let mut how: libc::open_how = unsafe { core::mem::zeroed() };
+        how.flags = (flags | libc::O_CLOEXEC) as u64;
+        how.mode = if flags & (libc::O_CREAT | libc::O_TMPFILE) != 0 { u64::from(mode) } else { 0 };
+        how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS;
+        // The kernel asks for a retry (EAGAIN) if a rename races the lookup.
+        for _ in 0..16 {
+            // SAFETY: valid descriptor, C string and open_how of the size passed.
+            let fd = unsafe { libc::syscall(libc::SYS_openat2, root, path.as_ptr(), &how as *const libc::open_how, size_of::<libc::open_how>()) };
+            if fd >= 0 {
+                // SAFETY: a new descriptor we own.
+                return Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) });
+            }
+            let e = last_error();
+            if e.code != libc::EAGAIN {
+                return Err(e);
+            }
+        }
+        Err(errno_error(libc::EAGAIN))
+    }
+
+    /// The directory holding `path`, opened inside drive C:, and the last component.
+    fn parent_in_root<'p>(&self, path: &'p str) -> Result<(std::os::fd::OwnedFd, std::ffi::CString, &'p str)> {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.open_in_root(parent, libc::O_PATH | libc::O_DIRECTORY, 0)?;
+        Ok((dir, c_path(name)?, name))
+    }
+}
+
+/// Metadata for an open descriptor.
+fn fd_info(fd: &std::os::fd::OwnedFd) -> Result<FileInfo> {
+    use std::os::fd::AsFd;
+    let file = std::fs::File::from(fd.as_fd().try_clone_to_owned().map_err(io_error)?);
+    file.metadata().map(|m| info(&m)).map_err(io_error)
+}
+
+/// `text` with C0 and C1 control characters and DEL written as `\u{..}` escapes,
+/// for host log lines that may hold guest-chosen text. Tabs stay as they are.
+pub fn escape_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\t' && c.is_control() {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether user code may use RDFSBASE and WRFSBASE.
@@ -783,6 +882,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn protect(&self, addr: *mut u8, len: usize, prot: Protection) -> Result<()> {
+        debug_assert!((addr as usize).checked_add(len).is_some(), "protect range wraps");
         // SAFETY: the caller passes a range it mapped.
         if unsafe { libc::mprotect(addr.cast(), len, prot_bits(prot)) } != 0 {
             return Err(last_error());
@@ -799,6 +899,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn decommit(&self, addr: *mut u8, len: usize) -> Result<()> {
+        // MAP_FIXED replaces whatever is there, so a bad range here would unmap host memory.
+        debug_assert!(len != 0 && (addr as usize).checked_add(len).is_some(), "decommit range is empty or wraps");
         // Replace the range with fresh inaccessible anonymous pages: the old pages are
         // freed, and later access after mprotect sees zeroes.
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
@@ -808,6 +910,22 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+
+    fn read_guest(&self, addr: u64, buf: &mut [u8]) -> Result<()> {
+        let local = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+        let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: buf.len() };
+        // SAFETY: the kernel checks the guest range and fails with EFAULT instead of
+        // faulting; the local range is `buf`.
+        guest_copy_result(unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) }, buf.len())
+    }
+
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> Result<()> {
+        let local = libc::iovec { iov_base: bytes.as_ptr() as *mut libc::c_void, iov_len: bytes.len() };
+        let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: bytes.len() };
+        // SAFETY: as for read_guest. The kernel honors page protections, so a
+        // read-only guest page fails with EFAULT.
+        guest_copy_result(unsafe { libc::process_vm_writev(libc::getpid(), &local, 1, &remote, 1, 0) }, bytes.len())
     }
 
     fn std_kind(&self, stream: StdStream) -> StreamKind {
@@ -859,7 +977,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn log(&self, args: fmt::Arguments<'_>) {
-        let _ = writeln!(std::io::stderr(), "bathyal: {args}");
+        // Log lines carry names from guests and PE files: escape control characters
+        // so they cannot drive the terminal.
+        let _ = writeln!(std::io::stderr(), "bathyal: {}", escape_controls(&args.to_string()));
     }
 
     fn exit(&self, code: u32) -> ! {
@@ -940,6 +1060,10 @@ impl Platform for LinuxPlatform {
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
     }
 
+    fn guest_clock(&self) -> Option<u64> {
+        clock::guest_clock_address()
+    }
+
     fn processor_count(&self) -> u32 {
         std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
     }
@@ -955,12 +1079,19 @@ impl Platform for LinuxPlatform {
 
     fn open_file(&self, path: &str, write: bool, create_new: bool, truncate: bool) -> Result<HostFile> {
         use std::os::fd::IntoRawFd;
-        let file = std::fs::OpenOptions::new().read(true).write(write || create_new).create_new(create_new).truncate(truncate).open(path).map_err(io_error)?;
+        let mut flags = if write || create_new { libc::O_RDWR } else { libc::O_RDONLY };
+        if create_new {
+            flags |= libc::O_CREAT | libc::O_EXCL;
+        }
+        if truncate {
+            flags |= libc::O_TRUNC;
+        }
+        let fd = self.open_in_root(path, flags, 0o666)?;
         // Directories open read-only on Linux; the NT personality wants files only.
-        if file.metadata().map_err(io_error)?.is_dir() {
+        if fd_info(&fd)?.directory {
             return Err(errno_error(libc::EISDIR));
         }
-        Ok(HostFile(file.into_raw_fd() as u64))
+        Ok(HostFile(fd.into_raw_fd() as u64))
     }
 
     fn close_file(&self, file: HostFile) {
@@ -1015,39 +1146,80 @@ impl Platform for LinuxPlatform {
     }
 
     fn file_info(&self, path: &str) -> Result<FileInfo> {
-        std::fs::metadata(path).map(|m| info(&m)).map_err(io_error)
+        fd_info(&self.open_in_root(path, libc::O_PATH, 0)?)
     }
 
     fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        use std::os::fd::IntoRawFd;
+        let dir = self.open_in_root(path, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        // SAFETY: fdopendir takes ownership of the descriptor; closedir closes it.
+        let stream = unsafe { libc::fdopendir(dir.into_raw_fd()) };
+        if stream.is_null() {
+            return Err(last_error());
+        }
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: a live stream; the entry stays valid until the next readdir.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: d_name is a NUL-terminated name inside the entry.
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_string_lossy().into_owned();
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+        }
+        // SAFETY: the stream from fdopendir, closed once.
+        unsafe { libc::closedir(stream) };
         let mut entries = Vec::new();
-        for entry in std::fs::read_dir(path).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            // Follow symbolic links, as file_info does; skip dangling ones.
-            let Ok(m) = std::fs::metadata(entry.path()) else { continue };
-            entries.push(DirEntry { name: entry.file_name().to_string_lossy().into_owned(), info: info(&m) });
+        for name in names {
+            let full = if path.is_empty() || path == "." { name.clone() } else { format!("{path}/{name}") };
+            // Follow symbolic links inside the drive, as file_info does; skip
+            // dangling ones.
+            let Ok(info) = self.file_info(&full) else { continue };
+            entries.push(DirEntry { name, info });
         }
         Ok(entries)
     }
 
     fn create_dir(&self, path: &str) -> Result<()> {
-        std::fs::create_dir(path).map_err(io_error)
+        use std::os::fd::AsRawFd;
+        let (dir, name, _) = self.parent_in_root(path)?;
+        // SAFETY: a valid directory descriptor and C string.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     fn remove_file(&self, path: &str) -> Result<()> {
-        std::fs::remove_file(path).map_err(io_error)
+        use std::os::fd::AsRawFd;
+        let (dir, name, _) = self.parent_in_root(path)?;
+        // SAFETY: as for create_dir. A symbolic link is removed, not its target.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     fn remove_dir(&self, path: &str) -> Result<()> {
-        std::fs::remove_dir(path).map_err(io_error)
+        use std::os::fd::AsRawFd;
+        let (dir, name, _) = self.parent_in_root(path)?;
+        // SAFETY: as for create_dir.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
     }
 
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
-        if replace {
-            return std::fs::rename(from, to).map_err(io_error);
-        }
-        let (from, to) = (c_path(from)?, c_path(to)?);
-        // SAFETY: valid C strings; renameat2 with RENAME_NOREPLACE fails if `to` exists.
-        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+        use std::os::fd::AsRawFd;
+        let (from_dir, from_name, _) = self.parent_in_root(from)?;
+        let (to_dir, to_name, _) = self.parent_in_root(to)?;
+        let flags = if replace { 0 } else { libc::RENAME_NOREPLACE };
+        // SAFETY: valid descriptors and C strings; RENAME_NOREPLACE fails if `to` exists.
+        let rc = unsafe { libc::renameat2(from_dir.as_raw_fd(), from_name.as_ptr(), to_dir.as_raw_fd(), to_name.as_ptr(), flags) };
         if rc != 0 {
             return Err(last_error());
         }
@@ -1074,6 +1246,83 @@ impl Platform for LinuxPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A platform whose drive C: is `dir` instead of the working directory.
+    fn rooted_at(dir: &std::path::Path) -> LinuxPlatform {
+        let p = LinuxPlatform::default();
+        let root = std::fs::File::open(dir).unwrap();
+        let _ = p.root.set(root.into());
+        p
+    }
+
+    #[test]
+    fn control_characters_are_escaped_for_logs() {
+        assert_eq!(escape_controls("a\x1b]52;c;x\x07b\u{9b}\tc"), "a\\u{1b}]52;c;x\\u{7}b\\u{9b}\tc");
+        assert_eq!(escape_controls("kernel32.dll"), "kernel32.dll");
+    }
+
+    #[test]
+    fn symbolic_links_resolve_inside_drive_c() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("bathyal-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, outside) = (base.join("c"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"host").unwrap();
+        std::fs::write(root.join("a.txt"), b"guest").unwrap();
+        symlink("../outside", root.join("up")).unwrap();
+        symlink(&outside, root.join("absolute")).unwrap();
+        symlink("/a.txt", root.join("inner")).unwrap();
+        let p = rooted_at(&root);
+
+        // Links that leave the root land inside it instead, where nothing is.
+        for path in ["up/secret.txt", "absolute/secret.txt"] {
+            assert_eq!(p.file_info(path).unwrap_err().kind, ErrorKind::NotFound, "{path}");
+            assert_eq!(p.open_file(path, false, false, false).unwrap_err().kind, ErrorKind::NotFound, "{path}");
+        }
+        assert!(p.read_dir("up").is_err());
+        // Creating through a link cannot reach outside either.
+        assert!(p.open_file("up/new.txt", true, true, false).is_err());
+        assert!(!outside.join("new.txt").exists());
+        // An absolute link target means the root of C:.
+        let f = p.open_file("inner", false, false, false).unwrap();
+        let mut buf = [0u8; 5];
+        assert_eq!(p.read_at(f, 0, &mut buf).unwrap(), 5);
+        assert_eq!(&buf, b"guest");
+        p.close_file(f);
+        // Removing a link removes the link, not its target.
+        p.remove_file("absolute").unwrap();
+        assert!(outside.join("secret.txt").exists());
+        let names: Vec<_> = p.read_dir(".").unwrap().into_iter().map(|e| e.name).collect();
+        assert!(names.contains(&"a.txt".to_string()) && names.contains(&"inner".to_string()));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn guest_copies_fail_on_bad_memory_instead_of_faulting() {
+        let p = LinuxPlatform::default();
+        let page = p.page_size();
+        let mem = p.map(None, 2 * page, Protection::ReadWrite).unwrap();
+        let addr = mem as u64;
+        p.write_guest(addr, b"bathyal").unwrap();
+        let mut buf = [0u8; 7];
+        p.read_guest(addr, &mut buf).unwrap();
+        assert_eq!(&buf, b"bathyal");
+
+        // Null, a read-only page, a no-access page, and a copy running off the end.
+        assert!(p.read_guest(0, &mut buf).is_err());
+        assert!(p.write_guest(8, b"x").is_err());
+        p.protect(mem, page, Protection::ReadOnly).unwrap();
+        assert!(p.write_guest(addr, b"x").is_err());
+        assert!(p.read_guest(addr, &mut buf).is_ok());
+        // SAFETY: the second page of the mapping above.
+        let second = unsafe { mem.add(page) };
+        p.protect(second, page, Protection::NoAccess).unwrap();
+        let mut straddle = [0u8; 16];
+        assert!(p.read_guest(addr + page as u64 - 8, &mut straddle).is_err());
+        p.unmap(mem, 2 * page).unwrap();
+    }
 
     #[test]
     fn host_fault_report_names_the_system_call() {

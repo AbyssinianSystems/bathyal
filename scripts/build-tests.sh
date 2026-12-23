@@ -9,9 +9,13 @@
 # line names a script under scripts/ to run first, such as one that fetches
 # third-party source. A "// bathyal-skip-32: REASON" line skips the i686 build
 # while the test is not yet portable (M4 closes only when none is left).
+# Each exe gets a NAME.meta beside it (input hash, flags, compiler), which
+# diff-run.sh --capture commits with the Windows output.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/test-inputs.sh
+. "$root/scripts/test-inputs.sh"
 cc=${CC_MINGW:-x86_64-w64-mingw32-gcc}
 cc32=${CC_MINGW32:-i686-w64-mingw32-gcc}
 out="$root/build/tests"
@@ -29,23 +33,34 @@ if command -v dpkg-query >/dev/null; then
     done < <(grep -vE '^(#|$)' "$root/scripts/mingw-packages.txt")
 fi
 
+# build COMPILER NAME: compile one exe and record what it was built from. The old
+# meta goes first, so a failed build cannot leave one that describes another exe.
+build() {
+    local flags hash
+    rm -f "$out/$2.meta"
+    flags=$(test_flags "$2")
+    hash=$(test_hash "$2")
+    # The flags line is trusted repository content; word splitting is intended.
+    # shellcheck disable=SC2086
+    "$1" -o "$out/$2.exe" "$root/tests/programs/${2%.32}.c" $flags
+    {
+        echo "hash: $hash"
+        echo "flags: $flags"
+        echo "gcc: $("$1" --version | sed -n 1p)"
+    } >"$out/$2.meta"
+    echo "built build/tests/$2.exe"
+}
+
 for src in "$root"/tests/programs/*.c; do
     name=$(basename "$src" .c)
-    flags=$(sed -n 's|^// bathyal-cflags:||p' "$src" | head -n1)
     setup=$(sed -n 's|^// bathyal-setup:[[:space:]]*||p' "$src" | head -n1)
     if [ -n "$setup" ]; then
         "$root/scripts/$setup"
     fi
-    # The flags line is trusted repository content; word splitting is intended.
-    # shellcheck disable=SC2086
-    "$cc" -O2 -Wall -Wextra -Werror -o "$out/$name.exe" "$src" $flags
-    echo "built build/tests/$name.exe"
+    build "$cc" "$name"
     if grep -q '^// bathyal-skip-32:' "$src"; then
-        rm -f "$out/$name.32.exe"
+        rm -f "$out/$name.32.exe" "$out/$name.32.meta"
         continue
     fi
-    flags32=$(printf '%s' "$flags" | sed 's/-e entry\b/-e _entry/')
-    # shellcheck disable=SC2086
-    "$cc32" -O2 -Wall -Wextra -Werror -o "$out/$name.32.exe" "$src" $flags32
-    echo "built build/tests/$name.32.exe"
+    build "$cc32" "$name.32"
 done

@@ -1,0 +1,4 @@
+hash: 7b5ac46f5133cf8c7dc1558212c2c10c585a32e088393c01709e777e82a5f3b8
+flags: -O2 -Wall -Wextra -Werror -nostdlib -e _entry -lkernel32 -fno-tree-loop-distribute-patterns
+gcc: i686-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

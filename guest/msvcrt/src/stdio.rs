@@ -108,7 +108,7 @@ impl Drop for Held {
 /// Lock the stream `f` for one call, if it is one of `_iob`'s.
 fn lock_stream(f: *mut FILE) -> Option<Held> {
     let index = (f as usize).checked_sub(iob() as usize)? / size_of::<FILE>();
-    (index < MAX_STREAMS && (f as usize - iob() as usize) % size_of::<FILE>() == 0).then(|| Held::new(STREAM_LOCKS + index as i32))
+    (index < MAX_STREAMS && (f as usize - iob() as usize).is_multiple_of(size_of::<FILE>())).then(|| Held::new(STREAM_LOCKS + index as i32))
 }
 
 fn fds() -> &'static mut [Fd; MAX_FDS] {
@@ -121,14 +121,18 @@ fn fds() -> &'static mut [Fd; MAX_FDS] {
             if STD_READY.load(Ordering::Relaxed) {
                 return fds;
             }
-            for (fd, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().enumerate() {
-                let handle = GetStdHandle(which);
-                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    continue;
+            // Windows' msvcrt sets these up before main, so the program's last
+            // error never sees GetFileType clear it.
+            crate::misc::keep_last_error(|| {
+                for (fd, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().enumerate() {
+                    let handle = GetStdHandle(which);
+                    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                        continue;
+                    }
+                    let device = if GetFileType(handle) == FILE_TYPE_CHAR { FD_DEVICE } else { 0 };
+                    fds[fd] = Fd { handle, flags: FD_OPEN | FD_TEXT | device, peek: -1 };
                 }
-                let device = if GetFileType(handle) == FILE_TYPE_CHAR { FD_DEVICE } else { 0 };
-                fds[fd] = Fd { handle, flags: FD_OPEN | FD_TEXT | device, peek: -1 };
-            }
+            });
             STD_READY.store(true, Ordering::Release);
         }
         fds
@@ -643,7 +647,7 @@ pub unsafe extern "C" fn fputs(text: *const u8, f: *mut FILE) -> i32 {
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     // SAFETY: caller contract.
-    let bytes = unsafe { core::slice::from_raw_parts(text, crate::string::strlen(text)) };
+    let bytes = unsafe { core::slice::from_raw_parts(text, crate::string::strlen(text.cast())) };
     if put_bytes(s, bytes) == bytes.len() { 0 } else { EOF }
 }
 

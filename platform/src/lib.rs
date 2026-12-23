@@ -210,6 +210,11 @@ pub struct GuestFault {
     pub compat: bool,
 }
 
+/// `Platform::guest_clock` clock number: what `monotonic_ns` reads.
+pub const GUEST_CLOCK_MONOTONIC: u32 = 0;
+/// `Platform::guest_clock` clock number: what `realtime_ns` reads.
+pub const GUEST_CLOCK_REALTIME: u32 = 1;
+
 /// Receives what guest code raises: system calls and faults, from every guest
 /// thread at once.
 pub trait GuestHandler: Sync {
@@ -242,6 +247,15 @@ pub trait Platform: Sync {
     /// Discard a mapped range's contents and make it inaccessible, keeping the
     /// address range reserved. Making it accessible again yields zeroed pages.
     fn decommit(&self, addr: *mut u8, len: usize) -> Result<()>;
+
+    /// Copy `buf.len()` bytes of guest memory at `addr` into `buf`. Fails, without
+    /// faulting, if any of it is not readable: a bad guest pointer becomes an error
+    /// the NT personality reports as `STATUS_ACCESS_VIOLATION`.
+    fn read_guest(&self, addr: u64, buf: &mut [u8]) -> Result<()>;
+
+    /// Copy `bytes` into guest memory at `addr`. Fails, without faulting, if any of
+    /// it is not writable.
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> Result<()>;
 
     /// What a standard stream is connected to.
     fn std_kind(&self, stream: StdStream) -> StreamKind;
@@ -291,6 +305,18 @@ pub trait Platform: Sync {
 
     /// Wall-clock time: nanoseconds since 1970-01-01 00:00:00 UTC.
     fn realtime_ns(&self) -> u64;
+
+    /// The address of a function guest code calls to read a clock without a system call,
+    /// or `None` if the backend has none; the guest then asks through system calls.
+    /// Called once, before any guest code runs.
+    ///
+    /// The function is 64-bit code with the Windows x64 calling convention:
+    /// `u64 clock(u32 which)` takes a `GUEST_CLOCK_*` number and returns nanoseconds, on
+    /// the same clock as `monotonic_ns` or `realtime_ns`. It runs as guest code: on the
+    /// guest's stack, on any guest thread, without relying on FS or GS.
+    fn guest_clock(&self) -> Option<u64> {
+        None
+    }
 
     /// Number of processors the process may run on.
     fn processor_count(&self) -> u32;

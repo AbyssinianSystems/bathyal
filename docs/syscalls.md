@@ -58,8 +58,8 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
-| 0x001E | `NtQuerySystemTime` | |
-| 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock |
+| 0x001E | `NtQuerySystemTime` | kernel32 reads the clock without it (see Clocks) |
+| 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock; kernel32 reads it without this call (see Clocks) |
 | 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in |
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
@@ -79,6 +79,10 @@ The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStorag
 ## Virtual memory
 
 `nt/src/vm.rs` keeps the process address space: each allocation starts on a 64K boundary, and each page is reserved or committed with a Windows protection. A private allocation is one host mapping rounded up to 64K, so the rest of its last 64K block stays unusable, as on Windows. Images, the stack, PEB, TEB and process parameters are all in the table, so `VirtualQuery` sees them. Image pages report Windows' image protections: headers read-only, code `PAGE_EXECUTE_READ`, writable sections `PAGE_WRITECOPY`. `tests/programs/vmem.c` covers what is implemented.
+
+A range that wraps or ends past the top of user memory fails with `STATUS_INVALID_PARAMETER` before anything else is checked, except `NtProtectVirtualMemory`'s protection. A range that starts in an allocation and leaves it fails with `STATUS_CONFLICTING_ADDRESSES`, or `STATUS_UNABLE_TO_FREE_VM` for a free. In a 32-bit process the limit is still the 64-bit one, and the addresses above 2 GB behave like one reservation that cannot be changed. `tests/programs/vmem_wrap.c` covers these.
+
+Limits: releasing part of an allocation through `NtFreeVirtualMemory` is a logged `STATUS_NOT_IMPLEMENTED`. A range that starts outside every allocation returns `STATUS_MEMORY_NOT_ALLOCATED`; only its Win32 error is confirmed on Windows.
 
 Gaps: memory Bathyal maps for itself is not in the table, so a query can report it as part of a free region. Writable image pages stay `PAGE_WRITECOPY` after a write (Windows switches them to `PAGE_READWRITE`). The stack does not grow and has no `PAGE_GUARD` page; its lowest page is reserved instead.
 
@@ -104,6 +108,12 @@ NT state (handles, address space, threads, events, mutants, semaphores) sits beh
 
 Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
 
+## Clocks
+
+kernel32's clock functions make no system call (ADR-021). The start block carries the address of a 64-bit host function that returns nanoseconds on the monotonic or wall clock (`Platform::guest_clock`); guest ntdll calls it for `BathyalPerformanceCounter` and `BathyalSystemTime`, from 32-bit code through a far-call stub, and kernel32 builds `QueryPerformanceCounter`, `GetTickCount`, `GetSystemTimeAsFileTime` and the rest on those. On Linux the function wraps the vDSO's `clock_gettime`, so it runs with the selector at BLOCK. If the kernel's clock source cannot be read from user mode, the vDSO makes a real system call, which the SIGSYS handler answers by itself, without the NT lock. `tests/programs/clock.c` covers what is implemented.
+
+Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not Windows' clock tick; nothing is mapped at `KUSER_SHARED_DATA`'s address.
+
 ## Files
 
 `nt/src/files.rs` resolves a Windows name onto a host path: names are on drive C: (below), with `\` or `/` between components, and each component is found without regard to case (the exact name first, then a scan of its directory). The platform does the host I/O (`open_file`, `read_at`, `write_at`, `read_dir`, `rename` and so on) and reports failures as portable error kinds, which nt turns into the NTSTATUS Windows gives. Each handle keeps its own file position. Directory listings are sorted as NTFS returns them, `.` and `..` first, then by upcased name. kernel32 builds `CreateFileW`, `ReadFile`, `SetFilePointerEx`, `FindFirstFileW` and the rest from these calls, including the last-error quirks Windows shows. `tests/programs/files.c` covers what is implemented; the harness runs every test from an empty directory on both sides.
@@ -115,6 +125,8 @@ Limits: no share modes, read-only or hidden attributes, and times cannot be set;
 ## Drive C:
 
 Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names, device names and `SetCurrentDirectoryW` are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
+
+On Linux every path resolves inside the working directory with `openat2(RESOLVE_IN_ROOT)` (ADR-019): a symbolic link whose target is absolute or climbs past the root stays on drive C:, as if the directory were `/`.
 
 This keeps every test's files inside the empty directory the harness gives it, on both sides.
 
@@ -147,7 +159,7 @@ Limits: the compositor places windows, so Bathyal's window coordinates are its o
 ## Known limits
 
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes (ADR-022).
-- Guest pointers passed to system calls are not validated; a bad pointer crashes Bathyal instead of returning `STATUS_ACCESS_VIOLATION`. No M2 test needs it; not yet scheduled.
+- Guest pointers passed to system calls are copied through the platform (ADR-020): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. The exception is the data buffer of `NtWriteFile` to a file, which returns `STATUS_INVALID_USER_BUFFER` (`ERROR_INVALID_USER_BUFFER`, 1784), as the Windows capture of `bad_pointers` shows; a bad buffer for a standard stream write has no capture and still returns `STATUS_ACCESS_VIOLATION`. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
 - `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
 - `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

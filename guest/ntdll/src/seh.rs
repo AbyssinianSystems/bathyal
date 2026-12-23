@@ -51,7 +51,7 @@ type QueryFn = unsafe extern "system" fn(isize, u64, u32, *mut MEMORY_BASIC_INFO
 fn nt_continue(context: *const CONTEXT) -> ! {
     // SAFETY: NtContinue is a stub with this signature; it does not return on success.
     unsafe {
-        let f: ContinueFn = core::mem::transmute(NtContinue as usize);
+        let f: ContinueFn = core::mem::transmute(NtContinue as *const () as usize);
         let status = f(context, 0);
         terminate(status)
     }
@@ -62,7 +62,7 @@ fn nt_continue(context: *const CONTEXT) -> ! {
 fn raise_unhandled(record: *const EXCEPTION_RECORD, context: *const CONTEXT) -> ! {
     // SAFETY: NtRaiseException is a stub with this signature.
     unsafe {
-        let f: RaiseFn = core::mem::transmute(NtRaiseException as usize);
+        let f: RaiseFn = core::mem::transmute(NtRaiseException as *const () as usize);
         let status = f(record, context, 0);
         terminate(status)
     }
@@ -72,7 +72,7 @@ fn not_implemented(name: &str) -> ! {
     type NotImplementedFn = unsafe extern "system" fn(name: *const u8, len: usize) -> NTSTATUS;
     // SAFETY: BathyalNotImplemented is a stub with this signature.
     let status = unsafe {
-        let f: NotImplementedFn = core::mem::transmute(BathyalNotImplemented as usize);
+        let f: NotImplementedFn = core::mem::transmute(BathyalNotImplemented as *const () as usize);
         f(name.as_ptr(), name.len())
     };
     terminate(status)
@@ -338,7 +338,7 @@ unsafe fn lookup(pc: u64) -> Option<(u64, Option<*mut IMAGE_RUNTIME_FUNCTION_ENT
     // SAFETY: NtQueryVirtualMemory is a stub with this signature; image headers
     // are mapped and were checked by the loader.
     unsafe {
-        let query: QueryFn = core::mem::transmute(NtQueryVirtualMemory as usize);
+        let query: QueryFn = core::mem::transmute(NtQueryVirtualMemory as *const () as usize);
         let mut info: MEMORY_BASIC_INFORMATION = zeroed();
         if query(-1, pc, 0, &mut info, size_of::<MEMORY_BASIC_INFORMATION>(), ptr::null_mut()) != 0 || info.Type != MEM_IMAGE {
             return None;

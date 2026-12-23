@@ -21,6 +21,7 @@ use platform::{Platform, Protection};
 use windows_sys::Win32::Foundation::{
     NTSTATUS, STATUS_CONFLICTING_ADDRESSES, STATUS_FREE_VM_NOT_AT_BASE, STATUS_INVALID_PAGE_PROTECTION,
     STATUS_INVALID_PARAMETER, STATUS_MEMORY_NOT_ALLOCATED, STATUS_NOT_COMMITTED, STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY,
+    STATUS_UNABLE_TO_FREE_VM,
 };
 use windows_sys::Win32::System::Memory::{
     MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_DECOMMIT, MEM_FREE, MEM_IMAGE, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE,
@@ -50,6 +51,9 @@ struct Allocation {
     /// The protection given when the allocation was made.
     protect: u32,
     image: bool,
+    /// The thread whose stack, TEB or TLS this is, released when it ends; `None` for
+    /// guest allocations and images. A guest release clears it with the entry.
+    owner: Option<u64>,
     /// Per page: `RESERVED` or the committed protection.
     pages: Vec<u32>,
 }
@@ -107,16 +111,37 @@ impl AddressSpace {
         (addr < base + a.size).then_some((base, a))
     }
 
-    /// The allocation holding all of `[start, end)`, for changes to its pages.
+    /// The allocation holding all of the non-empty range `[start, end)`, for changes
+    /// to its pages.
     fn find_range(&mut self, start: usize, end: usize) -> Option<(usize, &mut Allocation)> {
+        if start >= end {
+            return None;
+        }
         let (&base, a) = self.allocations.range_mut(..=start).next_back()?;
         (end <= base + a.size).then_some((base, a))
+    }
+
+    /// The page-aligned end of `size` bytes at `addr`, or STATUS_INVALID_PARAMETER if
+    /// the range leaves user memory. As on Windows, the limit for a 32-bit process is
+    /// the 64-bit one: a range past 2 GB is valid but runs into [`Self::blocked`].
+    fn range_end(&self, addr: usize, size: usize) -> Result<usize, NTSTATUS> {
+        let end = addr.checked_add(size).filter(|&e| addr <= MAX_ADDRESS && e <= MAX_ADDRESS + 1);
+        // Cannot overflow: the end is at most MAX_ADDRESS + 1.
+        end.map(|e| align_up(e, self.page)).ok_or(STATUS_INVALID_PARAMETER)
+    }
+
+    /// Whether `addr` is above what the process may use. Windows answers calls on such
+    /// addresses in a 32-bit process as if one reservation that cannot be changed
+    /// started at `max_address + 1` (observed via tests/programs/vmem_wrap.c). In a
+    /// 64-bit process [`Self::range_end`] rejects them first.
+    fn blocked(&self, addr: usize) -> bool {
+        addr > self.max_address
     }
 
     /// Record an image the loader mapped, with each page's protection.
     pub fn add_image(&mut self, base: usize, size: usize, pages: Vec<u32>) {
         debug_assert_eq!(pages.len(), size / self.page);
-        let a = Allocation { size, span: size, protect: PAGE_EXECUTE_WRITECOPY, image: true, pages };
+        let a = Allocation { size, span: size, protect: PAGE_EXECUTE_WRITECOPY, image: true, owner: None, pages };
         self.allocations.insert(base, a);
     }
 
@@ -131,13 +156,25 @@ impl AddressSpace {
         if kind == 0 || size == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
+        // Windows checks the range before the protection.
+        let end = if addr == 0 {
+            if size > self.max_address + 1 {
+                return Err(STATUS_INVALID_PARAMETER);
+            }
+            align_up(size, self.page)
+        } else {
+            self.range_end(addr, size)?
+        };
         let protect = check_protection(platform, protect)?;
         // Documented: VirtualAlloc does not accept the copy-on-write protections.
         if matches!(protect, PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) {
             return Err(STATUS_INVALID_PAGE_PROTECTION);
         }
-        let end = addr.checked_add(size).filter(|&e| e <= self.max_address + 1).ok_or(STATUS_INVALID_PARAMETER)?;
-        let end = align_up(end, self.page);
+        // Past the top of a 32-bit process, or, with no address given, more than all of
+        // user memory above the first 64K.
+        if end > self.max_address + 1 || (addr == 0 && end > self.max_address + 1 - MIN_ADDRESS) {
+            return Err(STATUS_CONFLICTING_ADDRESSES);
+        }
 
         if kind & MEM_RESERVE == 0 && addr != 0 {
             let start = self.page_down(addr);
@@ -162,7 +199,7 @@ impl AddressSpace {
         } else {
             self.map_aligned(platform, span)?
         };
-        self.allocations.insert(base, Allocation { size, span, protect, image: false, pages: vec![RESERVED; size / self.page] });
+        self.allocations.insert(base, Allocation { size, span, protect, image: false, owner: None, pages: vec![RESERVED; size / self.page] });
         if kind & MEM_COMMIT != 0 {
             self.commit(platform, base, base + size, protect)?;
         }
@@ -195,7 +232,8 @@ impl AddressSpace {
     /// already committed keep their contents and take the new protection.
     fn commit<P: Platform>(&mut self, platform: &P, start: usize, end: usize, protect: u32) -> Result<(), NTSTATUS> {
         let page = self.page;
-        let (base, a) = self.find_range(start, end).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+        self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+        let (base, a) = self.find_range(start, end).ok_or(STATUS_CONFLICTING_ADDRESSES)?;
         if a.image {
             platform.log(format_args!("commit inside an image: STATUS_NOT_IMPLEMENTED"));
             return Err(STATUS_NOT_IMPLEMENTED);
@@ -205,13 +243,42 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Mark the allocation at `base` as thread `owner`'s, for [`Self::release_owned`].
+    pub fn set_owner(&mut self, base: usize, owner: u64) {
+        if let Some(a) = self.allocations.get_mut(&base) {
+            a.owner = Some(owner);
+        }
+    }
+
+    /// Release the allocation at `base` if thread `owner` still owns it. If the
+    /// guest released it (and perhaps allocated something new at the same address),
+    /// nothing happens and the result is `Ok(false)`.
+    pub fn release_owned<P: Platform>(&mut self, platform: &P, base: usize, owner: u64) -> Result<bool, NTSTATUS> {
+        match self.allocations.get(&base) {
+            Some(a) if a.owner == Some(owner) => self.free(platform, base, 0, MEM_RELEASE).map(|_| true),
+            _ => Ok(false),
+        }
+    }
+
     /// NtFreeVirtualMemory: decommit a range, or release a whole allocation.
     /// Returns the base and size actually affected.
     pub fn free<P: Platform>(&mut self, platform: &P, addr: usize, size: usize, kind: u32) -> Result<(usize, usize), NTSTATUS> {
+        if !matches!(kind, MEM_RELEASE | MEM_DECOMMIT) {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        let range_end = self.range_end(addr, size)?;
+        if self.blocked(addr) {
+            let not_at_base = kind == MEM_RELEASE && size == 0 && addr != self.max_address + 1;
+            return Err(if not_at_base { STATUS_FREE_VM_NOT_AT_BASE } else { STATUS_INVALID_PAGE_PROTECTION });
+        }
         match kind {
             MEM_RELEASE => {
                 if size != 0 {
-                    return Err(STATUS_INVALID_PARAMETER);
+                    let start = self.page_down(addr);
+                    self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+                    self.find_range(start, range_end).ok_or(STATUS_UNABLE_TO_FREE_VM)?;
+                    platform.log(format_args!("releasing part of an allocation: STATUS_NOT_IMPLEMENTED"));
+                    return Err(STATUS_NOT_IMPLEMENTED);
                 }
                 let Some((base, a)) = self.find(addr) else { return Err(STATUS_MEMORY_NOT_ALLOCATED) };
                 if base != addr {
@@ -226,17 +293,13 @@ impl AddressSpace {
                 self.allocations.remove(&base);
                 Ok((base, size))
             }
-            MEM_DECOMMIT => {
+            _ => {
                 let page = self.page;
                 let start = self.page_down(addr);
                 // Size 0 means through the end of the allocation.
-                let end = if size == 0 {
-                    let (base, a) = self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
-                    base + a.size
-                } else {
-                    align_up(addr.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?, page)
-                };
-                let (base, a) = self.find_range(start, end).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+                let (base, a) = self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+                let end = if size == 0 { base + a.size } else { range_end };
+                let (base, a) = self.find_range(start, end).ok_or(STATUS_UNABLE_TO_FREE_VM)?;
                 if a.image {
                     platform.log(format_args!("decommitting image pages: STATUS_NOT_IMPLEMENTED"));
                     return Err(STATUS_NOT_IMPLEMENTED);
@@ -245,7 +308,6 @@ impl AddressSpace {
                 a.pages[(start - base) / page..(end - base) / page].fill(RESERVED);
                 Ok((start, end - start))
             }
-            _ => Err(STATUS_INVALID_PARAMETER),
         }
     }
 
@@ -258,8 +320,12 @@ impl AddressSpace {
         }
         let page = self.page;
         let start = self.page_down(addr);
-        let end = align_up(addr.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?, page);
-        let (base, a) = self.find_range(start, end).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+        let end = self.range_end(addr, size)?;
+        if self.blocked(addr) {
+            return Err(STATUS_NOT_COMMITTED);
+        }
+        self.find(start).ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
+        let (base, a) = self.find_range(start, end).ok_or(STATUS_CONFLICTING_ADDRESSES)?;
         let pages = &mut a.pages[(start - base) / page..(end - base) / page];
         if pages.contains(&RESERVED) {
             return Err(STATUS_NOT_COMMITTED);
@@ -369,7 +435,7 @@ mod tests {
         assert_eq!(vm.free(p, r, 0x1000, MEM_DECOMMIT), Ok((r, 0x1000)));
         assert_eq!(unsafe { *(r as *const u8) }, 0);
         assert_eq!(vm.query(r).unwrap().State, MEM_RESERVE);
-        assert_eq!(vm.free(p, r, 0x1000, MEM_RELEASE), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.free(p, r, 0x1000, MEM_RELEASE), Err(STATUS_NOT_IMPLEMENTED));
         assert_eq!(vm.free(p, r + 0x1000, 0, MEM_RELEASE), Err(STATUS_FREE_VM_NOT_AT_BASE));
         assert_eq!(vm.free(p, r, 0, 0x1234), Err(STATUS_INVALID_PARAMETER));
         assert_eq!(vm.free(p, r, 0, MEM_RELEASE), Ok((r, 0x2000)));
@@ -393,6 +459,70 @@ mod tests {
         assert_eq!(vm.allocate(p, 0, 1, 0, PAGE_READWRITE), Err(STATUS_INVALID_PARAMETER));
         assert_eq!(vm.allocate(p, 0, 1, MEM_COMMIT, PAGE_WRITECOPY), Err(STATUS_INVALID_PAGE_PROTECTION));
         assert_eq!(vm.query(MAX_ADDRESS + 1).err(), Some(STATUS_INVALID_PARAMETER));
+    }
+
+    #[test]
+    fn ranges_that_wrap_fail_before_touching_the_host() {
+        let (mut vm, p) = setup();
+        let (r, _) = vm.allocate(p, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        // addr + size fits in a usize, but rounding it up to a page does not.
+        let size = usize::MAX - r - 1;
+        let protects = p.protects.borrow().len();
+        assert_eq!(vm.free(p, r, size, MEM_DECOMMIT), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.protect(p, r, size, PAGE_READONLY), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.free(p, r, usize::MAX, MEM_DECOMMIT), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(p.protects.borrow().len(), protects);
+        assert_eq!(vm.query(r).unwrap().State, MEM_COMMIT);
+    }
+
+    #[test]
+    fn ranges_past_the_top_match_windows() {
+        let (mut vm, p) = setup();
+        let (r, _) = vm.allocate(p, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        let top = MAX_ADDRESS + 1;
+        for size in [usize::MAX, top - r + 1] {
+            assert_eq!(vm.allocate(p, r, size, MEM_COMMIT, PAGE_READWRITE), Err(STATUS_INVALID_PARAMETER));
+            assert_eq!(vm.free(p, r, size, MEM_RELEASE), Err(STATUS_INVALID_PARAMETER));
+        }
+        assert_eq!(vm.allocate(p, r, top - r, MEM_COMMIT, PAGE_READWRITE), Err(STATUS_CONFLICTING_ADDRESSES));
+        assert_eq!(vm.protect(p, r, top - r, PAGE_READONLY), Err(STATUS_CONFLICTING_ADDRESSES));
+        assert_eq!(vm.free(p, r, top - r, MEM_DECOMMIT), Err(STATUS_UNABLE_TO_FREE_VM));
+        assert_eq!(vm.free(p, r, top - r, MEM_RELEASE), Err(STATUS_UNABLE_TO_FREE_VM));
+        assert_eq!(vm.allocate(p, 0, usize::MAX, MEM_RESERVE, 0), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.allocate(p, 0, top, MEM_RESERVE, PAGE_READWRITE), Err(STATUS_CONFLICTING_ADDRESSES));
+        assert_eq!(vm.free(p, top, 0, MEM_RELEASE), Err(STATUS_INVALID_PARAMETER));
+    }
+
+    #[test]
+    fn a_32_bit_process_sees_a_fixed_reservation_above_its_top() {
+        let mut vm = AddressSpace::new_wow64(PAGE);
+        let p: &MockPlatform = Box::leak(Box::default());
+        let top = MAX_ADDRESS_WOW64 + 1;
+        assert_eq!(vm.allocate(p, 0, top + 1, MEM_RESERVE, PAGE_READWRITE), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(vm.allocate(p, top, 1, MEM_RESERVE, PAGE_READWRITE), Err(STATUS_CONFLICTING_ADDRESSES));
+        assert_eq!(vm.allocate(p, top - PAGE, 0xffff_ffff, MEM_RESERVE, PAGE_READWRITE), Err(STATUS_CONFLICTING_ADDRESSES));
+        assert_eq!(vm.protect(p, top, 1, PAGE_READONLY), Err(STATUS_NOT_COMMITTED));
+        assert_eq!(vm.free(p, top, 1, MEM_DECOMMIT), Err(STATUS_INVALID_PAGE_PROTECTION));
+        assert_eq!(vm.free(p, top, 0, MEM_RELEASE), Err(STATUS_INVALID_PAGE_PROTECTION));
+        assert_eq!(vm.free(p, 0xffff_f000, 0, MEM_RELEASE), Err(STATUS_FREE_VM_NOT_AT_BASE));
+    }
+
+    #[test]
+    fn owned_regions_are_released_only_while_still_owned() {
+        let (mut vm, p) = setup();
+        let (a, _) = vm.allocate(p, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        vm.set_owner(a, 7);
+        // The guest releases the thread's region itself: the thread's end skips it.
+        vm.free(p, a, 0, MEM_RELEASE).unwrap();
+        assert_eq!(vm.release_owned(p, a, 7), Ok(false));
+        // A guest allocation (owned by no thread) is never released for a thread.
+        let (b, _) = vm.allocate(p, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).unwrap();
+        assert_eq!(vm.release_owned(p, b, 7), Ok(false));
+        assert_eq!(vm.query(b).unwrap().State, MEM_COMMIT);
+        vm.set_owner(b, 7);
+        assert_eq!(vm.release_owned(p, b, 8), Ok(false));
+        assert_eq!(vm.release_owned(p, b, 7), Ok(true));
+        assert_eq!(vm.query(b).unwrap().State, MEM_FREE);
     }
 
     #[test]

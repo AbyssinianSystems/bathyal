@@ -210,7 +210,7 @@ impl Wayland {
                     self.out.extend_from_slice(&(s.len() as u32 + 1).to_ne_bytes());
                     self.out.extend_from_slice(s.as_bytes());
                     self.out.push(0);
-                    while self.out.len() % 4 != 0 {
+                    while !self.out.len().is_multiple_of(4) {
                         self.out.push(0);
                     }
                 }
@@ -302,7 +302,7 @@ impl Wayland {
             let object = word(&self.input, at);
             let header = word(&self.input, at + 4);
             let size = (header >> 16) as usize;
-            if size < 8 || size % 4 != 0 {
+            if size < 8 || !size.is_multiple_of(4) {
                 return Err(protocol_error("bad event size"));
             }
             if self.input.len() - at < size {
@@ -609,7 +609,7 @@ mod tests {
     fn encode_str(s: &str) -> Vec<u32> {
         let mut bytes = s.as_bytes().to_vec();
         bytes.push(0);
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
         let mut words = vec![s.len() as u32 + 1];

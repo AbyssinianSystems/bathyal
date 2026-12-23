@@ -7,29 +7,27 @@
 //! runs in [`Nt::syscall`] under it. Unknown numbers and unsupported argument
 //! combinations are logged and fail with `STATUS_NOT_IMPLEMENTED`.
 //!
-//! Guest pointers are used directly: guest and Bathyal share one address space. They
-//! are not yet validated; a bad pointer faults in Bathyal rather than returning
-//! `STATUS_ACCESS_VIOLATION`.
+//! Guest pointers are read and written through [`crate::guest`], so a bad one
+//! returns `STATUS_ACCESS_VIOLATION` instead of faulting in Bathyal (ADR-020).
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::slice;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-use core::ptr;
 
 use platform::{GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, StdStream, SyscallFrame};
 use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED, 
     NTSTATUS, STATUS_DATATYPE_MISALIGNMENT, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE,
     STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_MUTANT_NOT_OWNED,
-    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION,
+    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION, STATUS_INVALID_USER_BUFFER,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD, EXCEPTION_RECORD32};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 
 use crate::abi;
+use crate::guest;
 use crate::{exception, exception32};
 use crate::handles::{Handles, Object, CURRENT_PROCESS};
 use crate::objects::{self, Event, Mutant, Semaphore};
@@ -118,8 +116,10 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let handle = self.handles.insert(object);
-        // SAFETY: guest pointer; see the module note on validation.
-        unsafe { *(out as *mut u64) = handle };
+        if let Err(status) = guest::write(self.platform, out, handle) {
+            self.handles.remove(handle);
+            return Err(status);
+        }
         Ok(())
     }
 
@@ -157,14 +157,10 @@ impl<P: Platform> Nt<P> {
     fn set_event(&mut self, f: &dyn SyscallFrame, signaled: bool) -> Result<(), NTSTATUS> {
         let event = self.event(f.arg(0))?;
         let previous = event.signaled.swap(signaled, Ordering::Relaxed);
-        if f.arg(1) != 0 {
-            // SAFETY: guest pointer; see the module note on validation.
-            unsafe { *(f.arg(1) as *mut i32) = i32::from(previous) };
-        }
         if signaled {
             self.signal(&Object::Event(event));
         }
-        Ok(())
+        guest::write_optional(self.platform, f.arg(1), i32::from(previous))
     }
 
     /// NtCreateMutant(*MutantHandle, DesiredAccess, ObjectAttributes, InitialOwner)
@@ -190,15 +186,11 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_MUTANT_NOT_OWNED);
         }
         let recursion = mutant.recursion.fetch_sub(1, Ordering::Relaxed);
-        if f.arg(1) != 0 {
-            // SAFETY: guest pointer; see the module note on validation.
-            unsafe { *(f.arg(1) as *mut i32) = 1 - recursion as i32 };
-        }
         if recursion == 1 {
             mutant.owner.store(0, Ordering::Relaxed);
             self.signal(&Object::Mutant(mutant));
         }
-        Ok(())
+        guest::write_optional(self.platform, f.arg(1), 1 - recursion as i32)
     }
 
     /// NtCreateSemaphore(*SemaphoreHandle, DesiredAccess, ObjectAttributes,
@@ -228,12 +220,8 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_SEMAPHORE_LIMIT_EXCEEDED);
         }
         semaphore.count.store(count + release, Ordering::Relaxed);
-        if f.arg(2) != 0 {
-            // SAFETY: guest pointer; see the module note on validation.
-            unsafe { *(f.arg(2) as *mut i32) = count };
-        }
         self.signal(&Object::Semaphore(semaphore));
-        Ok(())
+        guest::write_optional(self.platform, f.arg(2), count)
     }
 
     pub fn set_exception_dispatcher(&mut self, dispatcher: u64) {
@@ -291,14 +279,10 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INSUFFICIENT_RESOURCES);
         }
         let handle = self.handles.insert(Object::Thread(thread.clone()));
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            *(handle_out as *mut u64) = handle;
-            if id_out != 0 {
-                *(id_out as *mut u32) = thread.id as u32;
-            }
-        }
-        Ok(())
+        // The thread already runs; a bad out pointer still fails the call, as on
+        // Windows when its probe fails after the thread is made.
+        guest::write(self.platform, handle_out, handle)?;
+        guest::write_optional(self.platform, id_out, thread.id as u32)
     }
 
     /// NtTerminateThread(ThreadHandle, ExitStatus): the current thread only. Ending
@@ -355,14 +339,8 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INFO_LENGTH_MISMATCH);
         }
         let thread = self.thread_for(handle)?;
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            *(info as *mut u32) = thread.exit_status() as u32;
-            if returned != 0 {
-                *(returned as *mut u32) = 4;
-            }
-        }
-        Ok(())
+        guest::write(self.platform, info, thread.exit_status() as u32)?;
+        guest::write_optional(self.platform, returned, 4u32)
     }
 
     /// End the process for an exception nothing handled, as Windows does with the
@@ -374,22 +352,22 @@ impl<P: Platform> Nt<P> {
 
     /// NtContinue(Context, TestAlert)
     fn continue_(&mut self, f: &mut dyn SyscallFrame) -> NTSTATUS {
-        let (context, alert) = (f.arg(0) as *const CONTEXT, f.arg(1));
-        if context.is_null() {
+        let (context, alert) = (f.arg(0), f.arg(1));
+        if context == 0 {
             return STATUS_INVALID_PARAMETER;
         }
         if alert != 0 {
             return self.not_implemented(format_args!("NtContinue with TestAlert"));
         }
         let mut regs = f.context();
-        // SAFETY: guest pointers; see the module note on validation. A 32-bit
-        // process passes the x86 layout.
-        unsafe {
-            if self.setup.wow64 {
-                exception32::apply_wow64(&ptr::read_unaligned(context.cast()), &mut regs);
-            } else {
-                exception::apply_windows(&ptr::read_unaligned(context), &mut regs);
-            }
+        // A 32-bit process passes the x86 layout.
+        let read = if self.setup.wow64 {
+            guest::read(self.platform, context).map(|c| exception32::apply_wow64(&c, &mut regs))
+        } else {
+            guest::read::<CONTEXT, _>(self.platform, context).map(|c| exception::apply_windows(&c, &mut regs))
+        };
+        if let Err(status) = read {
+            return status;
         }
         f.set_context(&regs);
         STATUS_SUCCESS
@@ -398,23 +376,22 @@ impl<P: Platform> Nt<P> {
     /// NtRaiseException(ExceptionRecord, Context, FirstChance). Guest ntdll raises
     /// with FirstChance FALSE once dispatch found no handler: the process ends.
     fn raise_exception(&mut self, f: &mut dyn SyscallFrame) -> NTSTATUS {
-        let (record, context, first) = (f.arg(0) as *const EXCEPTION_RECORD, f.arg(1), f.arg(2) as u8);
-        if record.is_null() || context == 0 {
+        let (record, context, first) = (f.arg(0), f.arg(1), f.arg(2) as u8);
+        if record == 0 || context == 0 {
             return STATUS_INVALID_PARAMETER;
         }
         if first != 0 {
             return self.not_implemented(format_args!("NtRaiseException first chance"));
         }
-        // SAFETY: guest pointer; see the module note on validation. A 32-bit
-        // process passes the x86 layout.
-        let (code, address) = unsafe {
-            if self.setup.wow64 {
-                let r = ptr::read_unaligned(record.cast::<EXCEPTION_RECORD32>());
-                (r.ExceptionCode, u64::from(r.ExceptionAddress))
-            } else {
-                let r = ptr::read_unaligned(record);
-                (r.ExceptionCode, r.ExceptionAddress as u64)
-            }
+        // A 32-bit process passes the x86 layout.
+        let read = if self.setup.wow64 {
+            guest::read::<EXCEPTION_RECORD32, _>(self.platform, record).map(|r| (r.ExceptionCode, u64::from(r.ExceptionAddress)))
+        } else {
+            guest::read::<EXCEPTION_RECORD, _>(self.platform, record).map(|r| (r.ExceptionCode, r.ExceptionAddress as u64))
+        };
+        let (code, address) = match read {
+            Ok(r) => r,
+            Err(status) => return status,
         };
         self.unhandled(code, address, "no handler")
     }
@@ -436,53 +413,47 @@ impl<P: Platform> Nt<P> {
         if zero_bits != 0 {
             return Err(self.not_implemented(format_args!("NtAllocateVirtualMemory with ZeroBits")));
         }
-        let (base, size) = (base as *mut usize, size as *mut usize);
-        if base.is_null() || size.is_null() {
+        if base == 0 || size == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            let (b, s) = self.vm.allocate(self.platform, *base, *size, kind, protect)?;
-            (*base, *size) = (b, s);
-        }
-        Ok(())
+        let (want_base, want_size) = (guest::read::<usize, _>(self.platform, base)?, guest::read::<usize, _>(self.platform, size)?);
+        let (b, s) = self.vm.allocate(self.platform, want_base, want_size, kind, protect)?;
+        guest::write(self.platform, base, b)?;
+        guest::write(self.platform, size, s)
     }
 
     /// NtFreeVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize, FreeType)
     fn free_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
-        let (process, base, size, kind) = (f.arg(0), f.arg(1) as *mut usize, f.arg(2) as *mut usize, f.arg(3) as u32);
+        let (process, base, size, kind) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3) as u32);
         self.check_process("NtFreeVirtualMemory", process)?;
-        if base.is_null() || size.is_null() {
+        if base == 0 || size == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            let (b, s) = self.vm.free(self.platform, *base, *size, kind)?;
-            (*base, *size) = (b, s);
-        }
-        Ok(())
+        let (want_base, want_size) = (guest::read::<usize, _>(self.platform, base)?, guest::read::<usize, _>(self.platform, size)?);
+        let (b, s) = self.vm.free(self.platform, want_base, want_size, kind)?;
+        guest::write(self.platform, base, b)?;
+        guest::write(self.platform, size, s)
     }
 
     /// NtProtectVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize, NewProtect,
     /// *OldProtect)
     fn protect_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
-        let (process, base, size, protect, old) = (f.arg(0), f.arg(1) as *mut usize, f.arg(2) as *mut usize, f.arg(3) as u32, f.arg(4) as *mut u32);
+        let (process, base, size, protect, old) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3) as u32, f.arg(4));
         self.check_process("NtProtectVirtualMemory", process)?;
-        if base.is_null() || size.is_null() || old.is_null() {
+        if base == 0 || size == 0 || old == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            let (b, s, o) = self.vm.protect(self.platform, *base, *size, protect)?;
-            (*base, *size, *old) = (b, s, o);
-        }
-        Ok(())
+        let (want_base, want_size) = (guest::read::<usize, _>(self.platform, base)?, guest::read::<usize, _>(self.platform, size)?);
+        let (b, s, o) = self.vm.protect(self.platform, want_base, want_size, protect)?;
+        guest::write(self.platform, base, b)?;
+        guest::write(self.platform, size, s)?;
+        guest::write(self.platform, old, o)
     }
 
     /// NtQueryVirtualMemory(ProcessHandle, BaseAddress, MemoryInformationClass,
     /// MemoryInformation, MemoryInformationLength, *ReturnLength)
     fn query_virtual_memory(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
-        let (process, addr, class, buffer, length, returned) = (f.arg(0), f.arg(1) as usize, f.arg(2), f.arg(3), f.arg(4) as usize, f.arg(5) as *mut usize);
+        let (process, addr, class, buffer, length, returned) = (f.arg(0), f.arg(1) as usize, f.arg(2), f.arg(3), f.arg(4) as usize, f.arg(5));
         self.check_process("NtQueryVirtualMemory", process)?;
         // MemoryBasicInformation is class 0.
         if class != 0 {
@@ -496,14 +467,8 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let info = self.vm.query(addr)?;
-        // SAFETY: guest pointers; see the module note on validation.
-        unsafe {
-            core::ptr::write_unaligned(buffer as *mut MEMORY_BASIC_INFORMATION, info);
-            if !returned.is_null() {
-                *returned = size;
-            }
-        }
-        Ok(())
+        guest::write(self.platform, buffer, info)?;
+        guest::write_optional(self.platform, returned, size)
     }
 
     pub(crate) fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
@@ -513,10 +478,18 @@ impl<P: Platform> Nt<P> {
 
     /// A guest DLL reports a call to a function Bathyal has not implemented.
     fn guest_not_implemented(&self, name: u64, len: usize) -> NTSTATUS {
-        // SAFETY: guest pointer and length; see the module note on validation.
-        let bytes = unsafe { guest_slice(name, len.min(256)) };
-        let name = core::str::from_utf8(bytes).unwrap_or("(invalid name)");
+        let bytes = guest::read_bytes(self.platform, name, len.min(256)).unwrap_or_default();
+        let name = core::str::from_utf8(&bytes).unwrap_or("(invalid name)");
+        // Logged as is: the platform log escapes control characters, and diff-run.sh
+        // matches the bare name against bathyal-allow-stub lines.
         self.not_implemented(format_args!("guest {name}"))
+    }
+
+    /// BathyalCopyMemory(Destination, Source, Length): see `abi::NT_BATHYAL_COPY_MEMORY`.
+    fn copy_memory(&self, dst: u64, src: u64, len: u64) -> Result<(), NTSTATUS> {
+        let len = usize::try_from(len).ok().filter(|&n| n <= abi::COPY_MEMORY_LIMIT).ok_or(STATUS_INVALID_PARAMETER)?;
+        let bytes = guest::read_bytes(self.platform, src, len)?;
+        guest::write_bytes(self.platform, dst, &bytes)
     }
 
     /// NtTerminateProcess(ProcessHandle, ExitStatus)
@@ -545,25 +518,31 @@ impl<P: Platform> Nt<P> {
             Some(Object::Std(stream)) if offset == 0 => stream,
             Some(Object::Std(_)) => return self.not_implemented(format_args!("NtWriteFile to a standard stream with a byte offset")),
             Some(Object::File(file)) => {
-                // SAFETY: guest pointers; see the module note on validation.
-                let (bytes, at) = unsafe { (guest_slice(buffer, length as usize), byte_offset(offset)) };
-                return self.write_file_object(&file, bytes, at, iosb);
+                // Windows fails a file write from an unreadable buffer with
+                // ERROR_INVALID_USER_BUFFER, not ERROR_NOACCESS (bad_pointers capture).
+                let read = guest::read_bytes(self.platform, buffer, length as usize)
+                    .map_err(|_| STATUS_INVALID_USER_BUFFER)
+                    .and_then(|b| Ok((b, self.byte_offset(offset)?)));
+                return match read {
+                    Ok((bytes, at)) => self.write_file_object(&file, &bytes, at, iosb),
+                    Err(status) => status,
+                };
             }
             Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
             None => return STATUS_INVALID_HANDLE,
         };
-        // SAFETY: guest pointer and length; see the module note on validation.
-        let bytes = unsafe { guest_slice(buffer, length as usize) };
-        let (status, written) = match self.platform.write_std(stream, bytes) {
+        let bytes = match guest::read_bytes(self.platform, buffer, length as usize) {
+            Ok(b) => b,
+            Err(status) => return status,
+        };
+        let (status, written) = match self.platform.write_std(stream, &bytes) {
             Ok(n) => (STATUS_SUCCESS, n),
             Err(e) => {
                 self.platform.log(format_args!("NtWriteFile to {stream:?} failed: {e}"));
                 (windows_sys::Win32::Foundation::STATUS_UNEXPECTED_IO_ERROR, 0)
             }
         };
-        // SAFETY: guest pointer; see the module note on validation.
-        unsafe { complete(iosb, status, written) };
-        status
+        complete(self.platform, iosb, status, written)
     }
 
     /// NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
@@ -581,9 +560,8 @@ impl<P: Platform> Nt<P> {
                 if offset != 0 {
                     return self.not_implemented(format_args!("NtReadFile from a standard stream with a byte offset"));
                 }
-                // SAFETY: guest pointer and length; see the module note on validation.
-                let buf = unsafe { guest_slice_mut(buffer, length as usize) };
-                let (status, read) = match self.platform.read_std(stream, buf) {
+                let mut buf = alloc::vec![0; length as usize];
+                let (status, read) = match self.platform.read_std(stream, &mut buf) {
                     Ok(0) if length != 0 => (windows_sys::Win32::Foundation::STATUS_END_OF_FILE, 0),
                     Ok(n) => (STATUS_SUCCESS, n),
                     Err(e) => {
@@ -591,9 +569,10 @@ impl<P: Platform> Nt<P> {
                         (windows_sys::Win32::Foundation::STATUS_UNEXPECTED_IO_ERROR, 0)
                     }
                 };
-                // SAFETY: guest pointer; see the module note on validation.
-                unsafe { complete(iosb, status, read) };
-                return status;
+                if let Err(status) = guest::write_bytes(self.platform, buffer, &buf[..read]) {
+                    return status;
+                }
+                return complete(self.platform, iosb, status, read);
             }
             Some(Object::Std(_)) => return STATUS_INVALID_PARAMETER,
             Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
@@ -602,9 +581,10 @@ impl<P: Platform> Nt<P> {
         if iosb == 0 || (buffer == 0 && length != 0) {
             return STATUS_INVALID_PARAMETER;
         }
-        // SAFETY: guest pointer; see the module note on validation.
-        let at = unsafe { byte_offset(offset) };
-        self.read_file_object(&file, buffer, length as usize, at, iosb)
+        match self.byte_offset(offset) {
+            Ok(at) => self.read_file_object(&file, buffer, length as usize, at, iosb),
+            Err(status) => status,
+        }
     }
 
     /// NtDeviceIoControlFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
@@ -625,11 +605,10 @@ impl<P: Platform> Nt<P> {
         if iosb == 0 || input_len % 2 != 0 || (input == 0 && input_len != 0) {
             return STATUS_INVALID_PARAMETER;
         }
-        // SAFETY: guest pointer and length; see the module note on validation.
-        let units: Vec<u16> = unsafe { guest_slice(input, input_len as usize) }
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let units = match guest::read_u16s(self.platform, input, input_len as usize / 2) {
+            Ok(u) => u,
+            Err(status) => return status,
+        };
         let mut utf8 = alloc::string::String::with_capacity(units.len());
         utf8.extend(char::decode_utf16(units).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)));
         let status = match self.platform.write_std(stream, utf8.as_bytes()) {
@@ -640,9 +619,7 @@ impl<P: Platform> Nt<P> {
             }
         };
         let consumed = if status == STATUS_SUCCESS { input_len as usize } else { 0 };
-        // SAFETY: guest pointer; see the module note on validation.
-        unsafe { complete(iosb, status, consumed) };
-        status
+        complete(self.platform, iosb, status, consumed)
     }
 }
 
@@ -657,8 +634,7 @@ impl<P: Platform> Nt<P> {
             Some(t) if self.dispatcher != 0 => exception::Stack { limit: t.stack_limit, base: t.stack_base },
             _ => self.unhandled(record.ExceptionCode, fault.pc, "before exception dispatch was set up"),
         };
-        // SAFETY: the stack is the guest thread's own memory.
-        if unsafe { exception::deliver(&record, regs, self.dispatcher, stack, fault.compat) }.is_err() {
+        if exception::deliver(self.platform, &record, regs, self.dispatcher, stack, fault.compat).is_err() {
             self.unhandled(record.ExceptionCode, fault.pc, "no stack left to dispatch it");
         }
     }
@@ -699,6 +675,7 @@ impl<P: Platform> Nt<P> {
             abi::NT_CREATE_SEMAPHORE => status(self.create_semaphore(f)),
             abi::NT_RELEASE_SEMAPHORE => status(self.release_semaphore(f)),
             abi::NT_BATHYAL_NOT_IMPLEMENTED => self.guest_not_implemented(f.arg(0), f.arg(1) as usize),
+            abi::NT_BATHYAL_COPY_MEMORY => status(self.copy_memory(f.arg(0), f.arg(1), f.arg(2))),
             n => self.not_implemented(format_args!("system call {n:#x}")),
         }
     }
@@ -734,8 +711,7 @@ impl<P: Platform> Shared<P> {
         if timeout == 0 {
             return Ok(None);
         }
-        // SAFETY: guest pointer; see the module note on validation.
-        let interval = unsafe { ptr::read_unaligned(timeout as *const i64) };
+        let interval: i64 = guest::read(self.platform, timeout)?;
         if interval > 0 {
             return Err(self.not_implemented(format_args!("wait with an absolute timeout")));
         }
@@ -814,8 +790,10 @@ impl<P: Platform> Shared<P> {
         if count == 0 || count > abi::MAXIMUM_WAIT_OBJECTS || handles == 0 || wait_type > 1 {
             return STATUS_INVALID_PARAMETER;
         }
-        // SAFETY: guest array of `count` handles; see the module note on validation.
-        let list: Vec<u64> = unsafe { slice::from_raw_parts(handles as *const u64, count) }.to_vec();
+        let list = match guest::read_bytes(self.platform, handles, count * 8) {
+            Ok(bytes) => bytes.as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c)).collect::<Vec<u64>>(),
+            Err(status) => return status,
+        };
         self.wait(&list, wait_type == 0, timeout)
     }
 
@@ -867,11 +845,14 @@ impl<P: Platform> Shared<P> {
             Ok(d) => d,
             Err(status) => return status,
         };
-        // SAFETY: an aligned guest address; see the module note on validation.
-        let word = unsafe { &*(address as *const AtomicU32) };
-        if word.load(Ordering::Acquire) != expected {
-            return STATUS_SUCCESS;
+        match guest::read::<u32, _>(self.platform, address) {
+            Ok(value) if value != expected => return STATUS_SUCCESS,
+            Ok(_) => {}
+            Err(status) => return status,
         }
+        // SAFETY: an aligned guest address, readable just above. If the guest frees
+        // it meanwhile, the futex wait fails with EFAULT; nothing reads through it.
+        let word = unsafe { &*(address as *const AtomicU32) };
         match self.remaining(deadline) {
             Some(remaining) if self.platform.wait(word, expected, remaining) => STATUS_SUCCESS,
             _ => STATUS_TIMEOUT,
@@ -914,18 +895,17 @@ impl<P: Platform> GuestHandler for Shared<P> {
     }
 }
 
-/// An I/O call's ByteOffset: `None` for none, or for "use the file pointer"
-/// (FILE_USE_FILE_POINTER_POSITION, -2 in its high part).
-///
-/// # Safety
-/// `offset` must be null or point to an i64.
-unsafe fn byte_offset(offset: u64) -> Option<u64> {
-    if offset == 0 {
-        return None;
+
+impl<P: Platform> Nt<P> {
+    /// An I/O call's ByteOffset: `None` for none, or for "use the file pointer"
+    /// (FILE_USE_FILE_POINTER_POSITION, -2 in its high part).
+    pub(crate) fn byte_offset(&self, offset: u64) -> Result<Option<u64>, NTSTATUS> {
+        if offset == 0 {
+            return Ok(None);
+        }
+        let value: i64 = guest::read(self.platform, offset)?;
+        Ok(u64::try_from(value).ok())
     }
-    // SAFETY: caller contract.
-    let value = unsafe { ptr::read_unaligned(offset as *const i64) };
-    u64::try_from(value).ok()
 }
 
 fn status(result: Result<(), NTSTATUS>) -> NTSTATUS {
@@ -937,36 +917,27 @@ pub(crate) fn tests_status(result: Result<(), NTSTATUS>) -> NTSTATUS {
     status(result)
 }
 
-pub(crate) unsafe fn guest_slice_mut<'a>(addr: u64, len: usize) -> &'a mut [u8] {
-    if len == 0 {
-        return &mut [];
-    }
-    // SAFETY: the caller vouches for the guest range.
-    unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) }
-}
-
-pub(crate) unsafe fn guest_slice<'a>(addr: u64, len: usize) -> &'a [u8] {
-    if len == 0 {
-        return &[];
-    }
-    // SAFETY: the caller vouches for the guest range.
-    unsafe { slice::from_raw_parts(addr as *const u8, len) }
-}
-
 /// Complete an I/O status block with success and no information, if there is one.
-pub(crate) fn complete_ok(iosb: u64) {
-    if iosb != 0 {
-        // SAFETY: guest pointer; see the module note on validation.
-        unsafe { complete(iosb, STATUS_SUCCESS, 0) };
+pub(crate) fn complete_ok<P: Platform + ?Sized>(platform: &P, iosb: u64) -> Result<(), NTSTATUS> {
+    if iosb == 0 {
+        return Ok(());
+    }
+    match complete(platform, iosb, STATUS_SUCCESS, 0) {
+        STATUS_SUCCESS => Ok(()),
+        status => Err(status),
     }
 }
 
-pub(crate) unsafe fn complete(iosb: u64, status: NTSTATUS, information: usize) {
-    let iosb = iosb as *mut IO_STATUS_BLOCK;
-    // SAFETY: the caller vouches for the guest pointer.
-    unsafe {
-        (*iosb).Anonymous.Status = status;
-        (*iosb).Information = information;
+/// Fill in the I/O status block at `iosb` and return `status`, or
+/// STATUS_ACCESS_VIOLATION if the block is not writable.
+pub(crate) fn complete<P: Platform + ?Sized>(platform: &P, iosb: u64, status: NTSTATUS, information: usize) -> NTSTATUS {
+    // SAFETY: plain data; all-zero is valid.
+    let mut block: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    block.Anonymous.Status = status;
+    block.Information = information;
+    match guest::write(platform, iosb, block) {
+        Ok(()) => status,
+        Err(e) => e,
     }
 }
 
