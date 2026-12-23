@@ -47,6 +47,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRI
 use windows_sys::Win32::System::WindowsProgramming::{FILE_CREATED, FILE_OPENED, FILE_OVERWRITTEN, FILE_SUPERSEDED};
 
 use crate::abi;
+use crate::guest;
 use crate::handles::Object;
 use crate::sync::Lock;
 use crate::syscalls::Nt;
@@ -158,19 +159,13 @@ pub fn matches(pattern: &[char], name: &str) -> bool {
     pattern[p..].iter().all(|&c| c == '*')
 }
 
-/// Read a guest UNICODE_STRING.
-///
-/// # Safety
-/// `s` must point to a valid UNICODE_STRING.
-pub unsafe fn unicode(s: *const UNICODE_STRING) -> Vec<u16> {
-    // SAFETY: caller contract.
-    unsafe {
-        let s = &*s;
-        if s.Buffer.is_null() || s.Length == 0 {
-            return Vec::new();
-        }
-        core::slice::from_raw_parts(s.Buffer, usize::from(s.Length) / 2).to_vec()
+/// Read the guest UNICODE_STRING at `addr`.
+pub fn unicode<P: Platform + ?Sized>(platform: &P, addr: u64) -> Result<Vec<u16>, NTSTATUS> {
+    let s: UNICODE_STRING = guest::read(platform, addr)?;
+    if s.Buffer.is_null() || s.Length == 0 {
+        return Ok(Vec::new());
     }
+    guest::read_u16s(platform, s.Buffer as u64, usize::from(s.Length) / 2)
 }
 
 impl<P: Platform> Nt<P> {
@@ -181,7 +176,7 @@ impl<P: Platform> Nt<P> {
             Some(Object::File(file)) => file,
             // Standard streams are written through as they are written.
             Some(Object::Std(_)) => {
-                crate::syscalls::complete_ok(iosb);
+                crate::syscalls::complete_ok(self.platform, iosb)?;
                 return Ok(());
             }
             Some(_) => return Err(STATUS_OBJECT_TYPE_MISMATCH),
@@ -191,7 +186,7 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_ACCESS_DENIED);
         }
         self.platform.flush_file(file.host).map_err(|e| host_status(self.platform, "flush", e))?;
-        crate::syscalls::complete_ok(iosb);
+        crate::syscalls::complete_ok(self.platform, iosb)?;
         Ok(())
     }
 
@@ -208,14 +203,14 @@ impl<P: Platform> Nt<P> {
             return Err(self.not_implemented(format_args!("NtLockFile with event or APC")));
         }
         let file = self.file_object(handle)?;
-        let (offset, length) = Self::range(offset, length)?;
+        let (offset, length) = self.range(offset, length)?;
         let owner = Arc::as_ptr(&file) as usize;
         let conflict = self.locks.iter().any(|l| l.overlaps(&file.path, offset, length) && (exclusive || (l.exclusive && l.owner != owner)));
         if conflict {
             return Err(STATUS_LOCK_NOT_GRANTED);
         }
         self.locks.push(ByteLock { path: file.path.clone(), owner, offset, length, exclusive });
-        crate::syscalls::complete_ok(iosb);
+        crate::syscalls::complete_ok(self.platform, iosb)?;
         Ok(())
     }
 
@@ -224,7 +219,7 @@ impl<P: Platform> Nt<P> {
     pub fn unlock_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
         let (handle, iosb, offset, length) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3));
         let file = self.file_object(handle)?;
-        let (offset, length) = Self::range(offset, length)?;
+        let (offset, length) = self.range(offset, length)?;
         let owner = Arc::as_ptr(&file) as usize;
         // A range locked both exclusive and shared takes two unlocks; the exclusive
         // lock goes first.
@@ -233,7 +228,7 @@ impl<P: Platform> Nt<P> {
         let Some(index) = index else { return Err(STATUS_RANGE_NOT_LOCKED) };
         self.locks.remove(index);
         self.signal_unlock();
-        crate::syscalls::complete_ok(iosb);
+        crate::syscalls::complete_ok(self.platform, iosb)?;
         Ok(())
     }
 
@@ -255,12 +250,11 @@ impl<P: Platform> Nt<P> {
         self.locks.iter().any(|l| l.overlaps(&file.path, offset, length) && ((l.exclusive && l.owner != owner) || (write && !l.exclusive)))
     }
 
-    fn range(offset: u64, length: u64) -> Result<(u64, u64), NTSTATUS> {
+    fn range(&self, offset: u64, length: u64) -> Result<(u64, u64), NTSTATUS> {
         if offset == 0 || length == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
-        // SAFETY: guest pointers; see the syscalls module note on validation.
-        let (o, l) = unsafe { (core::ptr::read_unaligned(offset as *const i64), core::ptr::read_unaligned(length as *const i64)) };
+        let (o, l): (i64, i64) = (guest::read(self.platform, offset)?, guest::read(self.platform, length)?);
         if o < 0 || l < 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
@@ -290,12 +284,8 @@ impl<P: Platform> Nt<P> {
         if length < size {
             return Err(STATUS_INFO_LENGTH_MISMATCH);
         }
-        // SAFETY: guest pointers; see the syscalls module note on validation.
-        unsafe {
-            core::ptr::write_unaligned(info as *mut FILE_FS_DEVICE_INFORMATION, FILE_FS_DEVICE_INFORMATION { DeviceType: device, Characteristics: 0 });
-            crate::syscalls::complete(iosb, STATUS_SUCCESS, size);
-        }
-        Ok(())
+        guest::write(self.platform, info, FILE_FS_DEVICE_INFORMATION { DeviceType: device, Characteristics: 0 })?;
+        status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, size))
     }
 
     /// Find a Windows name on the host.
@@ -378,14 +368,11 @@ impl<P: Platform> Nt<P> {
         if attributes == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        let (root, name) = unsafe {
-            let oa = &*(attributes as *const OBJECT_ATTRIBUTES);
-            if oa.ObjectName.is_null() {
-                return Err(STATUS_OBJECT_NAME_INVALID);
-            }
-            (oa.RootDirectory, unicode(oa.ObjectName))
-        };
+        let oa: OBJECT_ATTRIBUTES = guest::read(self.platform, attributes)?;
+        if oa.ObjectName.is_null() {
+            return Err(STATUS_OBJECT_NAME_INVALID);
+        }
+        let (root, name) = (oa.RootDirectory, unicode(self.platform, oa.ObjectName as u64)?);
         if !root.is_null() {
             return Err(self.not_implemented(format_args!("file name relative to a directory handle")));
         }
@@ -465,10 +452,15 @@ impl<P: Platform> Nt<P> {
             }
         };
         let handle = self.handles.insert(object);
-        // SAFETY: guest pointers; see the syscalls module note on validation.
-        unsafe {
-            *(out as *mut u64) = handle;
-            crate::syscalls::complete(iosb, STATUS_SUCCESS, information as usize);
+        let wrote = guest::write(self.platform, out, handle);
+        let status = match wrote {
+            Ok(()) => crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, information as usize),
+            Err(e) => e,
+        };
+        if status != STATUS_SUCCESS {
+            // The caller never learns the handle, so close it.
+            self.close(handle);
+            return Err(status);
         }
         Ok(())
     }
@@ -499,21 +491,25 @@ impl<P: Platform> Nt<P> {
         if self.lock_conflict(file, start, length as u64, false) {
             return STATUS_FILE_LOCK_CONFLICT;
         }
-        // SAFETY: guest pointer and length; see the syscalls module note on validation.
-        let buf = unsafe { crate::syscalls::guest_slice_mut(buffer, length) };
+        // Read through a bounce buffer, so a bad guest buffer fails the call instead
+        // of faulting. The position moves only if every byte reached the guest.
+        let mut chunk = alloc::vec![0u8; length.min(IO_CHUNK)];
         let mut done = 0;
-        while done < buf.len() {
-            match self.platform.read_at(file.host, start + done as u64, &mut buf[done..]) {
+        while done < length {
+            let want = (length - done).min(IO_CHUNK);
+            let n = match self.platform.read_at(file.host, start + done as u64, &mut chunk[..want]) {
                 Ok(0) => break,
-                Ok(n) => done += n,
+                Ok(n) => n,
                 Err(e) => return host_status(self.platform, "read", e),
+            };
+            if let Err(status) = guest::write_bytes(self.platform, buffer + done as u64, &chunk[..n]) {
+                return status;
             }
+            done += n;
         }
         file.position.store(start + done as u64, Ordering::Relaxed);
         let status = if done == 0 && length != 0 { STATUS_END_OF_FILE } else { STATUS_SUCCESS };
-        // SAFETY: as above.
-        unsafe { crate::syscalls::complete(iosb, status, done) };
-        status
+        crate::syscalls::complete(self.platform, iosb, status, done)
     }
 
     /// Write a guest buffer at the file's position, or at `offset`, moving the
@@ -534,9 +530,7 @@ impl<P: Platform> Nt<P> {
             }
         }
         file.position.store(start + done as u64, Ordering::Relaxed);
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { crate::syscalls::complete(iosb, STATUS_SUCCESS, done) };
-        STATUS_SUCCESS
+        crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, done)
     }
 
     /// NtQueryInformationFile(FileHandle, *IoStatusBlock, FileInformation, Length,
@@ -572,8 +566,7 @@ impl<P: Platform> Nt<P> {
                     ChangeTime: filetime(t.modified),
                     FileAttributes: attributes,
                 };
-                // SAFETY: guest buffer, length checked by put.
-                unsafe { put(info, length, basic)? }
+                put(self.platform, info, length, basic)?
             }
             FileStandardInformation => {
                 let standard = FILE_STANDARD_INFORMATION {
@@ -583,19 +576,15 @@ impl<P: Platform> Nt<P> {
                     DeletePending: 0,
                     Directory: u8::from(directory),
                 };
-                // SAFETY: as above.
-                unsafe { put(info, length, standard)? }
+                put(self.platform, info, length, standard)?
             }
             FilePositionInformation => {
                 let position = file.map_or(0, |f| f.position.load(Ordering::Relaxed));
-                // SAFETY: as above.
-                unsafe { put(info, length, FILE_POSITION_INFORMATION { CurrentByteOffset: position as i64 })? }
+                put(self.platform, info, length, FILE_POSITION_INFORMATION { CurrentByteOffset: position as i64 })?
             }
             _ => return Err(self.not_implemented(format_args!("NtQueryInformationFile class {class}"))),
         };
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { crate::syscalls::complete(iosb, STATUS_SUCCESS, written) };
-        Ok(())
+        status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, written))
     }
 
     /// NtSetInformationFile(FileHandle, *IoStatusBlock, FileInformation, Length,
@@ -608,8 +597,7 @@ impl<P: Platform> Nt<P> {
         match class {
             FilePositionInformation => {
                 let file = self.file_object(handle)?;
-                // SAFETY: guest buffer, length checked by get.
-                let position = unsafe { get::<FILE_POSITION_INFORMATION>(info, length)? }.CurrentByteOffset;
+                let position = get::<FILE_POSITION_INFORMATION, _>(self.platform, info, length)?.CurrentByteOffset;
                 if position < 0 {
                     return Err(STATUS_INVALID_PARAMETER);
                 }
@@ -620,17 +608,14 @@ impl<P: Platform> Nt<P> {
                 if !file.write {
                     return Err(STATUS_ACCESS_DENIED);
                 }
-                // SAFETY: as above.
-                let end = unsafe { get::<FILE_END_OF_FILE_INFORMATION>(info, length)? }.EndOfFile;
+                let end = get::<FILE_END_OF_FILE_INFORMATION, _>(self.platform, info, length)?.EndOfFile;
                 let end = u64::try_from(end).map_err(|_| STATUS_INVALID_PARAMETER)?;
                 self.platform.set_file_size(file.host, end).map_err(|e| host_status(self.platform, "set size", e))?;
             }
             FileRenameInformation => self.rename(handle, info, length)?,
             _ => return Err(self.not_implemented(format_args!("NtSetInformationFile class {class}"))),
         }
-        // SAFETY: guest pointer; see the syscalls module note on validation.
-        unsafe { crate::syscalls::complete(iosb, STATUS_SUCCESS, 0) };
-        Ok(())
+        status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, 0))
     }
 
     fn rename(&mut self, handle: u64, info: u64, length: usize) -> Result<(), NTSTATUS> {
@@ -644,13 +629,13 @@ impl<P: Platform> Nt<P> {
         if length < name_offset {
             return Err(STATUS_INFO_LENGTH_MISMATCH);
         }
-        // SAFETY: guest buffer of `length` bytes; see the syscalls module note.
-        let (replace, root, name) = unsafe {
-            let r = &*(info as *const FILE_RENAME_INFORMATION);
-            let bytes = (r.FileNameLength as usize).min(length - name_offset);
-            let name = core::slice::from_raw_parts((info as usize + name_offset) as *const u16, bytes / 2).to_vec();
-            (r.Anonymous.ReplaceIfExists != 0, r.RootDirectory, name)
-        };
+        // The fixed fields, then the name that follows them. Read by copying: the
+        // guest buffer need not be aligned.
+        let r: FILE_RENAME_INFORMATION = guest::read(self.platform, info)?;
+        let bytes = (r.FileNameLength as usize).min(length - name_offset);
+        let name = guest::read_u16s(self.platform, info + name_offset as u64, bytes / 2)?;
+        // SAFETY: both members of the union are a one-byte flag at offset 0.
+        let (replace, root) = (unsafe { r.Anonymous.ReplaceIfExists } != 0, r.RootDirectory);
         if !root.is_null() {
             return Err(self.not_implemented(format_args!("rename relative to a directory handle")));
         }
@@ -699,8 +684,7 @@ impl<P: Platform> Nt<P> {
             let wanted = if pattern == 0 {
                 alloc::vec!['*']
             } else {
-                // SAFETY: guest UNICODE_STRING; see the syscalls module note.
-                let text = String::from_utf16_lossy(&unsafe { unicode(pattern as *const UNICODE_STRING) });
+                let text = String::from_utf16_lossy(&unicode(self.platform, pattern)?);
                 // kernel32 asks for "*.*" meaning every name, dotted or not.
                 if text == "*.*" || text.is_empty() { alloc::vec!['*'] } else { upper(&text) }
             };
@@ -731,41 +715,40 @@ impl<P: Platform> Nt<P> {
             FileNameLength: 2 * name.len() as u32,
             FileName: [0],
         };
-        // SAFETY: guest buffer of `length` >= `needed` bytes; see the syscalls module note.
-        unsafe {
-            core::ptr::copy_nonoverlapping(&record as *const _ as *const u8, info as *mut u8, name_offset);
-            core::ptr::copy_nonoverlapping(name.as_ptr(), (info as usize + name_offset) as *mut u16, name.len());
-            crate::syscalls::complete(iosb, STATUS_SUCCESS, needed);
-        }
+        // SAFETY: the record's bytes, as far as its name.
+        let mut bytes = unsafe { core::slice::from_raw_parts((&record as *const FILE_DIRECTORY_INFORMATION).cast::<u8>(), name_offset) }.to_vec();
+        bytes.extend(name.iter().flat_map(|u| u.to_le_bytes()));
+        guest::write_bytes(self.platform, info, &bytes)?;
+        status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, needed))?;
         scan.next = index + 1;
         scan.returned = true;
         Ok(())
     }
 }
 
+/// Guest buffers are copied through the host this many bytes at a time.
+const IO_CHUNK: usize = 64 * 1024;
+
 /// Write `value` into a guest buffer of `length` bytes; returns its size.
-///
-/// # Safety
-/// `buffer` must be writable for `length` bytes.
-unsafe fn put<T>(buffer: u64, length: usize, value: T) -> Result<usize, NTSTATUS> {
+fn put<T: Copy, P: Platform>(platform: &P, buffer: u64, length: usize, value: T) -> Result<usize, NTSTATUS> {
     if buffer == 0 || length < size_of::<T>() {
         return Err(STATUS_INFO_LENGTH_MISMATCH);
     }
-    // SAFETY: caller contract; length checked.
-    unsafe { core::ptr::write_unaligned(buffer as *mut T, value) };
+    guest::write(platform, buffer, value)?;
     Ok(size_of::<T>())
 }
 
 /// Read a `T` from a guest buffer of `length` bytes.
-///
-/// # Safety
-/// `buffer` must be readable for `length` bytes.
-unsafe fn get<T>(buffer: u64, length: usize) -> Result<T, NTSTATUS> {
+fn get<T: Copy, P: Platform>(platform: &P, buffer: u64, length: usize) -> Result<T, NTSTATUS> {
     if length < size_of::<T>() {
         return Err(STATUS_INFO_LENGTH_MISMATCH);
     }
-    // SAFETY: caller contract; length checked.
-    Ok(unsafe { core::ptr::read_unaligned(buffer as *const T) })
+    guest::read(platform, buffer)
+}
+
+/// `Ok` for STATUS_SUCCESS, else the status as an error.
+fn status_result(status: NTSTATUS) -> Result<(), NTSTATUS> {
+    if status == STATUS_SUCCESS { Ok(()) } else { Err(status) }
 }
 
 #[cfg(test)]

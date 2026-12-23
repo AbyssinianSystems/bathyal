@@ -11,7 +11,7 @@ use platform::Platform;
 use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_PENDING};
 use windows_sys::Wdk::System::SystemServices::NT_TIB32;
 use windows_sys::Win32::System::Kernel::NT_TIB;
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::TEB;
 
 use crate::abi;
@@ -71,9 +71,11 @@ impl Thread {
         self.release(platform, vm);
     }
 
+    /// Release the thread's stack, TEB and TLS, skipping any the guest already
+    /// released (its address may hold a guest allocation by now).
     pub fn release<P: Platform>(&self, platform: &P, vm: &mut AddressSpace) {
         for &base in &self.memory {
-            if let Err(status) = vm.free(platform, base, 0, MEM_RELEASE) {
+            if let Err(status) = vm.release_owned(platform, base, self.id) {
                 platform.log(format_args!("thread {:#x}: cannot release {base:#x}: {status:#x}", self.id));
             }
         }
@@ -108,7 +110,7 @@ pub fn create<P: Platform>(
         }
         Err(status) => {
             for base in memory {
-                let _ = vm.free(platform, base, 0, MEM_RELEASE);
+                let _ = vm.release_owned(platform, base, id);
             }
             Err(status)
         }
@@ -129,6 +131,7 @@ fn build<P: Platform>(
 ) -> Result<(u64, u64, u64, u64), NTSTATUS> {
     let stack_size = align_up(reserve.clamp(MIN_STACK, MAX_STACK), page);
     let (stack_bottom, _) = vm.allocate(platform, 0, stack_size + page, MEM_RESERVE, PAGE_READWRITE)?;
+    vm.set_owner(stack_bottom, id);
     memory.push(stack_bottom);
     let stack_limit = stack_bottom + page;
     let stack_base = stack_limit + stack_size;
@@ -136,6 +139,7 @@ fn build<P: Platform>(
 
     let mut map = |vm: &mut AddressSpace, len: usize| -> Result<usize, NTSTATUS> {
         let (base, _) = vm.allocate(platform, 0, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)?;
+        vm.set_owner(base, id);
         memory.push(base);
         Ok(base)
     };

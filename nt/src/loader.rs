@@ -579,8 +579,17 @@ impl<'a, P: Platform> Loader<'a, P> {
     }
 }
 
+/// `value` rounded up to a multiple of `align` (a power of two). Only for values
+/// that cannot come near `usize::MAX`, such as u32 header fields; guest-supplied
+/// sizes go through [`checked_align_up`].
 pub fn align_up(value: usize, align: usize) -> usize {
-    (value + align - 1) & !(align - 1)
+    checked_align_up(value, align).expect("align_up overflow")
+}
+
+/// `value` rounded up to a multiple of `align` (a power of two), or `None` if that
+/// does not fit in a `usize`.
+pub fn checked_align_up(value: usize, align: usize) -> Option<usize> {
+    Some(value.checked_add(align - 1)? & !(align - 1))
 }
 
 #[cfg(test)]
