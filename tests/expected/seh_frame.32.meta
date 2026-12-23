@@ -1,0 +1,4 @@
+hash: 47ad0dd9acf35bc545aa2bd14cf5c3c9bc75590a565e71ce5945ff5a6ba24628
+flags: -O2 -Wall -Wextra -Werror -nostdlib -e _entry -lkernel32 -lmsvcrt -O1
+gcc: i686-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

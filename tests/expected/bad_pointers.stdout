@@ -1,0 +1,12 @@
+WriteFile from a bad buffer: ret=0 err=1784 n=0
+WriteFile 8 bytes: ret=1 err=1784 n=8
+ReadFile into a bad buffer: ret=0 err=998 n=0
+position after: 0
+ReadFile into a read-only page: ret=0 err=998 n=0
+position after: 0
+ReadFile across into a reserved page: ret=0 err=998 n=0
+position after: 0
+ReadFile into a good buffer: ret=1 err=0 n=4
+read: abcd
+VirtualQuery into a bad buffer: ret=0 err=998
+done

@@ -24,6 +24,7 @@ mod rt;
 mod mem;
 mem_exports!();
 
+mod clock;
 mod heap;
 #[cfg(target_arch = "x86")]
 mod process32;
@@ -136,6 +137,8 @@ fn terminate(status: i32) -> ! {
 pub unsafe extern "system" fn BathyalProcessStart(block: *const abi::StartBlock) -> ! {
     set_initial_fpu_control();
     thread::set_start_block(block);
+    // SAFETY: caller contract.
+    clock::set_clock(unsafe { (*block).clock });
     // A 32-bit process builds its 32-bit PEB and process parameters first.
     // SAFETY: a 32-bit process's block is a StartBlock32.
     #[cfg(target_arch = "x86")]
@@ -207,6 +210,8 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
             ERROR_INVALID_ADDRESS
         }
         STATUS_NO_MEMORY => ERROR_NOT_ENOUGH_MEMORY,
+        windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION => windows_sys::Win32::Foundation::ERROR_NOACCESS,
+        windows_sys::Win32::Foundation::STATUS_INVALID_USER_BUFFER => windows_sys::Win32::Foundation::ERROR_INVALID_USER_BUFFER,
         STATUS_INFO_LENGTH_MISMATCH => ERROR_BAD_LENGTH,
         STATUS_INVALID_DEVICE_REQUEST | STATUS_NOT_IMPLEMENTED => ERROR_INVALID_FUNCTION,
         _ => ERROR_MR_MID_NOT_FOUND,

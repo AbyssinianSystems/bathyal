@@ -19,6 +19,8 @@ use crate::not_implemented;
 unsafe extern "system" {
     fn TlsAlloc() -> u32;
     fn TlsGetValue(index: u32) -> *mut c_void;
+    fn GetLastError() -> u32;
+    fn SetLastError(error: u32);
     fn TlsSetValue(index: u32, value: *const c_void) -> i32;
     fn GetCurrentProcessId() -> u32;
     fn GetSystemTimeAsFileTime(out: *mut FILETIME);
@@ -63,15 +65,29 @@ fn errno_slot() -> *mut i32 {
             Err(existing) => existing,
         };
     }
+    // TlsGetValue clears the last error on success. Reading errno must not: MinGW's
+    // printf reads errno on every call, and on Windows the last error survives it
+    // (bad_pointers: GetLastError after printf and a successful WriteFile).
     // SAFETY: a valid TLS index; the block lives as long as the thread.
-    unsafe {
+    keep_last_error(|| unsafe {
         let mut slot = TlsGetValue(index).cast::<i32>();
         if slot.is_null() {
             slot = crate::heap::alloc(8, true).cast();
             TlsSetValue(index, slot.cast());
         }
         slot
-    }
+    })
+}
+
+/// Run `f` and put the thread's last error back afterwards, for msvcrt work the
+/// caller does not see on Windows (per-thread data, setup done before main there).
+pub fn keep_last_error<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY: plain kernel32 calls.
+    let last_error = unsafe { GetLastError() };
+    let result = f();
+    // SAFETY: plain kernel32 call.
+    unsafe { SetLastError(last_error) };
+    result
 }
 
 pub fn set_errno(value: i32) {

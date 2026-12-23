@@ -14,6 +14,7 @@ pub mod abi;
 mod exception;
 mod exception32;
 mod files;
+mod guest;
 mod system;
 mod handles;
 mod loader;

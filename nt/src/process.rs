@@ -182,12 +182,16 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
             info.command_line = string(&(*params).CommandLine);
             info.current_directory = string(&*(&raw const (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>());
         }
-        let stub = crate::wow64_stub::map(platform, WOW64_LIMIT).map_err(|e| {
+        let stubs = crate::wow64_stub::map(platform, WOW64_LIMIT).map_err(|e| {
             platform.log(format_args!("cannot map the WoW64 system call stub: {e}"));
             StartError::Memory(windows_sys::Win32::Foundation::STATUS_NO_MEMORY)
         })?;
         // SAFETY: as above.
-        unsafe { (*block.cast::<abi::StartBlock32>()).process.syscall_stub = stub };
+        unsafe {
+            let info = &mut (*block.cast::<abi::StartBlock32>()).process;
+            info.syscall_stub = stubs.syscall;
+            info.clock_stub = stubs.clock;
+        }
     }
     let mut routines = alloc::vec::Vec::new();
     for &i in &loader.init_order {
@@ -207,6 +211,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     // SAFETY: fresh zeroed mapping sized for the block.
     unsafe {
         (*block).exe_entry = loader.modules[exe_index].entry as u64;
+        (*block).clock = platform.guest_clock().unwrap_or(0);
         (*block).count = routines.len() as u64;
         (&mut (*block).routines)[..routines.len()].copy_from_slice(&routines);
     }

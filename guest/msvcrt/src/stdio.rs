@@ -121,14 +121,18 @@ fn fds() -> &'static mut [Fd; MAX_FDS] {
             if STD_READY.load(Ordering::Relaxed) {
                 return fds;
             }
-            for (fd, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().enumerate() {
-                let handle = GetStdHandle(which);
-                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    continue;
+            // Windows' msvcrt sets these up before main, so the program's last
+            // error never sees GetFileType clear it.
+            crate::misc::keep_last_error(|| {
+                for (fd, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().enumerate() {
+                    let handle = GetStdHandle(which);
+                    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                        continue;
+                    }
+                    let device = if GetFileType(handle) == FILE_TYPE_CHAR { FD_DEVICE } else { 0 };
+                    fds[fd] = Fd { handle, flags: FD_OPEN | FD_TEXT | device, peek: -1 };
                 }
-                let device = if GetFileType(handle) == FILE_TYPE_CHAR { FD_DEVICE } else { 0 };
-                fds[fd] = Fd { handle, flags: FD_OPEN | FD_TEXT | device, peek: -1 };
-            }
+            });
             STD_READY.store(true, Ordering::Release);
         }
         fds

@@ -1,0 +1,4 @@
+hash: d64fc554298b01111f20aed6b1460c5ddf896f53372d8ba2f37b04ee8926d8a4
+flags: -O2 -Wall -Wextra -Werror build/sqlite/sqlite3.c -Ibuild/sqlite -w
+gcc: i686-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

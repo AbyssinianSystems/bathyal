@@ -12,7 +12,9 @@
 use core::mem::size_of;
 use core::ptr;
 
-use platform::{Access, FaultKind, GuestContext, GuestFault};
+use platform::{Access, FaultKind, GuestContext, GuestFault, Platform};
+
+use crate::guest;
 
 use crate::exception32;
 use windows_sys::Win32::Foundation::{
@@ -136,17 +138,15 @@ const EFLAGS_DF: u64 = 0x400;
 /// thread (`compat`) gets a WOW64_CONTEXT and EXCEPTION_RECORD32, with the
 /// arguments on the stack below a zero return address, as stdcall passes them.
 ///
-/// # Safety
-/// `stack` must be writable memory the guest thread owns.
-pub unsafe fn deliver(record: &EXCEPTION_RECORD, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
+/// The frame is written through the platform's guest copy, so a stack the guest
+/// unmapped or made read-only fails delivery instead of faulting in Bathyal.
+pub fn deliver<P: Platform + ?Sized>(platform: &P, record: &EXCEPTION_RECORD, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
     if compat {
         let (record, context) = (exception32::record32(record), exception32::to_wow64(regs));
-        // SAFETY: caller contract.
-        unsafe { place(&record, &context, regs, dispatcher, stack, true) }
+        place(platform, &record, &context, regs, dispatcher, stack, true)
     } else {
         let context = to_windows(regs);
-        // SAFETY: caller contract.
-        unsafe { place(record, &context, regs, dispatcher, stack, false) }
+        place(platform, record, &context, regs, dispatcher, stack, false)
     }
 }
 
@@ -167,27 +167,20 @@ fn frame_layout(sp: u64, context_size: u64, record_size: u64, stack: Stack, comp
     (entry_sp >= stack.limit).then_some((context_at, record_at, entry_sp))
 }
 
-/// # Safety
-/// As for `deliver`.
-unsafe fn place<R: Copy, C: Copy>(record: &R, context: &C, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
+fn place<P: Platform + ?Sized, R: Copy, C: Copy>(platform: &P, record: &R, context: &C, regs: &mut GuestContext, dispatcher: u64, stack: Stack, compat: bool) -> Result<(), ()> {
     let mut sp = regs.gpr[GuestContext::RSP];
     if compat {
         // Compatibility mode uses only esp; the upper half is undefined.
         sp &= 0xffff_ffff;
     }
     let (context_at, record_at, entry_sp) = frame_layout(sp, size_of::<C>() as u64, size_of::<R>() as u64, stack, compat).ok_or(())?;
-    // SAFETY: the caller vouches for the stack; frame_layout kept the frame in it.
-    unsafe {
-        ptr::write_unaligned(context_at as *mut C, *context);
-        ptr::write_unaligned(record_at as *mut R, *record);
-        if compat {
-            let frame = entry_sp as *mut u32;
-            frame.write(0);
-            frame.add(1).write(record_at as u32);
-            frame.add(2).write(context_at as u32);
-        } else {
-            ptr::write(entry_sp as *mut u64, 0);
-        }
+    // frame_layout kept the frame inside the thread's stack.
+    guest::write(platform, context_at, *context).map_err(|_| ())?;
+    guest::write(platform, record_at, *record).map_err(|_| ())?;
+    if compat {
+        guest::write(platform, entry_sp, [0, record_at as u32, context_at as u32]).map_err(|_| ())?;
+    } else {
+        guest::write(platform, entry_sp, 0u64).map_err(|_| ())?;
     }
     regs.gpr[GuestContext::RSP] = entry_sp;
     if !compat {
@@ -202,6 +195,7 @@ unsafe fn place<R: Copy, C: Copy>(record: &R, context: &C, regs: &mut GuestConte
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::MockPlatform;
 
     #[test]
     fn context_round_trips_through_windows_layout() {
@@ -256,8 +250,8 @@ mod tests {
         let record = fault_record(&GuestFault { kind: FaultKind::IllegalInstruction, pc: 5, address: 0, access: Access::Read, compat: false }, &mut regs).unwrap();
         let bounds = Stack { limit: stack.as_ptr() as u64, base: top };
         regs.rflags = 0x646;
-        // SAFETY: the vector is the "stack".
-        unsafe { deliver(&record, &mut regs, 0x7777, bounds, false).unwrap() };
+        let p: &MockPlatform = alloc::boxed::Box::leak(alloc::boxed::Box::default());
+        deliver(p, &record, &mut regs, 0x7777, bounds, false).unwrap();
         let rsp = regs.gpr[GuestContext::RSP];
         assert_eq!((regs.rip, rsp % 16, regs.rflags), (0x7777, 8, 0x246));
         assert!(regs.gpr[GuestContext::RCX] >= rsp + 0x28 && regs.gpr[GuestContext::RDX] % 16 == 0);
@@ -266,11 +260,11 @@ mod tests {
         // Not enough room: fails without touching the registers.
         let mut small = GuestContext::default();
         small.gpr[GuestContext::RSP] = top;
-        assert!(unsafe { deliver(&record, &mut small, 1, Stack { limit: top - 0x100, base: top }, false) }.is_err());
+        assert!(deliver(p, &record, &mut small, 1, Stack { limit: top - 0x100, base: top }, false).is_err());
         assert_eq!(small.rip, 0);
         // A stack pointer above the stack base: refused.
         small.gpr[GuestContext::RSP] = top + 16;
-        assert!(unsafe { deliver(&record, &mut small, 1, bounds, false) }.is_err());
+        assert!(deliver(p, &record, &mut small, 1, bounds, false).is_err());
         assert_eq!(small.rip, 0);
     }
 
