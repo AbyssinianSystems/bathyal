@@ -150,6 +150,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `nt/src/waits.rs` | Original |
 | `tests/programs/sync.c` | Original |
 | `tests/programs/waiters.c` | Original |
+| `tests/expected/waiters.exitcode` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
+| `tests/expected/waiters.stdout` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.stdout` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `nt/src/files.rs` | Original |
@@ -224,6 +226,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/seh_vectored.32.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
 | `tests/expected/sync.32.exitcode` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/sync.32.stdout` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
+| `tests/expected/waiters.32.exitcode` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
+| `tests/expected/waiters.32.stdout` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
 | `tests/expected/threads.32.exitcode` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
 | `tests/expected/threads.32.stdout` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
 | `tests/expected/vmem.32.exitcode` | Captured on Windows 11 from tests/programs/vmem.c built for i686 (scripts/diff-run.sh --capture vmem.32) |
