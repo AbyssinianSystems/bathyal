@@ -16,19 +16,27 @@ check() {
     export BATHYAL_REAL_LINKER=$linker
     (cd "$root/guest" && cargo build --release --locked --target "$target" --quiet)
     unset "$var"
-    local dir="$root/guest/target/$target/release/deps"
-    local maps=("$dir"/*.dll.map)
-    if [ ! -e "${maps[0]}" ]; then
-        echo "no link maps under $dir" >&2
-        status=1
-        return
-    fi
-    for map in "${maps[@]}"; do
+    local dir="$root/guest/target/$target/release"
+    local crate dll built map
+    for crate in "$root"/guest/*/Cargo.toml; do
+        crate=$(basename "$(dirname "$crate")")
+        dll="$dir/$crate.dll"
+        # Cargo links in build/CRATE/HASH/out and keeps one HASH per configuration,
+        # so take the map beside the DLL that was copied to release/.
+        map=
+        for built in "$dir/build/$crate"/*/out/"$crate.dll"; do
+            if [ -e "$built.map" ] && cmp -s "$built" "$dll"; then map=$built.map; fi
+        done
+        if [ -z "$map" ]; then
+            echo "no link map for $dll" >&2
+            status=1
+            continue
+        fi
         # Archive members the linker pulled in, from the map's first section.
         bad=$(sed -n '1,/^Discarded input sections/p' "$map" |
             grep -oE '^[^ ]+\.(a|lib|rlib)\(' | sed 's/($//' | sort -u |
             grep -vE '/lib/rustlib/[^/]+/lib/lib(core|alloc|compiler_builtins)-[0-9a-f]+\.rlib$' |
-            grep -vE '/guest/target/[^/]+/release/deps/libwindows_(sys|link)-[0-9a-f]+\.rlib$' |
+            grep -vE '/guest/target/[^/]+/release/build/windows-(sys|link)/[0-9a-f]+/out/libwindows_(sys|link)-[0-9a-f]+\.rlib$' |
             grep -vE '/[A-Za-z0-9_]+\.dll_imports\.lib$' || true)
         if [ -n "$bad" ]; then
             echo "$(basename "$map" .map) ($target) links code from outside the allowed set:" >&2
