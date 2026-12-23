@@ -1,0 +1,31 @@
+GetSystemInfo
+  architecture 0x0
+  reserved 0x0
+  page size 0x1000
+  lowest address 0x10000
+  highest address 0x7ffeffff
+  processor type 0x24a
+  granularity 0x10000
+  count at least 1: yes
+  count fits the mask: yes
+  one mask bit per processor: yes
+GetNativeSystemInfo
+  architecture 0x9
+  reserved 0x0
+  page size 0x1000
+  lowest address 0x10000
+  highest address 0xfffeffff
+  processor type 0x21d8
+  granularity 0x10000
+  count at least 1: yes
+  count fits the mask: yes
+  one mask bit per processor: yes
+same count from both: yes
+NtQuerySystemInformation(SystemBasicInformation)
+  exact length: 0x0 returned length 0x2c
+  count matches GetSystemInfo: yes
+  nothing written past the buffer: yes
+  one byte short: 0xc0000004 returned length 0x2c
+  one byte long: 0xc0000004 returned length 0x2c
+  zero length: 0xc0000004 returned length 0x2c
+  no returned length: 0x0
