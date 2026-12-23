@@ -13,11 +13,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_MOD_NOT_FOUND, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
 use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, PHANDLER_ROUTINE};
-#[cfg(target_arch = "x86_64")]
-use windows_sys::Win32::System::SystemInformation::PROCESSOR_ARCHITECTURE_AMD64;
 #[cfg(target_arch = "x86")]
 use windows_sys::Win32::System::{SystemInformation::PROCESSOR_ARCHITECTURE_INTEL, SystemServices::PROCESSOR_INTEL_PENTIUM};
-use windows_sys::Win32::System::SystemInformation::SYSTEM_INFO;
+use windows_sys::Win32::System::SystemInformation::{PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
 use crate::{abi, not_implemented, set_last_error, teb};
@@ -28,8 +26,20 @@ unsafe extern "system" {
     fn NtQuerySystemInformation(class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> NTSTATUS;
 }
 
-#[cfg(target_arch = "x86_64")]
 const PROCESSOR_INTEL_AMD64: u32 = 8664;
+
+/// The highest user address: 2 GB less 64 KB for a 32-bit process without
+/// /LARGEADDRESSAWARE, as Bathyal gives it.
+#[cfg(target_arch = "x86_64")]
+const HIGHEST_ADDRESS: usize = 0x7FFF_FFFE_FFFF;
+#[cfg(target_arch = "x86")]
+const HIGHEST_ADDRESS: usize = 0x7FFE_FFFF;
+/// What GetNativeSystemInfo reports instead: a 32-bit process is told 4 GB less
+/// 64 KB, the most a large-address-aware one could have on x64.
+#[cfg(target_arch = "x86_64")]
+const NATIVE_HIGHEST_ADDRESS: usize = HIGHEST_ADDRESS;
+#[cfg(target_arch = "x86")]
+const NATIVE_HIGHEST_ADDRESS: usize = 0xFFFE_FFFF;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn GetCurrentProcess() -> HANDLE {
@@ -42,46 +52,55 @@ pub extern "system" fn GetCurrentProcessId() -> u32 {
     unsafe { (*teb()).Reserved1[abi::TEB_CLIENT_ID_SLOT] as usize as u32 }
 }
 
-/// # Safety
-/// `info` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn GetSystemInfo(info: *mut SYSTEM_INFO) {
+/// The processor count from NT, or 1 if the query fails, at most one per bit of the
+/// processor mask. NT's field is a signed byte.
+fn processor_count() -> u32 {
     // SAFETY: all-zero is valid; NT fills NumberOfProcessors.
     let mut basic: SYSTEM_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
     // SAFETY: valid buffer of the size given.
     let status = unsafe { NtQuerySystemInformation(0, (&mut basic as *mut SYSTEM_BASIC_INFORMATION).cast(), size_of::<SYSTEM_BASIC_INFORMATION>() as u32, ptr::null_mut()) };
-    let processors = if status < 0 { 1 } else { basic.NumberOfProcessors.max(1) as u32 };
-    // SAFETY: caller contract; all-zero is a valid SYSTEM_INFO.
-    unsafe {
-        ptr::write_bytes(info, 0, 1);
-        let i = &mut *info;
-        // A 32-bit process sees an x86 machine, as under WoW64 on Windows.
-        #[cfg(target_arch = "x86_64")]
-        {
-            i.Anonymous.Anonymous.wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
-            i.dwProcessorType = PROCESSOR_INTEL_AMD64;
-        }
-        #[cfg(target_arch = "x86")]
-        {
-            i.Anonymous.Anonymous.wProcessorArchitecture = PROCESSOR_ARCHITECTURE_INTEL;
-            i.dwProcessorType = PROCESSOR_INTEL_PENTIUM;
-        }
-        i.dwPageSize = 0x1000;
-        i.lpMinimumApplicationAddress = 0x10000 as *mut c_void;
-        // The highest user address: 2 GB less 64 KB for a 32-bit process without
-        // /LARGEADDRESSAWARE, as Bathyal gives it.
-        #[cfg(target_arch = "x86_64")]
-        {
-            i.lpMaximumApplicationAddress = 0x7FFF_FFFE_FFFF as *mut c_void;
-        }
-        #[cfg(target_arch = "x86")]
-        {
-            i.lpMaximumApplicationAddress = 0x7FFE_FFFF as *mut c_void;
-        }
-        i.dwActiveProcessorMask = if processors >= 64 { usize::MAX } else { (1 << processors) - 1 };
-        i.dwNumberOfProcessors = processors;
-        i.dwAllocationGranularity = 0x10000;
-    }
+    if status < 0 { 1 } else { (basic.NumberOfProcessors.max(1) as u32).min(usize::BITS) }
+}
+
+/// The fields GetSystemInfo and GetNativeSystemInfo share.
+fn system_info(architecture: u16, processor_type: u32, highest_address: usize) -> SYSTEM_INFO {
+    let processors = processor_count();
+    // SAFETY: all-zero is a valid SYSTEM_INFO.
+    let mut i: SYSTEM_INFO = unsafe { core::mem::zeroed() };
+    i.Anonymous.Anonymous.wProcessorArchitecture = architecture;
+    i.dwProcessorType = processor_type;
+    i.dwPageSize = 0x1000;
+    i.lpMinimumApplicationAddress = 0x10000 as *mut c_void;
+    i.lpMaximumApplicationAddress = highest_address as *mut c_void;
+    // One bit per processor. `processors` is 1 to usize::BITS, so the shift is in range.
+    i.dwActiveProcessorMask = usize::MAX >> (usize::BITS - processors);
+    i.dwNumberOfProcessors = processors;
+    i.dwAllocationGranularity = 0x10000;
+    i
+}
+
+/// A 32-bit process sees an x86 machine, as under WoW64 on Windows.
+///
+/// # Safety
+/// `info` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetSystemInfo(info: *mut SYSTEM_INFO) {
+    #[cfg(target_arch = "x86_64")]
+    let i = system_info(PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_INTEL_AMD64, HIGHEST_ADDRESS);
+    #[cfg(target_arch = "x86")]
+    let i = system_info(PROCESSOR_ARCHITECTURE_INTEL, PROCESSOR_INTEL_PENTIUM, HIGHEST_ADDRESS);
+    // SAFETY: caller contract.
+    unsafe { info.write(i) };
+}
+
+/// The machine itself: x64, for a 32-bit process too.
+///
+/// # Safety
+/// `info` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetNativeSystemInfo(info: *mut SYSTEM_INFO) {
+    // SAFETY: caller contract.
+    unsafe { info.write(system_info(PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_INTEL_AMD64, NATIVE_HIGHEST_ADDRESS)) };
 }
 
 static ERROR_MODE: AtomicU32 = AtomicU32::new(0);
