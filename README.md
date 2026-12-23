@@ -13,7 +13,7 @@ platform/        platform trait: the only interface the NT personality uses
 platform-linux/  Linux userspace backend
 nt/              NT personality: PE loader, object manager, NT system calls
 runner/          Linux binary wiring nt/ to platform-linux/
-guest/           Bathyal's own PE DLLs (ntdll, kernel32, msvcrt, user32), built for x86_64-pc-windows-gnu
+guest/           Bathyal's own PE DLLs (ntdll, kernel32, msvcrt, user32, gdi32), built for x86_64-pc-windows-gnu
 tests/programs/  C test programs, built with MinGW-w64
 tests/expected/  stdout and exit codes captured on real Windows
 scripts/         build and diff harness

@@ -10,7 +10,7 @@ app32.exe -> kernel32.dll (i686) -> ntdll.dll (i686) -> thunk to the 64-bit ABI 
 
 - **Code segment.** 32-bit code runs with Linux's 32-bit user code selector, `0x23`. Windows reports the same value. The host enters it with a far return, and nothing changes for 64-bit programs.
 - **Address space.** Everything a 32-bit process can see lies below 2 GB, as on Windows without large-address awareness. That covers images, stacks, heaps, the PEB, the TEBs and process parameters. nt's address-space table gets a per-process upper limit.
-- **Guest DLLs.** ntdll, kernel32, msvcrt and user32 are also built for `i686-pc-windows-gnu`, into `guest/target/i686-pc-windows-gnu/release`. The runner picks the set by the executable's machine type.
+- **Guest DLLs.** ntdll, kernel32, msvcrt, user32 and gdi32 are also built for `i686-pc-windows-gnu`, into `guest/target/i686-pc-windows-gnu/release`. The runner picks the set by the executable's machine type.
 - **System calls.** Thunking happens inside the guest, as Windows' `wow64.dll` does it in user mode:
   - The i686 ntdll converts its 32-bit structures (`UNICODE_STRING`, `OBJECT_ATTRIBUTES`, `IO_STATUS_BLOCK`, ...) to their 64-bit layouts on its own stack, then traps with the call number and a pointer to the 64-bit arguments.
   - It copies results back afterwards.
