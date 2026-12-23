@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // Bad buffers passed through kernel32 to NT system calls. Windows probes a
 // caller's buffer in the system call and fails the call instead of faulting:
