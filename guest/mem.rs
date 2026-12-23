@@ -265,28 +265,28 @@ macro_rules! mem_exports {
         /// `dst` and `src` must be valid for `n` bytes and not overlap.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
-        pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        pub unsafe extern "C" fn memcpy(dst: *mut core::ffi::c_void, src: *const core::ffi::c_void, n: usize) -> *mut core::ffi::c_void {
             core::arch::naked_asm!(memcpy_asm!())
         }
         /// # Safety
         /// `dst` and `src` must be valid for `n` bytes; they may overlap.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
-        pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+        pub unsafe extern "C" fn memmove(dst: *mut core::ffi::c_void, src: *const core::ffi::c_void, n: usize) -> *mut core::ffi::c_void {
             core::arch::naked_asm!(memmove_asm!())
         }
         /// # Safety
         /// `dst` must be valid for `n` bytes.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
-        pub unsafe extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+        pub unsafe extern "C" fn memset(dst: *mut core::ffi::c_void, c: i32, n: usize) -> *mut core::ffi::c_void {
             core::arch::naked_asm!(memset_asm!())
         }
         /// # Safety
         /// `a` and `b` must be valid for `n` bytes.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
-        pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        pub unsafe extern "C" fn memcmp(a: *const core::ffi::c_void, b: *const core::ffi::c_void, n: usize) -> i32 {
             core::arch::naked_asm!(memcmp_asm!())
         }
     };

@@ -292,7 +292,7 @@ impl State {
             atom,
             name: "Button".encode_utf16().collect(),
             style: 0,
-            proc: button::wndproc as usize,
+            proc: button::wndproc as *const () as usize,
             cls_extra: 0,
             wnd_extra: 0,
             instance: 0,

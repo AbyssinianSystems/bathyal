@@ -119,7 +119,7 @@ fn set_initial_fpu_control() {
 fn terminate(status: i32) -> ! {
     // SAFETY: NtTerminateProcess is a stub with this Windows signature.
     unsafe {
-        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as usize);
+        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as *const () as usize);
         f(-1, status);
         core::arch::asm!("ud2", options(noreturn))
     }

@@ -58,7 +58,7 @@ impl Handles {
     }
 
     fn index(handle: u64) -> Option<usize> {
-        if handle == 0 || handle % 4 != 0 {
+        if handle == 0 || !handle.is_multiple_of(4) {
             return None;
         }
         usize::try_from(handle / 4 - 1).ok()

@@ -193,9 +193,9 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
             }
             kind::HANDLE_ARRAY => {
                 let n = (args[0] as usize).min(MAX_HANDLES);
-                for j in 0..n {
+                for (j, handle) in s.handles.iter_mut().enumerate().take(n) {
                     // SAFETY: the caller's array of `args[0]` handles.
-                    s.handles[j] = sign_extend(unsafe { *(p as *const u32).add(j) });
+                    *handle = sign_extend(unsafe { *(p as *const u32).add(j) });
                 }
                 s.handles.as_ptr() as u64
             }

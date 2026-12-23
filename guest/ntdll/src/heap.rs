@@ -145,7 +145,7 @@ impl Heap {
     /// # Safety
     /// `block` must be null or readable 16 bytes before it.
     unsafe fn header(block: *mut u8) -> Option<*mut Header> {
-        if block.is_null() || block as usize % 16 != 0 {
+        if block.is_null() || !(block as usize).is_multiple_of(16) {
             return None;
         }
         // SAFETY: caller contract.

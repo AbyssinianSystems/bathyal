@@ -340,7 +340,7 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
         // Return into the host instead of the guest, with the selector left at ALLOW
         // and default floating point control state.
         let g = &mut frame.uc.uc_mcontext.gregs;
-        g[libc::REG_RIP as usize] = bathyal_guest_exited as usize as libc::greg_t;
+        g[libc::REG_RIP as usize] = bathyal_guest_exited as *const () as usize as libc::greg_t;
         g[libc::REG_RSP as usize] = HOST_RSP.with(Cell::get) as libc::greg_t;
         // Back to 64-bit mode, which also keeps the host FS base (see the trampoline).
         let csgsfs = g[libc::REG_CSGSFS as usize] as u64;
@@ -504,12 +504,12 @@ impl LinuxPlatform {
 
     /// Install the process-wide signal handlers, once.
     fn install_handlers(&self) -> Result<()> {
-        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as usize)?;
+        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as *const () as usize)?;
         // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
         // handler's own system calls would trap. This replaces Rust's stack-overflow
         // handler; a fault in Bathyal itself still ends the process.
         for signal in FAULT_SIGNALS {
-            install_handler(signal, bathyal_fault_trampoline as usize)?;
+            install_handler(signal, bathyal_fault_trampoline as *const () as usize)?;
         }
         Ok(())
     }
