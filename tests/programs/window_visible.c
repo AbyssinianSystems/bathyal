@@ -52,8 +52,15 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_PARENTNOTIFY:
-        printf("  WM_PARENTNOTIFY event=%04x x=%d y=%d\n", LOWORD(wp), (short)LOWORD(lp),
-               (short)HIWORD(lp));
+        // For WM_CREATE and WM_DESTROY lParam is the child window; for mouse
+        // events it is the point in client coordinates.
+        if (LOWORD(wp) == WM_CREATE || LOWORD(wp) == WM_DESTROY) {
+            printf("  WM_PARENTNOTIFY event=%04x id=%u child_is_window=%d\n", LOWORD(wp),
+                   HIWORD(wp), IsWindow((HWND)lp) != 0);
+        } else {
+            printf("  WM_PARENTNOTIFY event=%04x x=%d y=%d\n", LOWORD(wp), (short)LOWORD(lp),
+                   (short)HIWORD(lp));
+        }
         break;
     case WM_COMMAND:
         printf("  WM_COMMAND id=%u code=%u from_button=%d\n", LOWORD(wp), HIWORD(wp),
