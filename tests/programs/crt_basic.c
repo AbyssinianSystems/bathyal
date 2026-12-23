@@ -68,7 +68,9 @@ int main(int argc, char **argv)
     put("strlen after memset 99: ");
     put_int((long)strlen(a));
     put("\n");
-    line("malloc 16-byte aligned", ((uintptr_t)a & 15) == 0 ? "yes" : "no");
+    // 16 bytes on x64, 8 on x86: more than that is luck.
+    line("malloc aligned to MEMORY_ALLOCATION_ALIGNMENT",
+         ((uintptr_t)a & (MEMORY_ALLOCATION_ALIGNMENT - 1)) == 0 ? "yes" : "no");
 
     b = calloc(64, 4);
     zero = 1;
