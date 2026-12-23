@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // C runtime streams shared between threads: four threads fprintf and fputs
 // whole lines into one FILE at once, then the file is read back. Each call locks

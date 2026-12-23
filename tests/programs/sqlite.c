@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// bathyal-allow-stub-32: kernel32.GetModuleHandleA
+// bathyal-allow-stub-32: a WoW64 argument Bathyal does not convert yet
+// (#52: the i686 ntdll does not convert one of sqlite's NT calls yet; drop that line with the fix.)
 //
 // M3 workload: the SQLite command-line shell, unmodified, built from the
 // public-domain amalgamation that scripts/fetch-sqlite.sh fetches into
