@@ -166,6 +166,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/sync.c` | Original |
 | `tests/programs/waiters.c` | Original |
 | `tests/expected/waiters.exitcode` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
+| `tests/expected/waiters.meta` | Written with the capture of tests/programs/waiters.c (scripts/diff-run.sh --capture) |
 | `tests/expected/waiters.stdout` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.meta` | Written with the capture of tests/programs/sync.c (scripts/diff-run.sh --capture) |
@@ -264,6 +265,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/sync.32.meta` | Written with the capture of tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/sync.32.stdout` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/waiters.32.exitcode` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
+| `tests/expected/waiters.32.meta` | Written with the capture of tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
 | `tests/expected/waiters.32.stdout` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
 | `tests/expected/threads.32.exitcode` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
 | `tests/expected/threads.32.meta` | Written with the capture of tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
@@ -338,6 +340,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/gdi32/src/lib.rs` | Original |
 | `tests/programs/window_visible.c` | Original |
 | `tests/expected/window_visible.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
+| `tests/expected/window_visible.meta` | Written with the capture of tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
 | `tests/expected/window_visible.stdout` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
 | `tests/expected/window_visible.32.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
+| `tests/expected/window_visible.32.meta` | Written with the capture of tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
 | `tests/expected/window_visible.32.stdout` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |

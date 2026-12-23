@@ -43,7 +43,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/test-inputs.sh"
 # Tests in PRs opened before captures had a meta file. Remove a name once its
 # meta is committed; add none.
-no_meta_yet=" bad_pointers clock sysinfo waiters window_visible "
+no_meta_yet=" bad_pointers clock sysinfo "
 mode=expected
 case "${1:-}" in
     --windows) mode=windows; shift ;;
