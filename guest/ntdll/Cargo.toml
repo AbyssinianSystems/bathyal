@@ -15,6 +15,7 @@ workspace = true
 features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemInformation",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_System_IO",
@@ -23,4 +24,5 @@ features = [
     "Win32_System_Memory",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ]
