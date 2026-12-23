@@ -7,7 +7,7 @@ Approvers: Rihoj
 
 ## Context
 
-`nt/` used guest pointers directly. A bad pointer passed to a system call faulted inside the SIGSYS handler, where every signal is blocked, so the kernel ended the process with no log and no Windows exit code (#6, #16). On Windows the same call fails with `STATUS_ACCESS_VIOLATION` (`ERROR_NOACCESS`, 998, from kernel32), because the kernel probes a caller's buffer and catches the fault. Real programs rely on that, and on WoW64 the same holds for the 32-bit thunks, which run in user mode on both systems.
+`nt/` used guest pointers directly. A bad pointer passed to a system call faulted inside the SIGSYS handler, where every signal is blocked, so the kernel ended the process with no log and no Windows exit code (#6, #16). On Windows the same call fails instead, because the kernel probes a caller's buffer and catches the fault: mostly with `STATUS_ACCESS_VIOLATION` (`ERROR_NOACCESS`, 998, from kernel32), and for the data of a file write with `ERROR_INVALID_USER_BUFFER` (1784), per the `bad_pointers` capture. Real programs rely on that, and on WoW64 the same holds for the 32-bit thunks, which run in user mode on both systems.
 
 Guest code shares Bathyal's address space (docs/security.md), so this is robustness, not a security boundary.
 
@@ -15,7 +15,7 @@ Guest code shares Bathyal's address space (docs/security.md), so this is robustn
 
 - The platform trait gets `read_guest(addr, buf)` and `write_guest(addr, bytes)`. They copy without faulting and fail on any byte that is not readable or writable under the page protections.
 - The Linux backend implements them with `process_vm_readv` and `process_vm_writev` on its own process. The kernel checks the range and page protections and returns `EFAULT`; nothing faults in Bathyal. Bathyal's own kernel implements them with its native user-copy routines.
-- Every guest pointer in `nt/` goes through `nt/src/guest.rs` (`read`, `write`, `read_bytes`, `write_bytes`), which turns a failure into `STATUS_ACCESS_VIOLATION`. File reads and writes go through a 64K bounce buffer; a read that cannot reach the guest buffer fails and leaves the file position where it was.
+- Every guest pointer in `nt/` goes through `nt/src/guest.rs` (`read`, `write`, `read_bytes`, `write_bytes`), which turns a failure into `STATUS_ACCESS_VIOLATION`; `NtWriteFile` to a file maps a bad data buffer to `STATUS_INVALID_USER_BUFFER`. File reads and writes go through a 64K bounce buffer; a read that cannot reach the guest buffer fails and leaves the file position where it was.
 - Exception delivery writes the record and context onto the guest stack the same way, so a stack the guest unmapped ends delivery with a log line instead of a host fault.
 - The i686 ntdll's WoW64 thunks copy their caller's arguments and results through a Bathyal-private call, `NT_BATHYAL_COPY_MEMORY`, so a bad 32-bit pointer fails the call too.
 

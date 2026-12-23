@@ -20,7 +20,7 @@ use platform::{GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Std
 use windows_sys::Win32::Foundation::{STATUS_LOCK_NOT_GRANTED, 
     NTSTATUS, STATUS_DATATYPE_MISALIGNMENT, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE,
     STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_MUTANT_NOT_OWNED,
-    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION,
+    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SEMAPHORE_LIMIT_EXCEEDED, STATUS_TIMEOUT, STATUS_UNHANDLED_EXCEPTION, STATUS_INVALID_USER_BUFFER,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD, EXCEPTION_RECORD32};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -498,7 +498,11 @@ impl<P: Platform> Nt<P> {
             Some(Object::Std(stream)) if offset == 0 => stream,
             Some(Object::Std(_)) => return self.not_implemented(format_args!("NtWriteFile to a standard stream with a byte offset")),
             Some(Object::File(file)) => {
-                let read = guest::read_bytes(self.platform, buffer, length as usize).and_then(|b| Ok((b, self.byte_offset(offset)?)));
+                // Windows fails a file write from an unreadable buffer with
+                // ERROR_INVALID_USER_BUFFER, not ERROR_NOACCESS (bad_pointers capture).
+                let read = guest::read_bytes(self.platform, buffer, length as usize)
+                    .map_err(|_| STATUS_INVALID_USER_BUFFER)
+                    .and_then(|b| Ok((b, self.byte_offset(offset)?)));
                 return match read {
                     Ok((bytes, at)) => self.write_file_object(&file, &bytes, at, iosb),
                     Err(status) => status,

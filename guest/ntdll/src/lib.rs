@@ -208,6 +208,7 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         }
         STATUS_NO_MEMORY => ERROR_NOT_ENOUGH_MEMORY,
         windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION => windows_sys::Win32::Foundation::ERROR_NOACCESS,
+        windows_sys::Win32::Foundation::STATUS_INVALID_USER_BUFFER => windows_sys::Win32::Foundation::ERROR_INVALID_USER_BUFFER,
         STATUS_INFO_LENGTH_MISMATCH => ERROR_BAD_LENGTH,
         STATUS_INVALID_DEVICE_REQUEST | STATUS_NOT_IMPLEMENTED => ERROR_INVALID_FUNCTION,
         _ => ERROR_MR_MID_NOT_FOUND,

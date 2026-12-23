@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Bad buffers passed through kernel32 to NT system calls. Windows probes a
-// caller's buffer in the system call and fails it with STATUS_ACCESS_VIOLATION
-// (ERROR_NOACCESS from kernel32) instead of faulting. Only calls whose kernel32
+// caller's buffer in the system call and fails the call instead of faulting:
+// ERROR_NOACCESS from kernel32, or ERROR_INVALID_USER_BUFFER for WriteFile's data. Only calls whose kernel32
 // wrapper hands the buffer straight to the system call are used: anything kernel32
 // itself would touch faults on Windows too.
 
