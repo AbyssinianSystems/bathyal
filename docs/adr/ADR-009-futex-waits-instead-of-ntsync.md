@@ -1,6 +1,6 @@
 # ADR-009: Futex Waits Instead of ntsync
 
-Status: Approved
+Status: Superseded by ADR-022
 Date: 2026-12-18
 Owners: Rihoj
 Approvers: Rihoj
