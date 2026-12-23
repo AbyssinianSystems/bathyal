@@ -136,7 +136,9 @@ Guest user32 (`guest/user32`) keeps window classes, windows and per-thread messa
 
 `TranslateMessage` posts `WM_CHAR` or `WM_SYSCHAR` for letters, digits, space, return, backspace, escape and tab with the US layout, and a new top-level window gets a posted `WM_DWMNCRENDERINGCHANGED`, as on Windows (`tests/programs/window_keys.c`).
 
-Limits: no window is shown on screen yet, and there is no painting, timers or cross-thread `SendMessageW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
+Guest gdi32 (`guest/gdi32`) keeps GDI objects in-process too, in a table of 10,000 handles (Windows' default per-process quota): memory DCs, 32-bit uncompressed DIB sections and solid brushes, drawn in software. `FillRect` (user32) selects the brush and calls `PatBlt` with `PATCOPY`; `SetPixel` and `GetPixel` return `CLR_INVALID` outside the bitmap (`tests/programs/gdi_dib.c`).
+
+Limits: no window is shown on screen yet, and there is no window painting (`WM_PAINT`, `BeginPaint`), no screen DC, no mapping modes or clipping regions, no fonts or text, and no raster operation but `PATCOPY`. There are no timers or cross-thread `SendMessageW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
 
 ## Known limits
 
