@@ -340,8 +340,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/sysinfo.c` | Original |
 | `tests/expected/sysinfo.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
 | `tests/expected/sysinfo.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.meta` | Written with the capture of tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
 | `tests/expected/sysinfo.32.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
 | `tests/expected/sysinfo.32.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
+| `tests/expected/sysinfo.32.meta` | Written with the capture of tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
 | `tests/programs/window_visible.c` | Original |
 | `tests/expected/window_visible.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
 | `tests/expected/window_visible.stdout` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
