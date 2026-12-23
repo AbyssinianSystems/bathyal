@@ -60,7 +60,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
 | 0x001E | `NtQuerySystemTime` | kernel32 reads the clock without it (see Clocks) |
 | 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock; kernel32 reads it without this call (see Clocks) |
-| 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in |
+| 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in (at most 64; at most 32 for a 32-bit process, one per affinity mask bit, not checked on Windows because the capture machine has 20) |
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
 | 0x0023 | `NtUnlockFile` | |

@@ -48,6 +48,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Window creation and destruction messages and their order, the `WS_EX_WINDOWEDGE` added for a framed window, duplicate class error 1410, class atoms from 0xC000, the `Button` class name, synchronous `BN_CLICKED` from `BM_CLICK` and from a posted click, no `WM_PARENTNOTIFY` for a posted button press | guest/user32 | Observed on Windows 11 via tests/programs/window_basic.c, as 64-bit and 32-bit builds; message and API contracts from Microsoft documentation |
 | `TranslateMessage` results (nonzero for every key message), `WM_CHAR` and `WM_SYSCHAR` values and lParam for unshifted US keys, no character for F1, arrows or Shift, and the `WM_DWMNCRENDERINGCHANGED` posted to a new top-level window | guest/user32 | Observed on Windows 11 via tests/programs/window_keys.c, as 64-bit and 32-bit builds |
 | `FillRect` excluding the right and bottom edges, `SetPixel` returning the color set and `CLR_INVALID` outside, `GetPixel` results, zeroed DIB section pixels stored as 0x00RRGGBB, `SelectObject` returning the stock bitmap, `DeleteObject` and `DeleteDC` results | guest/gdi32, guest/user32 | Observed on Windows 11 via tests/programs/gdi_dib.c, as 64-bit and 32-bit builds; the 10,000 GDI object quota from Microsoft documentation ("GDI Objects") |
+| `GetSystemInfo` and `GetNativeSystemInfo` address ranges, architecture and processor type under WoW64 (highest address 0x7ffeffff and 0xfffeffff), and `NtQuerySystemInformation(SystemBasicInformation)` taking only the exact length (0x40, or 0x2c for 32-bit) and returning it either way | guest/kernel32/src/system.rs, guest/ntdll/src/wow64.rs, nt/src/system.rs | Observed on Windows 11 via tests/programs/sysinfo.c, as 64-bit and 32-bit builds |
 | `WM_SHOWWINDOW` from `ShowWindow`, `WM_PAINT` from `UpdateWindow` with the whole client area in rcPaint, `SendInput` returning the events inserted, and a real button press on a child sending its parent `WM_PARENTNOTIFY` with the point in the parent's client coordinates before the button's `WM_COMMAND` | guest/user32 | Observed on Windows 11 via tests/programs/window_visible.c, as 64-bit and 32-bit builds |
 | msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
@@ -365,6 +366,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
+| `tests/programs/sysinfo.c` | Original |
+| `tests/expected/sysinfo.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.meta` | Written with the capture of tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.32.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
+| `tests/expected/sysinfo.32.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
+| `tests/expected/sysinfo.32.meta` | Written with the capture of tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
 | `tests/programs/window_visible.c` | Original |
 | `tests/expected/window_visible.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
 | `tests/expected/window_visible.stdout` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
