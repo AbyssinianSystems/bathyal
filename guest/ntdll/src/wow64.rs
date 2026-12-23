@@ -387,8 +387,8 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                 let b = &s.basic;
                 // SAFETY: plain data; all-zero is valid.
                 let mut narrow: SYSTEM_BASIC_INFORMATION = unsafe { zeroed() };
-                for (bytes, word) in narrow.Reserved1.chunks_exact_mut(8).zip(b) {
-                    bytes.copy_from_slice(&word.to_le_bytes());
+                for (bytes, word) in narrow.Reserved1.as_chunks_mut::<8>().0.iter_mut().zip(b) {
+                    *bytes = word.to_le_bytes();
                 }
                 for (pointer, word) in narrow.Reserved2.iter_mut().zip(&b[BASIC64_RESERVED_POINTERS..]) {
                     *pointer = *word as usize as *mut c_void;
