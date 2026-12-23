@@ -300,3 +300,5 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
+| `tests/expected/vmem_wrap.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
