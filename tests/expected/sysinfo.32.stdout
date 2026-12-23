@@ -28,4 +28,5 @@ NtQuerySystemInformation(SystemBasicInformation)
   one byte short: 0xc0000004 returned length 0x2c
   one byte long: 0xc0000004 returned length 0x2c
   zero length: 0xc0000004 returned length 0x2c
+  null buffer, zero length: 0xc0000004 returned length 0x2c
   no returned length: 0x0
