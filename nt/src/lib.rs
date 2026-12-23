@@ -25,6 +25,7 @@ mod sync;
 mod syscalls;
 mod thread;
 mod vm;
+mod waits;
 mod wow64_stub;
 #[cfg(test)]
 mod test_support;
