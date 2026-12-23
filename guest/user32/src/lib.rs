@@ -24,15 +24,23 @@ use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_CANNOT_FIND_WND_CLASS, ERROR_CLASS_ALREADY_EXISTS, ERROR_CLASS_DOES_NOT_EXIST,
     ERROR_CONTROL_ID_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_INVALID_WINDOW_HANDLE, ERROR_TLW_WITH_WSCHILD, FALSE, HANDLE,
-    HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+    HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{HBRUSH, HDC, HGDIOBJ, PATCOPY, ROP_CODE};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB};
+use windows_sys::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DIB_USAGE, HBITMAP, HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT, PATCOPY,
+    ROP_CODE,
+};
+use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN, VK_SPACE,
+    VK_TAB,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CW_USEDEFAULT, HMENU, MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_CHAR, WM_DWMNCRENDERINGCHANGED, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SYSCHAR, WM_KEYDOWN, WM_KEYUP, WM_NCCREATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_QUIT, WM_SETTEXT,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_DLGFRAME, WS_EX_NOPARENTNOTIFY,
-    WS_EX_WINDOWEDGE, WS_THICKFRAME, WS_VISIBLE,
+    CREATESTRUCTW, CW_USEDEFAULT, HMENU, MSG, PM_REMOVE, SHOW_WINDOW_CMD, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DWMNCRENDERINGCHANGED, WM_ERASEBKGND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_PARENTNOTIFY, WM_QUIT,
+    WM_RBUTTONDOWN, WM_SETTEXT, WM_SHOWWINDOW, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_BORDER,
+    WS_CHILD, WS_DLGFRAME, WS_EX_NOPARENTNOTIFY, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_THICKFRAME, WS_VISIBLE,
 };
 
 #[path = "../../rt.rs"]
@@ -73,6 +81,18 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn SelectObject(dc: HDC, object: HGDIOBJ) -> HGDIOBJ;
     fn PatBlt(dc: HDC, x: i32, y: i32, w: i32, h: i32, rop: ROP_CODE) -> BOOL;
+    fn CreateCompatibleDC(dc: HDC) -> HDC;
+    fn CreateDIBSection(
+        dc: HDC,
+        info: *const BITMAPINFO,
+        usage: DIB_USAGE,
+        bits: *mut *mut c_void,
+        section: HANDLE,
+        offset: u32,
+    ) -> HBITMAP;
+    fn DeleteObject(object: HGDIOBJ) -> BOOL;
+    fn DeleteDC(dc: HDC) -> BOOL;
+    fn GdiFlush() -> BOOL;
 }
 
 const INFINITE: u32 = u32::MAX;
@@ -161,8 +181,20 @@ pub(crate) struct Window {
     /// A child's control id (CreateWindowExW's hMenu).
     id: usize,
     text: Vec<u16>,
+    /// Position: on the screen for a top-level window, in the parent's client
+    /// area for a child.
+    x: i32,
+    y: i32,
     cx: i32,
     cy: i32,
+    /// Stacking order among siblings: higher is in front.
+    z: u64,
+    /// The bounding rectangle of the part of the client area that needs painting.
+    update: Option<RECT>,
+    /// BeginPaint sends WM_ERASEBKGND first.
+    erase: bool,
+    /// Where the window's painting goes, made by the first BeginPaint.
+    surface: Option<Surface>,
     thread: u32,
     /// WM_DESTROY has been sent: DestroyWindow on it again does nothing.
     destroying: bool,
@@ -170,11 +202,21 @@ pub(crate) struct Window {
     pub(crate) pressed: bool,
 }
 
+/// A memory DC holding a top-down 32-bit DIB the size of the window. Nothing
+/// shows it on screen yet.
+struct Surface {
+    dc: usize,
+    bitmap: usize,
+    old: usize,
+}
+
 struct Queue {
     thread: u32,
     /// Auto-reset event, set when a message is posted to this thread.
     event: HANDLE,
     posted: VecDeque<MSG>,
+    /// Mouse and keyboard input (SendInput), retrieved after posted messages.
+    input: VecDeque<MSG>,
     /// PostQuitMessage's exit code, until WM_QUIT is retrieved.
     quit: Option<i32>,
 }
@@ -187,6 +229,9 @@ struct State {
     next_unique: usize,
     queues: Vec<Queue>,
     initialized: bool,
+    /// The cursor position on the screen.
+    cursor: (i32, i32),
+    next_z: u64,
 }
 
 static STATE: Locked<State> = Locked::new(State {
@@ -196,6 +241,8 @@ static STATE: Locked<State> = Locked::new(State {
     next_unique: 1,
     queues: Vec::new(),
     initialized: false,
+    cursor: (0, 0),
+    next_z: 1,
 });
 
 impl State {
@@ -233,12 +280,74 @@ impl State {
         }
         for q in &mut self.queues {
             q.posted.retain(|m| m.hwnd as usize != hwnd);
+            q.input.retain(|m| m.hwnd as usize != hwnd);
         }
     }
 
     /// Children of `hwnd`, in creation order of their slots.
     fn children(&self, hwnd: usize) -> Vec<usize> {
         self.windows.iter().flatten().filter(|w| w.parent == hwnd).map(|w| w.hwnd).collect()
+    }
+
+    /// Visible when it and every ancestor have WS_VISIBLE.
+    fn visible(&self, mut hwnd: usize) -> bool {
+        loop {
+            match self.window(hwnd) {
+                Some(w) if w.style & WS_VISIBLE != 0 => {
+                    if w.parent == 0 {
+                        return true;
+                    }
+                    hwnd = w.parent;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Mark the whole client area of a window and of its visible descendants as
+    /// needing paint and erase.
+    fn invalidate_tree(&mut self, hwnd: usize) {
+        let Some(w) = self.window_mut(hwnd) else {
+            return;
+        };
+        w.update = Some(RECT { left: 0, top: 0, right: w.cx.max(0), bottom: w.cy.max(0) });
+        w.erase = true;
+        for child in self.children(hwnd) {
+            if self.window(child).is_some_and(|c| c.style & WS_VISIBLE != 0) {
+                self.invalidate_tree(child);
+            }
+        }
+    }
+
+    fn next_z(&mut self) -> u64 {
+        self.next_z += 1;
+        self.next_z
+    }
+
+    /// The window under a screen point and the point in its client coordinates:
+    /// the frontmost visible top-level window containing it (WS_EX_TOPMOST
+    /// first), then its frontmost visible child containing it, and so on down.
+    /// Only windows without a frame are placed right: their client area is the
+    /// whole window.
+    fn window_from_point(&self, x: i32, y: i32) -> Option<(usize, i32, i32)> {
+        let contains = |w: &Window, x: i32, y: i32| x >= w.x && y >= w.y && x < w.x + w.cx && y < w.y + w.cy;
+        let top = self
+            .windows
+            .iter()
+            .flatten()
+            .filter(|w| w.parent == 0 && w.style & WS_VISIBLE != 0 && contains(w, x, y))
+            .max_by_key(|w| (w.exstyle & WS_EX_TOPMOST != 0, w.z))?;
+        let (mut hwnd, mut x, mut y) = (top.hwnd, x - top.x, y - top.y);
+        while let Some(c) = self
+            .windows
+            .iter()
+            .flatten()
+            .filter(|w| w.parent == hwnd && w.style & WS_VISIBLE != 0 && contains(w, x, y))
+            .max_by_key(|w| w.z)
+        {
+            (hwnd, x, y) = (c.hwnd, x - c.x, y - c.y);
+        }
+        Some((hwnd, x, y))
     }
 
     fn is_descendant(&self, ancestor: usize, mut hwnd: usize) -> bool {
@@ -257,7 +366,7 @@ impl State {
             None => {
                 // SAFETY: plain kernel32 call: an unnamed auto-reset event.
                 let event = unsafe { CreateEventW(ptr::null(), FALSE, FALSE, ptr::null()) };
-                self.queues.push(Queue { thread, event, posted: VecDeque::new(), quit: None });
+                self.queues.push(Queue { thread, event, posted: VecDeque::new(), input: VecDeque::new(), quit: None });
                 self.queues.len() - 1
             }
         };
@@ -514,13 +623,23 @@ pub unsafe extern "system" fn CreateWindowExW(
             owner: if child { 0 } else { parent },
             id: if child { menu as usize } else { 0 },
             text: Vec::new(),
+            x,
+            y,
             cx,
             cy,
+            z: s.next_z(),
+            update: None,
+            erase: false,
+            surface: None,
             thread: me,
             destroying: false,
             pressed: false,
         };
-        s.insert(window).ok_or(ERROR_INVALID_PARAMETER)
+        let hwnd = s.insert(window).ok_or(ERROR_INVALID_PARAMETER)?;
+        if s.visible(hwnd) {
+            s.invalidate_tree(hwnd);
+        }
+        Ok(hwnd)
     });
     let hwnd = match created {
         Ok(c) => c,
@@ -596,7 +715,14 @@ fn send_ncdestroy(hwnd: usize) {
     }
     if STATE.with(|s| s.window(hwnd).is_some()) {
         send(hwnd, WM_NCDESTROY, 0, 0);
-        STATE.with(|s| s.remove(hwnd));
+        let surface = STATE.with(|s| {
+            let surface = s.window_mut(hwnd).and_then(|w| w.surface.take());
+            s.remove(hwnd);
+            surface
+        });
+        if let Some(surface) = surface {
+            free_surface(surface);
+        }
     }
 }
 
@@ -623,20 +749,49 @@ pub extern "system" fn IsWindow(hwnd: HWND) -> BOOL {
 /// Visible when it and every ancestor have WS_VISIBLE.
 #[unsafe(no_mangle)]
 pub extern "system" fn IsWindowVisible(hwnd: HWND) -> BOOL {
-    STATE.with(|s| {
-        let mut h = hwnd as usize;
-        loop {
-            match s.window(h) {
-                Some(w) if w.style & WS_VISIBLE != 0 => {
-                    if w.parent == 0 {
-                        return TRUE;
-                    }
-                    h = w.parent;
-                }
-                _ => return FALSE,
+    STATE.with(|s| s.visible(hwnd as usize)) as BOOL
+}
+
+/// SW_SHOW only. Showing a hidden window sends WM_SHOWWINDOW TRUE, then marks it
+/// and its visible descendants for painting; UpdateWindow or the message loop
+/// paints them. Activation and focus are not implemented. Returns whether the
+/// window was visible before.
+#[unsafe(no_mangle)]
+pub extern "system" fn ShowWindow(hwnd: HWND, cmd: SHOW_WINDOW_CMD) -> BOOL {
+    let Some(was) = with_window(hwnd, |w| w.style & WS_VISIBLE != 0) else {
+        return FALSE;
+    };
+    if cmd != SW_SHOW {
+        not_implemented("user32.ShowWindow other than SW_SHOW");
+        return was as BOOL;
+    }
+    if !was {
+        send(hwnd as usize, WM_SHOWWINDOW, TRUE as WPARAM, 0);
+        STATE.with(|s| {
+            let z = s.next_z();
+            if let Some(w) = s.window_mut(hwnd as usize) {
+                w.style |= WS_VISIBLE;
+                w.z = z;
             }
-        }
-    })
+            if s.visible(hwnd as usize) {
+                s.invalidate_tree(hwnd as usize);
+            }
+        });
+    }
+    was as BOOL
+}
+
+/// Send WM_PAINT now if the window is visible and needs painting.
+#[unsafe(no_mangle)]
+pub extern "system" fn UpdateWindow(hwnd: HWND) -> BOOL {
+    let Some(paint) = STATE.with(|s| Some(s.window(hwnd as usize)?.update.is_some() && s.visible(hwnd as usize))) else {
+        set_last_error(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    };
+    if paint {
+        send(hwnd as usize, WM_PAINT, 0, 0);
+    }
+    TRUE
 }
 
 /// A child's parent, else a top-level window's owner.
@@ -748,6 +903,26 @@ pub extern "system" fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let text = if lp == 0 { Vec::new() } else { unsafe { wide(lp as PCWSTR) }.to_vec() };
             with_window(hwnd, |w| w.text = text).is_some() as LRESULT
         }
+        WM_PAINT => {
+            validate(hwnd as usize);
+            0
+        }
+        WM_ERASEBKGND => {
+            // Fill the client area with the class background brush, if any.
+            let info = STATE.with(|s| s.window(hwnd as usize).map(|w| (s.classes[w.class].background, w.cx, w.cy)));
+            match info {
+                Some((brush, cx, cy)) if brush > 0xFF => {
+                    let rc = RECT { left: 0, top: 0, right: cx, bottom: cy };
+                    // SAFETY: wParam is the DC; a local RECT.
+                    (unsafe { FillRect(wp as HDC, &rc, brush as HBRUSH) } != 0) as LRESULT
+                }
+                Some((brush, _, _)) if brush != 0 => {
+                    not_implemented("user32.DefWindowProcW WM_ERASEBKGND with a system color background");
+                    0
+                }
+                _ => 0,
+            }
+        }
         _ => 0,
     }
 }
@@ -791,10 +966,13 @@ pub extern "system" fn PostQuitMessage(code: i32) {
     STATE.with(|s| s.queue(current_thread()).quit = Some(code));
 }
 
-/// Take the calling thread's next message matching the filters, if any.
+/// Take the calling thread's next message matching the filters, if any, in the
+/// order Windows documents: posted messages, input, WM_QUIT, then WM_PAINT for a
+/// window that needs painting (left in place until the window is painted).
 fn peek(out: &mut MSG, filter: HWND, min: u32, max: u32, remove: bool) -> bool {
     let me = current_thread();
-    STATE.with(|s| {
+    let mut input_taken = false;
+    let found = STATE.with(|s| {
         let in_range = |m: u32| (min == 0 && max == 0) || (min <= m && m <= max);
         let filter = filter as usize;
         let hwnd_ok = |s: &State, h: usize| match filter {
@@ -810,11 +988,26 @@ fn peek(out: &mut MSG, filter: HWND, min: u32, max: u32, remove: bool) -> bool {
                 .find(|q| q.thread == me)
                 .and_then(|q| q.posted.iter().position(|m| in_range(m.message) && hwnd_ok(state, m.hwnd as usize)))
         };
-        let q = s.queue(me);
         if let Some(i) = found {
+            let q = s.queue(me);
             *out = if remove { q.posted.remove(i).unwrap_or_default() } else { q.posted[i] };
             return true;
         }
+        let found = {
+            let state: &State = s;
+            state
+                .queues
+                .iter()
+                .find(|q| q.thread == me)
+                .and_then(|q| q.input.iter().position(|m| in_range(m.message) && hwnd_ok(state, m.hwnd as usize)))
+        };
+        if let Some(i) = found {
+            let q = s.queue(me);
+            *out = if remove { q.input.remove(i).unwrap_or_default() } else { q.input[i] };
+            input_taken = remove;
+            return true;
+        }
+        let q = s.queue(me);
         if let Some(code) = q.quit {
             if (filter == 0 || filter == usize::MAX) && in_range(WM_QUIT) {
                 *out = MSG { message: WM_QUIT, wParam: code as WPARAM, ..MSG::default() };
@@ -824,8 +1017,48 @@ fn peek(out: &mut MSG, filter: HWND, min: u32, max: u32, remove: bool) -> bool {
                 return true;
             }
         }
+        if in_range(WM_PAINT) {
+            let state: &State = s;
+            let paint = state.windows.iter().flatten().find(|w| {
+                w.thread == me && w.update.is_some() && hwnd_ok(state, w.hwnd) && state.visible(w.hwnd)
+            });
+            if let Some(w) = paint {
+                *out = MSG { hwnd: w.hwnd as HWND, message: WM_PAINT, ..MSG::default() };
+                return true;
+            }
+        }
         false
-    })
+    });
+    if input_taken && matches!(out.message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        parent_notify(out.hwnd as usize, out.message, out.lParam);
+    }
+    found
+}
+
+/// A button press on a child window is announced to each ancestor with
+/// WM_PARENTNOTIFY and the point in that ancestor's client coordinates, as the
+/// press is retrieved and before it is dispatched (window_visible capture). Only
+/// real input does this: a posted press does not (window_basic capture). A child
+/// with WS_EX_NOPARENTNOTIFY stops the chain.
+fn parent_notify(hwnd: usize, msg: u32, lp: LPARAM) {
+    let (mut x, mut y) = (lp as u16 as i16 as i32, (lp >> 16) as u16 as i16 as i32);
+    let mut h = hwnd;
+    loop {
+        let Some((parent, exstyle, wx, wy)) = STATE.with(|s| s.window(h).map(|w| (w.parent, w.exstyle, w.x, w.y))) else {
+            return;
+        };
+        if parent == 0 || exstyle & WS_EX_NOPARENTNOTIFY != 0 {
+            return;
+        }
+        (x, y) = (x + wx, y + wy);
+        send(parent, WM_PARENTNOTIFY, msg as WPARAM, make_lparam(x, y));
+        h = parent;
+    }
+}
+
+/// A point packed as a mouse message's lParam: x in the low word, y in the high.
+fn make_lparam(x: i32, y: i32) -> LPARAM {
+    ((y as u16 as u32) << 16 | x as u16 as u32) as i32 as LPARAM
 }
 
 /// # Safety
@@ -941,4 +1174,214 @@ pub unsafe extern "system" fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH
         SelectObject(dc, old);
         ok
     }
+}
+
+fn create_surface(cx: i32, cy: i32) -> Option<Surface> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: cx.max(1),
+            // Negative: top-down rows, as a window's pixels are addressed.
+            biHeight: -cy.max(1),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    // SAFETY: plain gdi32 calls with a local BITMAPINFO.
+    unsafe {
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let mut bits = ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        if bitmap.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, bitmap);
+        Some(Surface { dc: dc as usize, bitmap: bitmap as usize, old: old as usize })
+    }
+}
+
+fn free_surface(surface: Surface) {
+    // SAFETY: the surface's own gdi32 objects.
+    unsafe {
+        SelectObject(surface.dc as HDC, surface.old as HGDIOBJ);
+        DeleteObject(surface.bitmap as HGDIOBJ);
+        DeleteDC(surface.dc as HDC);
+    }
+}
+
+/// Start painting: the window's surface DC, the area that needed painting in
+/// rcPaint, which is now validated, and WM_ERASEBKGND sent first if the area
+/// needs erasing. fErase is TRUE when nothing erased it.
+///
+/// # Safety
+/// `ps` must be null or point to a PAINTSTRUCT.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC {
+    if ps.is_null() {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return ptr::null_mut();
+    }
+    let started = STATE.with(|s| {
+        let w = s.window_mut(hwnd as usize)?;
+        if w.surface.is_none() {
+            w.surface = create_surface(w.cx, w.cy);
+        }
+        let dc = w.surface.as_ref().map_or(0, |sf| sf.dc);
+        let rc = w.update.take().unwrap_or_default();
+        Some((dc, rc, core::mem::replace(&mut w.erase, false)))
+    });
+    let Some((dc, rc, erase)) = started else {
+        set_last_error(ERROR_INVALID_WINDOW_HANDLE);
+        return ptr::null_mut();
+    };
+    let erased = erase && dc != 0 && send(hwnd as usize, WM_ERASEBKGND, dc, 0) != 0;
+    // SAFETY: checked non-null; the caller's PAINTSTRUCT.
+    unsafe { *ps = PAINTSTRUCT { hdc: dc as HDC, fErase: (erase && !erased) as BOOL, rcPaint: rc, ..PAINTSTRUCT::default() } };
+    dc as HDC
+}
+
+/// Paint nothing: BeginPaint and EndPaint, so the window no longer needs painting.
+fn validate(hwnd: usize) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: a local PAINTSTRUCT.
+    unsafe {
+        BeginPaint(hwnd as HWND, &mut ps);
+        EndPaint(hwnd as HWND, &ps);
+    }
+}
+
+/// # Safety
+/// `ps` must be null or point to the PAINTSTRUCT that BeginPaint filled.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn EndPaint(hwnd: HWND, _ps: *const PAINTSTRUCT) -> BOOL {
+    if IsWindow(hwnd) == FALSE {
+        return FALSE;
+    }
+    // SAFETY: plain gdi32 call.
+    unsafe { GdiFlush() };
+    TRUE
+}
+
+// ---- input ----
+
+/// # Safety
+/// `pt` must be null or point to a POINT.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetCursorPos(pt: *mut POINT) -> BOOL {
+    if pt.is_null() {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    let (x, y) = STATE.with(|s| s.cursor);
+    // SAFETY: checked non-null; the caller's POINT.
+    unsafe { *pt = POINT { x, y } };
+    TRUE
+}
+
+/// Move the cursor. Windows also sends the window under it WM_MOUSEMOVE; that is
+/// not implemented.
+#[unsafe(no_mangle)]
+pub extern "system" fn SetCursorPos(x: i32, y: i32) -> BOOL {
+    STATE.with(|s| s.cursor = (x, y));
+    TRUE
+}
+
+/// Client coordinates to screen coordinates: add the position of the window and
+/// of each ancestor. Right only for windows without a frame.
+///
+/// # Safety
+/// `pt` must be null or point to a POINT.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn ClientToScreen(hwnd: HWND, pt: *mut POINT) -> BOOL {
+    if pt.is_null() {
+        return FALSE;
+    }
+    let offset = STATE.with(|s| {
+        let (mut x, mut y, mut h) = (0, 0, hwnd as usize);
+        loop {
+            let w = s.window(h)?;
+            if w.style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME) != 0 {
+                return Some(Err(()));
+            }
+            (x, y) = (x + w.x, y + w.y);
+            if w.parent == 0 {
+                return Some(Ok((x, y)));
+            }
+            h = w.parent;
+        }
+    });
+    let (x, y) = match offset {
+        None => {
+            set_last_error(ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        Some(Err(())) => {
+            not_implemented("user32.ClientToScreen on a window with a frame");
+            return FALSE;
+        }
+        Some(Ok(o)) => o,
+    };
+    // SAFETY: checked non-null; the caller's POINT.
+    unsafe {
+        (*pt).x += x;
+        (*pt).y += y;
+    }
+    TRUE
+}
+
+/// Synthesize input: left button presses and releases at the cursor position.
+/// Each goes to the input queue of the thread owning the window under the cursor,
+/// with the point in that window's client coordinates. Mouse capture, movement,
+/// other buttons and the keyboard are not implemented. Returns the number of
+/// events inserted.
+///
+/// # Safety
+/// `inputs` must point to `count` INPUT structures of `size` bytes each.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SendInput(count: u32, inputs: *const INPUT, size: i32) -> u32 {
+    if size as usize != core::mem::size_of::<INPUT>() || (count != 0 && inputs.is_null()) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    for i in 0..count as usize {
+        // SAFETY: caller contract.
+        let input = unsafe { &*inputs.add(i) };
+        // SAFETY: the mouse member is read only for INPUT_MOUSE.
+        let flags = if input.r#type == INPUT_MOUSE { unsafe { input.Anonymous.mi.dwFlags } } else { 0 };
+        let (msg, wp) = match flags {
+            MOUSEEVENTF_LEFTDOWN => (WM_LBUTTONDOWN, MK_LBUTTON as WPARAM),
+            MOUSEEVENTF_LEFTUP => (WM_LBUTTONUP, 0),
+            _ => {
+                not_implemented("user32.SendInput other than a left button press or release");
+                return i as u32;
+            }
+        };
+        let event = STATE.with(|s| {
+            let (x, y) = s.cursor;
+            let (hwnd, cx, cy) = s.window_from_point(x, y)?;
+            let thread = s.window(hwnd)?.thread;
+            let q = s.queue(thread);
+            q.input.push_back(MSG {
+                hwnd: hwnd as HWND,
+                message: msg,
+                wParam: wp,
+                lParam: make_lparam(cx, cy),
+                pt: POINT { x, y },
+                ..MSG::default()
+            });
+            Some(q.event)
+        });
+        if let Some(event) = event {
+            // SAFETY: the queue's event handle.
+            unsafe { SetEvent(event) };
+        }
+    }
+    count
 }
