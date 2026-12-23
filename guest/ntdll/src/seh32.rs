@@ -68,7 +68,7 @@ type RaiseFn = unsafe extern "system" fn(record: *const EXCEPTION_RECORD, contex
 fn nt_continue(context: *const CONTEXT) -> ! {
     // SAFETY: NtContinue is a stub with this signature; it does not return on success.
     unsafe {
-        let f: ContinueFn = core::mem::transmute(NtContinue as usize);
+        let f: ContinueFn = core::mem::transmute(NtContinue as *const () as usize);
         let status = f(context, 0);
         terminate(status)
     }
@@ -79,7 +79,7 @@ fn nt_continue(context: *const CONTEXT) -> ! {
 fn raise_unhandled(record: *const EXCEPTION_RECORD, context: *const CONTEXT) -> ! {
     // SAFETY: NtRaiseException is a stub with this signature.
     unsafe {
-        let f: RaiseFn = core::mem::transmute(NtRaiseException as usize);
+        let f: RaiseFn = core::mem::transmute(NtRaiseException as *const () as usize);
         let status = f(record, context, 0);
         terminate(status)
     }
@@ -114,7 +114,7 @@ fn stack_bounds() -> (usize, usize) {
 
 /// Whether a registration record at `frame` may be read and its handler called.
 fn valid_frame(frame: usize, (limit, base): (usize, usize)) -> bool {
-    frame % 4 == 0
+    frame.is_multiple_of(4)
         && frame >= limit
         && frame.checked_add(size_of::<EXCEPTION_REGISTRATION_RECORD>()).is_some_and(|end| end <= base)
         // SAFETY: inside the stack (checked above).

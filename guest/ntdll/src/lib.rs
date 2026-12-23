@@ -120,7 +120,7 @@ fn set_initial_fpu_control() {
 fn terminate(status: i32) -> ! {
     // SAFETY: NtTerminateProcess is a stub with this Windows signature.
     unsafe {
-        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as usize);
+        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as *const () as usize);
         f(-1, status);
         core::arch::asm!("ud2", options(noreturn))
     }
@@ -205,7 +205,7 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         STATUS_OBJECT_NAME_INVALID => ERROR_INVALID_NAME,
         STATUS_END_OF_FILE => ERROR_HANDLE_EOF,
         STATUS_BUFFER_TOO_SMALL => ERROR_INSUFFICIENT_BUFFER,
-        STATUS_INVALID_PARAMETER | STATUS_INVALID_PAGE_PROTECTION => ERROR_INVALID_PARAMETER,
+        STATUS_INVALID_PARAMETER | STATUS_INVALID_PAGE_PROTECTION | windows_sys::Win32::Foundation::STATUS_UNABLE_TO_FREE_VM => ERROR_INVALID_PARAMETER,
         STATUS_CONFLICTING_ADDRESSES | STATUS_NOT_COMMITTED | STATUS_FREE_VM_NOT_AT_BASE | STATUS_MEMORY_NOT_ALLOCATED => {
             ERROR_INVALID_ADDRESS
         }
