@@ -718,6 +718,10 @@ impl<P: Platform> Shared<P> {
         Self { platform, unlocks: nt.unlocks.clone(), nt: Lock::new(nt) }
     }
 
+    pub(crate) fn platform(&self) -> &'static P {
+        self.platform
+    }
+
     fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
         self.platform.log(format_args!("{what}: STATUS_NOT_IMPLEMENTED"));
         STATUS_NOT_IMPLEMENTED
@@ -899,6 +903,10 @@ impl<P: Platform> GuestHandler for Shared<P> {
             abi::NT_BATHYAL_WAIT_ON_ADDRESS => self.wait_on_address(f),
             abi::NT_BATHYAL_WAKE_ADDRESS => self.wake_address(f),
             abi::NT_LOCK_FILE => self.lock_file(f),
+            abi::NT_BATHYAL_WINDOW_SHOW => self.window_show(f),
+            abi::NT_BATHYAL_WINDOW_PRESENT => self.window_present(f),
+            abi::NT_BATHYAL_WINDOW_DESTROY => self.window_destroy(f),
+            abi::NT_BATHYAL_INPUT_POLL => self.input_poll(f),
             _ => self.nt.lock(self.platform).syscall(f),
         };
         // NTSTATUS is 32 bits; the guest reads eax.

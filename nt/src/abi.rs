@@ -66,6 +66,32 @@ pub const NT_BATHYAL_WAIT_ON_ADDRESS: u32 = 0x1002;
 /// address, count. Exported by guest ntdll as `BathyalWakeAddress`.
 pub const NT_BATHYAL_WAKE_ADDRESS: u32 = 0x1003;
 
+/// Bathyal-private display calls (ADR-023), exported by guest ntdll under the same
+/// names. `BathyalWindowShow(width, height, *Id)` puts a window on screen and
+/// writes its id, 0 when there is no display.
+pub const NT_BATHYAL_WINDOW_SHOW: u32 = 0x1010;
+/// `BathyalWindowPresent(id, pixels, width, height, stride)`: show `height` rows of
+/// `width` 32-bit 0x00RRGGBB pixels, rows `stride` pixels apart, 4-byte aligned.
+pub const NT_BATHYAL_WINDOW_PRESENT: u32 = 0x1011;
+/// `BathyalWindowDestroy(id)`.
+pub const NT_BATHYAL_WINDOW_DESTROY: u32 = 0x1012;
+/// `BathyalInputPoll(*InputEvent)`: the next pointer event, or
+/// STATUS_NO_MORE_ENTRIES.
+pub const NT_BATHYAL_INPUT_POLL: u32 = 0x1013;
+
+/// What `BathyalInputPoll` writes: the same layout for 32-bit and 64-bit guests.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct InputEvent {
+    /// The window, as `BathyalWindowShow` numbered it.
+    pub window: u32,
+    /// The pointer position in the window.
+    pub x: i32,
+    pub y: i32,
+    /// Buttons down after the event: bit 0 left, bit 1 right, bit 2 middle.
+    pub buttons: u32,
+}
+
 /// Bathyal-private `NtQueryInformationThread` class: the thread's exit status as a
 /// u32, STATUS_PENDING (STILL_ACTIVE) while it runs. Windows reports this in
 /// `THREAD_BASIC_INFORMATION`, which windows-rs metadata does not describe.
