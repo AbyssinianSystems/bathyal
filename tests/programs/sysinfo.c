@@ -113,6 +113,7 @@ void entry(void)
     query("  one byte short: ", info, sizeof(info[0]) - 1);
     query("  one byte long: ", info, sizeof(info[0]) + 1);
     query("  zero length: ", info, 0);
+    query("  null buffer, zero length: ", NULL, 0);
     status = NtQuerySystemInformation(SystemBasicInformation, info, sizeof(info[0]), NULL);
     field("  no returned length: ", (ULONG)status);
 
