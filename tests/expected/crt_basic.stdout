@@ -3,7 +3,7 @@ argv[argc] is null: yes
 argv[0] non-empty: yes
 malloc(100): non-null
 strlen after memset 99: 99
-malloc 16-byte aligned: yes
+malloc aligned to MEMORY_ALLOCATION_ALIGNMENT: yes
 calloc(64, 4) zeroed: yes
 calloc overflow: null
 malloc(0): non-null
