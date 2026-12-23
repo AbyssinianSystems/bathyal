@@ -148,6 +148,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `nt/src/objects.rs` | Original |
 | `tests/programs/sync.c` | Original |
+| `tests/programs/waiters.c` | Original |
 | `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.stdout` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `nt/src/files.rs` | Original |
