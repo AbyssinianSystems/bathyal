@@ -230,6 +230,7 @@ enum Export {
     Forward(String, Import),
 }
 
+#[derive(Clone)]
 enum Import {
     Name(String),
     Ordinal(u16),
@@ -252,27 +253,58 @@ pub struct Loader<'a, P: Platform> {
     pub modules: Vec<Module>,
     /// Module indexes in initialization order: every module after its imports.
     pub init_order: Vec<usize>,
+    /// Imports that did not resolve, collected so one run logs all of them (ADR-012).
+    unresolved: Vec<Unresolved>,
+}
+
+/// An import that did not resolve: which image needed it, and why it failed.
+struct Unresolved {
+    importer: String,
+    import: String,
+    error: LoadError,
 }
 
 impl<'a, P: Platform> Loader<'a, P> {
     pub fn new(platform: &'a P, source: &'a dyn ImageSource) -> Self {
-        Self { platform, source, machine: None, modules: Vec::new(), init_order: Vec::new() }
+        Self { platform, source, machine: None, modules: Vec::new(), init_order: Vec::new(), unresolved: Vec::new() }
     }
 
     /// Load the main executable and, recursively, everything it imports.
     /// Returns the index of the executable in `modules`.
     pub fn load_exe(&mut self, name: &str, bytes: &[u8]) -> Result<usize, LoadError> {
-        self.load(&name.to_ascii_lowercase(), bytes)
+        let result = self.load(&name.to_ascii_lowercase(), bytes);
+        self.check_unresolved(result)
     }
 
     /// Load a system DLL (and its imports) by name, if not loaded yet.
     pub fn load_system(&mut self, name: &str) -> Result<usize, LoadError> {
-        self.load_dll(name)
+        let result = self.load_dll(name);
+        self.check_unresolved(result)
     }
 
     /// The address of export `name` in module `index`.
     pub fn export_address(&mut self, index: usize, name: &str) -> Result<usize, LoadError> {
-        self.resolve(index, Import::Name(name.into()))
+        let result = self.resolve(index, Import::Name(name.into()));
+        self.check_unresolved(result)
+    }
+
+    /// Strict loading (ADR-012): log every import that did not resolve, then fail
+    /// with the first one's error, as Windows fails the load. An error that stopped
+    /// the load itself (a bad image, a mapping failure) wins over a missing import.
+    fn check_unresolved<T>(&mut self, result: Result<T, LoadError>) -> Result<T, LoadError> {
+        let unresolved = core::mem::take(&mut self.unresolved);
+        for u in &unresolved {
+            self.platform.log(format_args!("{} imports {}: {}", u.importer, u.import, u.error));
+        }
+        if !unresolved.is_empty() {
+            self.platform.log(format_args!("{} unresolved imports", unresolved.len()));
+        }
+        let first = unresolved.into_iter().next();
+        match (result, first) {
+            (Err(e), _) => Err(e),
+            (Ok(_), Some(u)) => Err(u.error),
+            (Ok(v), None) => Ok(v),
+        }
     }
 
     /// Resolve `import` in module `index`, loading and following forwarders.
@@ -447,7 +479,17 @@ impl<'a, P: Platform> Loader<'a, P> {
                 break;
             }
             let dll = String::from_utf8_lossy(self.modules[index].cstr(desc.Name.into())?).into_owned();
-            let dep = self.load_dll(&dll)?;
+            let dep = match self.load_dll(&dll) {
+                Ok(dep) => dep,
+                Err(error @ LoadError::DllNotFound(_)) => {
+                    // Its imports cannot be checked without it; record the DLL once.
+                    let importer = self.modules[index].name.clone();
+                    self.unresolved.push(Unresolved { importer, import: dll.to_ascii_lowercase(), error });
+                    offset += core::mem::size_of::<IMAGE_IMPORT_DESCRIPTOR>() as u64;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             // SAFETY: union of two u32 fields.
             let lookup = match unsafe { desc.Anonymous.OriginalFirstThunk } {
                 0 => desc.FirstThunk,
@@ -471,7 +513,18 @@ impl<'a, P: Platform> Loader<'a, P> {
                     let name = self.modules[index].cstr(thunk.checked_add(2).ok_or_else(|| self.modules[index].truncated())?)?;
                     Import::Name(String::from_utf8_lossy(name).into_owned())
                 };
-                let address = self.resolve(dep, import)?;
+                let address = match self.resolve(dep, import.clone()) {
+                    Ok(address) => address,
+                    Err(error @ (LoadError::EntryPointNotFound { .. } | LoadError::DllNotFound(_))) => {
+                        // Leave the slot as is: the load fails once every import is checked.
+                        let importer = self.modules[index].name.clone();
+                        let import = alloc::format!("{}!{import}", self.modules[dep].name);
+                        self.unresolved.push(Unresolved { importer, import, error });
+                        i += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 let slot = self.modules[index].range(u64::from(desc.FirstThunk) + pointer * i, pointer as usize)?;
                 // SAFETY: checked inside the mapped image, still writable here. A 32-bit
                 // process's images all lie below 2 GB, so the address fits.

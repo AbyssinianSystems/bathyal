@@ -22,6 +22,22 @@ pub enum Object {
     Directory(Arc<Directory>),
 }
 
+impl Object {
+    /// Where the shared object lives: its identity while any reference to it exists.
+    /// 0 for a standard stream.
+    pub fn address(&self) -> usize {
+        match self {
+            Self::Std(_) => 0,
+            Self::Thread(o) => Arc::as_ptr(o) as usize,
+            Self::Event(o) => Arc::as_ptr(o) as usize,
+            Self::Mutant(o) => Arc::as_ptr(o) as usize,
+            Self::Semaphore(o) => Arc::as_ptr(o) as usize,
+            Self::File(o) => Arc::as_ptr(o) as usize,
+            Self::Directory(o) => Arc::as_ptr(o) as usize,
+        }
+    }
+}
+
 /// `NtCurrentProcess()`: the pseudo handle -1.
 pub const CURRENT_PROCESS: u64 = u64::MAX;
 
