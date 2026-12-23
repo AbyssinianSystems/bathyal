@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! WoW64 system calls: how the 32-bit ntdll reaches Bathyal's 64-bit ABI
 //! (`docs/wow64.md`).
 //!

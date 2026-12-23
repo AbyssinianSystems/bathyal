@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Structured exception dispatch and unwinding.
 //!
 //! Written from Microsoft's documentation of x64 exception handling: the unwind

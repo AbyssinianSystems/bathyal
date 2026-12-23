@@ -1,0 +1,33 @@
+Bathyal Guest DLL Exception
+
+Additional permission under GNU GPL version 3 section 7
+
+This permission applies to the files under the guest/ directory of Bathyal
+and to the DLLs built from them (ntdll.dll, kernel32.dll, msvcrt.dll,
+user32.dll and any later guest DLL), together the "Guest DLLs". The Guest
+DLLs are licensed under the GNU General Public License, version 3 or (at
+your option) any later version, with this additional permission.
+
+A "Guest Program" is a program, together with any libraries it ships, that
+is written for Microsoft Windows and is not derived from or based on the
+Guest DLLs. A Guest Program uses the Guest DLLs only by being loaded with
+them into one process and calling or being called through their exported
+functions, data and documented Windows interfaces.
+
+As a special exception, the copyright holders of the Guest DLLs give you
+permission to run, copy, convey and distribute a Guest Program together
+with the Guest DLLs, and to convey any combination that results from a
+Guest Program loading or calling the Guest DLLs, under terms of your choice
+for the Guest Program, provided that the Guest DLLs themselves remain
+under the GNU General Public License, version 3 or later (with or without
+this permission), and that you meet that license's terms for them,
+including providing their Corresponding Source when you convey them.
+
+This permission does not cover the Guest DLLs, any modified version of
+them, or any code linked or compiled into them. It does not cover any part
+of Bathyal outside the guest/ directory, such as the bathyal runner and its
+host libraries, which are licensed under the GNU General Public License,
+version 3 or later, without this permission.
+
+As GPL-3.0 section 7 provides, anyone who conveys a modified version of
+the Guest DLLs may remove this permission from that version.

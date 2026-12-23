@@ -23,7 +23,7 @@ These mirror the org's BDR rules.
 | [ADR-003](ADR-003-existing-linux-kernel-features-only.md) | Existing Linux Kernel Features Only | Approved |
 | [ADR-004](ADR-004-syscall-with-syscall-user-dispatch.md) | Guest ntdll Runs syscall, Trapped by Syscall User Dispatch | Approved |
 | [ADR-005](ADR-005-windows-is-the-test-oracle.md) | Real Windows Is the Test Oracle | Approved |
-| [ADR-006](ADR-006-no-microsoft-code-and-provenance.md) | No Microsoft Code; Provenance Before Porting | Approved |
+| [ADR-006](ADR-006-no-microsoft-code-and-provenance.md) | No Microsoft Code; Provenance Before Porting | Superseded by ADR-018 |
 | [ADR-007](ADR-007-windows-rs-metadata-and-no-std-core.md) | Win32 Types From windows-rs Metadata; no_std Core | Approved |
 | [ADR-008](ADR-008-direct3d-via-dxvk-and-vkd3d-proton.md) | Direct3D via DXVK and vkd3d-proton | Approved |
 | [ADR-009](ADR-009-futex-waits-instead-of-ntsync.md) | Futex Waits Instead of ntsync | Approved |
@@ -34,5 +34,7 @@ These mirror the org's BDR rules.
 | [ADR-014](ADR-014-msvcrt-in-rust.md) | Guest msvcrt in Original Rust, Only What Tests Call | Approved |
 | [ADR-015](ADR-015-drive-c-is-the-working-directory.md) | Drive C: Is the Working Directory Until M7 | Approved |
 | [ADR-016](ADR-016-window-state-in-guest-user32.md) | Window State in Guest user32; Tests Drive Their Own Input | Approved |
+| [ADR-017](ADR-017-guest-dll-exception.md) | Guest DLLs Carry a GPL-3.0 Section 7 Exception for Guest Programs | Approved |
+| [ADR-018](ADR-018-gpl3-compatible-sources-and-checked-provenance.md) | No Microsoft Code; Only GPL-3.0-Compatible Sources; Provenance Checked in CI | Approved |
 | [ADR-019](ADR-019-drive-c-resolved-in-root.md) | Drive C: Paths Resolve Inside Its Root | Approved |
 | [ADR-020](ADR-020-guest-memory-through-the-platform.md) | Guest Memory Access Through the Platform | Approved |

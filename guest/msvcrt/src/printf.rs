@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! The printf format engine, over a Windows va_list: a pointer to the arguments in
 //! memory. On x64 each takes an 8-byte slot (doubles as their bits). On x86 each
 //! takes 4 bytes, except doubles and 64-bit integers, which take 8.

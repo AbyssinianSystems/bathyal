@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Path names: GetFullPathNameW, and full paths turned into the NT names ntdll takes.
 //!
 //! Original. Normalization follows Microsoft's documentation of Windows path formats

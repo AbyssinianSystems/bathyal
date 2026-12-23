@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Bathyal's guest `msvcrt.dll`, written from the documented C runtime behavior.
 //! Only what test programs call is implemented; everything else is a stub that logs
 //! on the host. The imports listed are those of a default MinGW-w64 build.

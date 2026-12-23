@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Bathyal's guest `ntdll.dll`.
 //!
 //! Each `Nt*` export is a system call stub in the shape Windows uses: move the first

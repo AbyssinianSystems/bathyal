@@ -38,3 +38,5 @@ Guest `kernel32.dll` calls guest `ntdll.dll`, whose `Nt*` stubs execute a real `
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE) and [PROVENANCE.md](PROVENANCE.md).
+
+The guest DLLs under `guest/` add an exception: Windows programs that load them can be run and conveyed with them under their own terms. The DLLs themselves stay GPL. See [LICENSES/AdditionRef-Bathyal-guest-exception.txt](LICENSES/AdditionRef-Bathyal-guest-exception.txt) and [ADR-017](docs/adr/ADR-017-guest-dll-exception.md).

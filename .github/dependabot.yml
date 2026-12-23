@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Weekly update PRs for the CI actions (pinned by SHA) and both Cargo workspaces.
+# Weekly update PRs for the SHA-pinned CI actions and both Cargo workspaces.
+# Each PR still has to pass CI, cargo-deny and the THIRD-PARTY.md check.
 version: 2
 updates:
   - package-ecosystem: github-actions
