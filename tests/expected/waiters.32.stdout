@@ -1,0 +1,22 @@
+-- auto-reset event, 8 waiters
+released by none: 0x0
+released after 3 sets in a row: 0x3
+released after 5 more: 0x8
+event afterwards: 0x102
+-- semaphore, 8 waiters
+released by a count of 3: 0x3
+released by 6 more: 0x8
+one count left: 0x0
+then none: 0x102
+-- manual-reset event, 8 waiters
+released by one set: 0x8
+-- wait for all of a semaphore and an event, 8 waiters
+released by a count of 5: 0x0
+released by the event: 0x5
+released by 3 more: 0x8
+-- timed out waits
+timed out: 0x8
+the event is still signaled: 0x0
+-- mutex whose owner exits, 8 waiters
+released: 0x8
+told it was abandoned: 0x1
