@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! memcpy, memmove, memset and memcmp for Bathyal's guest DLLs, in assembly so the
 //! compiler cannot turn them into calls to themselves. Precompiled `core` calls them,
-//! and Rust's MinGW link line would otherwise resolve them from msvcrt.dll.
+//! and Rust's MinGW link line would otherwise resolve them from msvcrt.dll. `mem_private!`
+//! adds strlen and wcslen for the same reason: `core` calls strlen, and LLVM turns
+//! loops that look for a terminator into calls to both.
 //!
 //! Windows x64 calling convention: arguments in rcx, rdx, r8; rdi and rsi are
 //! callee-saved, so they are preserved around `rep movsb` / `rep stosb`. On x86 the
@@ -171,6 +173,74 @@ macro_rules! memcmp_asm {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unused_macros)]
+macro_rules! strlen_asm {
+    () => {
+        "mov rax, rcx
+         2:
+         cmp byte ptr [rax], 0
+         je 3f
+         inc rax
+         jmp 2b
+         3:
+         sub rax, rcx
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unused_macros)]
+macro_rules! wcslen_asm {
+    () => {
+        "mov rax, rcx
+         2:
+         cmp word ptr [rax], 0
+         je 3f
+         add rax, 2
+         jmp 2b
+         3:
+         sub rax, rcx
+         shr rax, 1
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+#[allow(unused_macros)]
+macro_rules! strlen_asm {
+    () => {
+        "mov ecx, [esp + 4]
+         mov eax, ecx
+         2:
+         cmp byte ptr [eax], 0
+         je 3f
+         inc eax
+         jmp 2b
+         3:
+         sub eax, ecx
+         ret"
+    };
+}
+
+#[cfg(target_arch = "x86")]
+#[allow(unused_macros)]
+macro_rules! wcslen_asm {
+    () => {
+        "mov ecx, [esp + 4]
+         mov eax, ecx
+         2:
+         cmp word ptr [eax], 0
+         je 3f
+         add eax, 2
+         jmp 2b
+         3:
+         sub eax, ecx
+         shr eax, 1
+         ret"
+    };
+}
+
 /// The assembler name of a C symbol: x86 Windows prefixes an underscore.
 #[cfg(target_arch = "x86_64")]
 #[allow(unused_macros)]
@@ -222,7 +292,7 @@ macro_rules! mem_exports {
     };
 }
 
-/// Define the four functions without exporting them.
+/// Define the four functions, strlen and wcslen without exporting them.
 #[allow(unused_macros)]
 macro_rules! mem_private {
     () => {
@@ -230,5 +300,7 @@ macro_rules! mem_private {
         core::arch::global_asm!(concat!(".globl ", c_symbol!("memmove"), "\n", c_symbol!("memmove"), ":\n", memmove_asm!()));
         core::arch::global_asm!(concat!(".globl ", c_symbol!("memset"), "\n", c_symbol!("memset"), ":\n", memset_asm!()));
         core::arch::global_asm!(concat!(".globl ", c_symbol!("memcmp"), "\n", c_symbol!("memcmp"), ":\n", memcmp_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("strlen"), "\n", c_symbol!("strlen"), ":\n", strlen_asm!()));
+        core::arch::global_asm!(concat!(".globl ", c_symbol!("wcslen"), "\n", c_symbol!("wcslen"), ":\n", wcslen_asm!()));
     };
 }
