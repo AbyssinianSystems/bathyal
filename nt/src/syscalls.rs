@@ -34,6 +34,7 @@ use crate::objects::{self, Event, Mutant, Semaphore};
 use crate::sync::Lock;
 use crate::thread::{self, Thread, TlsTemplate};
 use crate::vm::AddressSpace;
+use crate::waits::WaitQueues;
 
 /// What the process needs to start threads.
 #[derive(Clone, Copy, Default)]
@@ -59,8 +60,10 @@ pub struct Nt<P: Platform + 'static> {
     threads: BTreeMap<u64, Arc<Thread>>,
     next_thread_id: u64,
     setup: ThreadSetup,
-    /// Bumped after every change that could satisfy a wait; waiters block on it.
-    generation: Arc<AtomicU32>,
+    /// Blocked waits, by the objects they wait for.
+    waits: WaitQueues,
+    /// Bumped after every byte-range unlock; blocked lock requests wait on it.
+    unlocks: Arc<AtomicU32>,
     /// Byte-range locks held through file objects.
     pub(crate) locks: Vec<crate::files::ByteLock>,
 }
@@ -75,15 +78,25 @@ impl<P: Platform> Nt<P> {
             threads: BTreeMap::new(),
             next_thread_id: thread::MAIN_THREAD_ID,
             setup: ThreadSetup::default(),
-            generation: Arc::new(AtomicU32::new(0)),
+            waits: WaitQueues::default(),
+            unlocks: Arc::new(AtomicU32::new(0)),
             locks: Vec::new(),
         }
     }
 
-    /// Wake every waiter to recheck its objects.
-    pub(crate) fn signal(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
-        self.platform.wake(&self.generation, u32::MAX);
+    /// Satisfy the waits a change to `object` allows, and wake only their threads.
+    fn signal(&mut self, object: &Object) {
+        let threads = &self.threads;
+        let alive = |id: u64| threads.values().any(|t| t.id == id);
+        for waiter in self.waits.satisfy(object, &alive) {
+            self.platform.wake(&waiter.done, 1);
+        }
+    }
+
+    /// Wake every blocked byte-range lock request to try again.
+    pub(crate) fn signal_unlock(&self) {
+        self.unlocks.fetch_add(1, Ordering::Release);
+        self.platform.wake(&self.unlocks, u32::MAX);
     }
 
     /// The calling thread's id, or 0 outside any known thread.
@@ -145,7 +158,7 @@ impl<P: Platform> Nt<P> {
         let event = self.event(f.arg(0))?;
         let previous = event.signaled.swap(signaled, Ordering::Relaxed);
         if signaled {
-            self.signal();
+            self.signal(&Object::Event(event));
         }
         guest::write_optional(self.platform, f.arg(1), i32::from(previous))
     }
@@ -175,7 +188,7 @@ impl<P: Platform> Nt<P> {
         let recursion = mutant.recursion.fetch_sub(1, Ordering::Relaxed);
         if recursion == 1 {
             mutant.owner.store(0, Ordering::Relaxed);
-            self.signal();
+            self.signal(&Object::Mutant(mutant));
         }
         guest::write_optional(self.platform, f.arg(1), 1 - recursion as i32)
     }
@@ -207,7 +220,7 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_SEMAPHORE_LIMIT_EXCEEDED);
         }
         semaphore.count.store(count + release, Ordering::Relaxed);
-        self.signal();
+        self.signal(&Object::Semaphore(semaphore));
         guest::write_optional(self.platform, f.arg(2), count)
     }
 
@@ -286,7 +299,12 @@ impl<P: Platform> Nt<P> {
             self.platform.exit(status);
         }
         thread.end(self.platform, &mut self.vm, status);
-        self.signal();
+        let id = thread.id;
+        self.signal(&Object::Thread(thread));
+        // The mutants it still held are abandoned.
+        for mutant in self.waits.mutants_of(id) {
+            self.signal(&mutant);
+        }
         f.end_thread();
         STATUS_SUCCESS
     }
@@ -668,13 +686,13 @@ impl<P: Platform> Nt<P> {
 pub struct Shared<P: Platform + 'static> {
     platform: &'static P,
     nt: Lock<Nt<P>>,
-    /// The process state's wait generation (see `Nt::signal`).
-    generation: Arc<AtomicU32>,
+    /// The process state's unlock count (see `Nt::signal_unlock`).
+    unlocks: Arc<AtomicU32>,
 }
 
 impl<P: Platform> Shared<P> {
     pub fn new(platform: &'static P, nt: Nt<P>) -> Self {
-        Self { platform, generation: nt.generation.clone(), nt: Lock::new(nt) }
+        Self { platform, unlocks: nt.unlocks.clone(), nt: Lock::new(nt) }
     }
 
     fn not_implemented(&self, what: core::fmt::Arguments<'_>) -> NTSTATUS {
@@ -726,19 +744,33 @@ impl<P: Platform> Shared<P> {
             Ok(d) => d,
             Err(status) => return status,
         };
-        loop {
-            let seen = {
-                let nt = self.nt.lock(self.platform);
-                if let Some(status) = nt.try_wait(&objects, all) {
-                    return status;
-                }
-                // Read under the lock: any later change bumps it before waking.
-                self.generation.load(Ordering::Acquire)
-            };
-            let Some(remaining) = self.remaining(deadline) else {
+        let waiter = {
+            let mut nt = self.nt.lock(self.platform);
+            if let Some(status) = nt.try_wait(&objects, all) {
+                return status;
+            }
+            if self.remaining(deadline).is_none() {
                 return STATUS_TIMEOUT;
-            };
-            self.platform.wait(&self.generation, seen, remaining);
+            }
+            let thread = nt.current_id();
+            nt.waits.add(objects, all, thread)
+        };
+        loop {
+            // Whoever satisfied the wait already took the objects for this thread.
+            if let Some(status) = waiter.status() {
+                return status;
+            }
+            if let Some(remaining) = self.remaining(deadline) {
+                self.platform.wait(&waiter.done, 0, remaining);
+                continue;
+            }
+            let mut nt = self.nt.lock(self.platform);
+            // A signal may have satisfied the wait since the check above; its objects
+            // must not be lost to a timeout.
+            return waiter.status().unwrap_or_else(|| {
+                nt.waits.remove(&waiter);
+                STATUS_TIMEOUT
+            });
         }
     }
 
@@ -790,9 +822,9 @@ impl<P: Platform> Shared<P> {
                     result => return status(result),
                 }
                 // Read under the lock: an unlock bumps it before waking.
-                self.generation.load(Ordering::Acquire)
+                self.unlocks.load(Ordering::Acquire)
             };
-            self.platform.wait(&self.generation, seen, None);
+            self.platform.wait(&self.unlocks, seen, None);
         }
     }
 

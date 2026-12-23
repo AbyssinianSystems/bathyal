@@ -227,7 +227,7 @@ impl<P: Platform> Nt<P> {
         let index = self.locks.iter().position(|l| mine(&l) && l.exclusive).or_else(|| self.locks.iter().position(|l| mine(&l)));
         let Some(index) = index else { return Err(STATUS_RANGE_NOT_LOCKED) };
         self.locks.remove(index);
-        self.signal();
+        self.signal_unlock();
         crate::syscalls::complete_ok(self.platform, iosb)?;
         Ok(())
     }
@@ -238,7 +238,7 @@ impl<P: Platform> Nt<P> {
         let before = self.locks.len();
         self.locks.retain(|l| l.owner != owner);
         if self.locks.len() != before {
-            self.signal();
+            self.signal_unlock();
         }
     }
 

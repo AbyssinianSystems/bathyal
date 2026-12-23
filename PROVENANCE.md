@@ -48,6 +48,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Window creation and destruction messages and their order, the `WS_EX_WINDOWEDGE` added for a framed window, duplicate class error 1410, class atoms from 0xC000, the `Button` class name, synchronous `BN_CLICKED` from `BM_CLICK` and from a posted click, no `WM_PARENTNOTIFY` for a posted button press | guest/user32 | Observed on Windows 11 via tests/programs/window_basic.c, as 64-bit and 32-bit builds; message and API contracts from Microsoft documentation |
 | `TranslateMessage` results (nonzero for every key message), `WM_CHAR` and `WM_SYSCHAR` values and lParam for unshifted US keys, no character for F1, arrows or Shift, and the `WM_DWMNCRENDERINGCHANGED` posted to a new top-level window | guest/user32 | Observed on Windows 11 via tests/programs/window_keys.c, as 64-bit and 32-bit builds |
 | `FillRect` excluding the right and bottom edges, `SetPixel` returning the color set and `CLR_INVALID` outside, `GetPixel` results, zeroed DIB section pixels stored as 0x00RRGGBB, `SelectObject` returning the stock bitmap, `DeleteObject` and `DeleteDC` results | guest/gdi32, guest/user32 | Observed on Windows 11 via tests/programs/gdi_dib.c, as 64-bit and 32-bit builds; the 10,000 GDI object quota from Microsoft documentation ("GDI Objects") |
+| `WM_SHOWWINDOW` from `ShowWindow`, `WM_PAINT` from `UpdateWindow` with the whole client area in rcPaint, `SendInput` returning the events inserted, and a real button press on a child sending its parent `WM_PARENTNOTIFY` with the point in the parent's client coordinates before the button's `WM_COMMAND` | guest/user32 | Observed on Windows 11 via tests/programs/window_visible.c, as 64-bit and 32-bit builds |
 | msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it; `ERROR_INVALID_USER_BUFFER` (1784) for the data of a file write; the last error surviving printf | nt/src/guest.rs, nt/src/syscalls.rs, guest/ntdll, guest/msvcrt | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes) and the Windows 11 capture of tests/programs/bad_pointers.c (64-bit and .32). `STATUS_INVALID_USER_BUFFER` as the NT status behind 1784 is inferred: kernel32 maps it to that code, and the capture shows only the Win32 code |
@@ -92,32 +93,40 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `runner/src/main.rs` | Original |
 | `scripts/build-tests.sh` | Original |
 | `scripts/diff-run.sh` | Original |
+| `scripts/test-inputs.sh` | Original |
 | `tests/expected/hello.exitcode` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
+| `tests/expected/hello.meta` | Written with the capture of tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello.stdout` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/programs/hello.c` | Original |
 | `nt/src/loader_tests.rs` | Original |
 | `nt/src/test_support.rs` | Original |
 | `tests/expected/errors.exitcode` | Captured on Windows 11 from tests/programs/errors.c (scripts/diff-run.sh --capture) |
+| `tests/expected/errors.meta` | Written with the capture of tests/programs/errors.c (scripts/diff-run.sh --capture) |
 | `tests/expected/errors.stdout` | Captured on Windows 11 from tests/programs/errors.c (scripts/diff-run.sh --capture) |
 | `tests/expected/exit_code.exitcode` | Captured on Windows 11 from tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
+| `tests/expected/exit_code.meta` | Written with the capture of tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
 | `tests/expected/exit_code.stdout` | Captured on Windows 11 from tests/programs/exit_code.c (scripts/diff-run.sh --capture) |
 | `tests/programs/errors.c` | Original |
 | `tests/programs/exit_code.c` | Original |
 | `tests/programs/hello_crt.c` | Original |
 | `tests/expected/hello_crt.exitcode` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
+| `tests/expected/hello_crt.meta` | Written with the capture of tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello_crt.stdout` | Captured on Windows 11 from tests/programs/hello_crt.c (scripts/diff-run.sh --capture) |
 | `guest/mem.rs` | Original |
 | `guest/msvcrt/Cargo.toml` | Original |
 | `guest/msvcrt/src/lib.rs` | Original |
 | `guest/rt.rs` | Original |
 | `tests/expected/critsec.exitcode` | Captured on Windows 11 from tests/programs/critsec.c (scripts/diff-run.sh --capture) |
+| `tests/expected/critsec.meta` | Written with the capture of tests/programs/critsec.c (scripts/diff-run.sh --capture) |
 | `tests/expected/critsec.stdout` | Captured on Windows 11 from tests/programs/critsec.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_basic.exitcode` | Captured on Windows 11 from tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_basic.meta` | Written with the capture of tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_basic.stdout` | Captured on Windows 11 from tests/programs/crt_basic.c (scripts/diff-run.sh --capture) |
 | `tests/programs/critsec.c` | Original |
 | `tests/programs/crt_basic.c` | Original |
 | `nt/src/vm.rs` | Original |
 | `tests/expected/vmem.exitcode` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
+| `tests/expected/vmem.meta` | Written with the capture of tests/programs/vmem.c (scripts/diff-run.sh --capture) |
 | `tests/expected/vmem.stdout` | Captured on Windows 11 from tests/programs/vmem.c (scripts/diff-run.sh --capture) |
 | `tests/programs/vmem.c` | Original |
 | `guest/kernel32/build.rs` | Original |
@@ -127,16 +136,21 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/ntdll/src/seh.rs` | Original |
 | `nt/src/exception.rs` | Original |
 | `tests/expected/seh_frame.exitcode` | Captured on Windows 11 from tests/programs/seh_frame.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_frame.meta` | Written with the capture of tests/programs/seh_frame.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_frame.stdout` | Captured on Windows 11 from tests/programs/seh_frame.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_unhandled.exitcode` | Captured on Windows 11 from tests/programs/seh_unhandled.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_unhandled.meta` | Written with the capture of tests/programs/seh_unhandled.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_unhandled.stdout` | Captured on Windows 11 from tests/programs/seh_unhandled.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_vectored.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
+| `tests/expected/seh_vectored.meta` | Written with the capture of tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/expected/seh_vectored.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c (scripts/diff-run.sh --capture) |
 | `tests/programs/seh_common.h` | Original |
 | `tests/programs/seh_context.c` | Original |
 | `tests/expected/seh_context.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
+| `tests/expected/seh_context.meta` | Written with the capture of tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
 | `tests/expected/seh_context.stdout` | Captured on Windows 11 from tests/programs/seh_context.c (scripts/diff-run.sh --capture seh_context) |
 | `tests/expected/seh_context.32.exitcode` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
+| `tests/expected/seh_context.32.meta` | Written with the capture of tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
 | `tests/expected/seh_context.32.stdout` | Captured on Windows 11 from tests/programs/seh_context.c built for i686 (scripts/diff-run.sh --capture seh_context.32) |
 | `tests/programs/seh_frame.c` | Original |
 | `tests/programs/seh_unhandled.c` | Original |
@@ -146,15 +160,22 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/ntdll/src/thread.rs` | Original |
 | `tests/programs/threads.c` | Original |
 | `tests/expected/threads.exitcode` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
+| `tests/expected/threads.meta` | Written with the capture of tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `nt/src/objects.rs` | Original |
+| `nt/src/waits.rs` | Original |
 | `tests/programs/sync.c` | Original |
+| `tests/programs/waiters.c` | Original |
+| `tests/expected/waiters.exitcode` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
+| `tests/expected/waiters.stdout` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.exitcode` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
+| `tests/expected/sync.meta` | Written with the capture of tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sync.stdout` | Captured on Windows 11 from tests/programs/sync.c (scripts/diff-run.sh --capture) |
 | `nt/src/files.rs` | Original |
 | `guest/kernel32/src/files.rs` | Original |
 | `tests/programs/files.c` | Original |
 | `tests/expected/files.exitcode` | Captured on Windows 11 from tests/programs/files.c (scripts/diff-run.sh --capture) |
+| `tests/expected/files.meta` | Written with the capture of tests/programs/files.c (scripts/diff-run.sh --capture) |
 | `tests/expected/files.stdout` | Captured on Windows 11 from tests/programs/files.c (scripts/diff-run.sh --capture) |
 | `nt/src/system.rs` | Original |
 | `guest/ntdll/src/heap.rs` | Original |
@@ -172,18 +193,23 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/sqlite.c` | Original (it includes SQLite's `shell.c`; see Third-party code) |
 | `tests/programs/sqlite.stdin` | Original |
 | `tests/expected/sqlite.exitcode` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
+| `tests/expected/sqlite.meta` | Written with the capture of tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
 | `tests/expected/sqlite.stdout` | Captured on Windows 11 from tests/programs/sqlite.c (scripts/diff-run.sh --capture) |
 | `tests/programs/locks.c` | Original |
 | `tests/expected/locks.exitcode` | Captured on Windows 11 from tests/programs/locks.c (scripts/diff-run.sh --capture) |
+| `tests/expected/locks.meta` | Written with the capture of tests/programs/locks.c (scripts/diff-run.sh --capture) |
 | `tests/expected/locks.stdout` | Captured on Windows 11 from tests/programs/locks.c (scripts/diff-run.sh --capture) |
 | `tests/programs/crt_threads.c` | Original |
 | `tests/expected/crt_threads.exitcode` | Captured on Windows 11 from tests/programs/crt_threads.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_threads.meta` | Written with the capture of tests/programs/crt_threads.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_threads.stdout` | Captured on Windows 11 from tests/programs/crt_threads.c (scripts/diff-run.sh --capture) |
 | `tests/programs/crt_printf.c` | Original |
 | `tests/expected/crt_printf.exitcode` | Captured on Windows 11 from tests/programs/crt_printf.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_printf.meta` | Written with the capture of tests/programs/crt_printf.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_printf.stdout` | Captured on Windows 11 from tests/programs/crt_printf.c (scripts/diff-run.sh --capture) |
 | `tests/programs/crt_stat.c` | Original |
 | `tests/expected/crt_stat.exitcode` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
+| `tests/expected/crt_stat.meta` | Written with the capture of tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
 | `tests/expected/crt_stat.stdout` | Captured on Windows 11 from tests/programs/crt_stat.c (scripts/diff-run.sh --capture) |
 | `docs/wow64.md` | Original |
 | `guest/ntdll/src/wow64.rs` | Original |
@@ -194,40 +220,60 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `nt/src/wow64_stub.rs` | Original |
 | `guest/kernel32/forwards-x86.def` | Original |
 | `tests/expected/hello.32.exitcode` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
+| `tests/expected/hello.32.meta` | Written with the capture of tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
 | `tests/expected/hello.32.stdout` | Captured on Windows 11 from tests/programs/hello.c built for i686 (scripts/diff-run.sh --capture hello.32) |
 | `tests/expected/hello_crt.32.exitcode` | Captured on Windows 11 from tests/programs/hello_crt.c built for i686 (scripts/diff-run.sh --capture hello_crt.32) |
+| `tests/expected/hello_crt.32.meta` | Written with the capture of tests/programs/hello_crt.c built for i686 (scripts/diff-run.sh --capture hello_crt.32) |
 | `tests/expected/hello_crt.32.stdout` | Captured on Windows 11 from tests/programs/hello_crt.c built for i686 (scripts/diff-run.sh --capture hello_crt.32) |
 | `tests/expected/critsec.32.exitcode` | Captured on Windows 11 from tests/programs/critsec.c built for i686 (scripts/diff-run.sh --capture critsec.32) |
+| `tests/expected/critsec.32.meta` | Written with the capture of tests/programs/critsec.c built for i686 (scripts/diff-run.sh --capture critsec.32) |
 | `tests/expected/critsec.32.stdout` | Captured on Windows 11 from tests/programs/critsec.c built for i686 (scripts/diff-run.sh --capture critsec.32) |
 | `tests/expected/crt_basic.32.exitcode` | Captured on Windows 11 from tests/programs/crt_basic.c built for i686 (scripts/diff-run.sh --capture crt_basic.32) |
+| `tests/expected/crt_basic.32.meta` | Written with the capture of tests/programs/crt_basic.c built for i686 (scripts/diff-run.sh --capture crt_basic.32) |
 | `tests/expected/crt_basic.32.stdout` | Captured on Windows 11 from tests/programs/crt_basic.c built for i686 (scripts/diff-run.sh --capture crt_basic.32) |
 | `tests/expected/crt_printf.32.exitcode` | Captured on Windows 11 from tests/programs/crt_printf.c built for i686 (scripts/diff-run.sh --capture crt_printf.32) |
+| `tests/expected/crt_printf.32.meta` | Written with the capture of tests/programs/crt_printf.c built for i686 (scripts/diff-run.sh --capture crt_printf.32) |
 | `tests/expected/crt_printf.32.stdout` | Captured on Windows 11 from tests/programs/crt_printf.c built for i686 (scripts/diff-run.sh --capture crt_printf.32) |
 | `tests/expected/crt_stat.32.exitcode` | Captured on Windows 11 from tests/programs/crt_stat.c built for i686 (scripts/diff-run.sh --capture crt_stat.32) |
+| `tests/expected/crt_stat.32.meta` | Written with the capture of tests/programs/crt_stat.c built for i686 (scripts/diff-run.sh --capture crt_stat.32) |
 | `tests/expected/crt_stat.32.stdout` | Captured on Windows 11 from tests/programs/crt_stat.c built for i686 (scripts/diff-run.sh --capture crt_stat.32) |
 | `tests/expected/crt_threads.32.exitcode` | Captured on Windows 11 from tests/programs/crt_threads.c built for i686 (scripts/diff-run.sh --capture crt_threads.32) |
+| `tests/expected/crt_threads.32.meta` | Written with the capture of tests/programs/crt_threads.c built for i686 (scripts/diff-run.sh --capture crt_threads.32) |
 | `tests/expected/crt_threads.32.stdout` | Captured on Windows 11 from tests/programs/crt_threads.c built for i686 (scripts/diff-run.sh --capture crt_threads.32) |
 | `tests/expected/errors.32.exitcode` | Captured on Windows 11 from tests/programs/errors.c built for i686 (scripts/diff-run.sh --capture errors.32) |
+| `tests/expected/errors.32.meta` | Written with the capture of tests/programs/errors.c built for i686 (scripts/diff-run.sh --capture errors.32) |
 | `tests/expected/errors.32.stdout` | Captured on Windows 11 from tests/programs/errors.c built for i686 (scripts/diff-run.sh --capture errors.32) |
 | `tests/expected/exit_code.32.exitcode` | Captured on Windows 11 from tests/programs/exit_code.c built for i686 (scripts/diff-run.sh --capture exit_code.32) |
+| `tests/expected/exit_code.32.meta` | Written with the capture of tests/programs/exit_code.c built for i686 (scripts/diff-run.sh --capture exit_code.32) |
 | `tests/expected/exit_code.32.stdout` | Captured on Windows 11 from tests/programs/exit_code.c built for i686 (scripts/diff-run.sh --capture exit_code.32) |
 | `tests/expected/files.32.exitcode` | Captured on Windows 11 from tests/programs/files.c built for i686 (scripts/diff-run.sh --capture files.32) |
+| `tests/expected/files.32.meta` | Written with the capture of tests/programs/files.c built for i686 (scripts/diff-run.sh --capture files.32) |
 | `tests/expected/files.32.stdout` | Captured on Windows 11 from tests/programs/files.c built for i686 (scripts/diff-run.sh --capture files.32) |
 | `tests/expected/locks.32.exitcode` | Captured on Windows 11 from tests/programs/locks.c built for i686 (scripts/diff-run.sh --capture locks.32) |
+| `tests/expected/locks.32.meta` | Written with the capture of tests/programs/locks.c built for i686 (scripts/diff-run.sh --capture locks.32) |
 | `tests/expected/locks.32.stdout` | Captured on Windows 11 from tests/programs/locks.c built for i686 (scripts/diff-run.sh --capture locks.32) |
 | `tests/expected/seh_frame.32.exitcode` | Captured on Windows 11 from tests/programs/seh_frame.c built for i686 (scripts/diff-run.sh --capture seh_frame.32) |
+| `tests/expected/seh_frame.32.meta` | Written with the capture of tests/programs/seh_frame.c built for i686 (scripts/diff-run.sh --capture seh_frame.32) |
 | `tests/expected/seh_frame.32.stdout` | Captured on Windows 11 from tests/programs/seh_frame.c built for i686 (scripts/diff-run.sh --capture seh_frame.32) |
 | `tests/expected/seh_unhandled.32.exitcode` | Captured on Windows 11 from tests/programs/seh_unhandled.c built for i686 (scripts/diff-run.sh --capture seh_unhandled.32) |
+| `tests/expected/seh_unhandled.32.meta` | Written with the capture of tests/programs/seh_unhandled.c built for i686 (scripts/diff-run.sh --capture seh_unhandled.32) |
 | `tests/expected/seh_unhandled.32.stdout` | Captured on Windows 11 from tests/programs/seh_unhandled.c built for i686 (scripts/diff-run.sh --capture seh_unhandled.32) |
 | `tests/expected/seh_vectored.32.exitcode` | Captured on Windows 11 from tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
+| `tests/expected/seh_vectored.32.meta` | Written with the capture of tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
 | `tests/expected/seh_vectored.32.stdout` | Captured on Windows 11 from tests/programs/seh_vectored.c built for i686 (scripts/diff-run.sh --capture seh_vectored.32) |
 | `tests/expected/sync.32.exitcode` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
+| `tests/expected/sync.32.meta` | Written with the capture of tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
 | `tests/expected/sync.32.stdout` | Captured on Windows 11 from tests/programs/sync.c built for i686 (scripts/diff-run.sh --capture sync.32) |
+| `tests/expected/waiters.32.exitcode` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
+| `tests/expected/waiters.32.stdout` | Captured on Windows 11 from tests/programs/waiters.c built for i686 (scripts/diff-run.sh --capture waiters.32) |
 | `tests/expected/threads.32.exitcode` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
+| `tests/expected/threads.32.meta` | Written with the capture of tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
 | `tests/expected/threads.32.stdout` | Captured on Windows 11 from tests/programs/threads.c built for i686 (scripts/diff-run.sh --capture threads.32) |
 | `tests/expected/vmem.32.exitcode` | Captured on Windows 11 from tests/programs/vmem.c built for i686 (scripts/diff-run.sh --capture vmem.32) |
+| `tests/expected/vmem.32.meta` | Written with the capture of tests/programs/vmem.c built for i686 (scripts/diff-run.sh --capture vmem.32) |
 | `tests/expected/vmem.32.stdout` | Captured on Windows 11 from tests/programs/vmem.c built for i686 (scripts/diff-run.sh --capture vmem.32) |
 | `tests/expected/sqlite.32.exitcode` | Captured on Windows 11 from tests/programs/sqlite.c built for i686 (scripts/diff-run.sh --capture sqlite.32) |
+| `tests/expected/sqlite.32.meta` | Written with the capture of tests/programs/sqlite.c built for i686 (scripts/diff-run.sh --capture sqlite.32) |
 | `tests/expected/sqlite.32.stdout` | Captured on Windows 11 from tests/programs/sqlite.c built for i686 (scripts/diff-run.sh --capture sqlite.32) |
 | `docs/adr/ADR-001-record-architecture-decisions.md` | Original |
 | `docs/adr/ADR-002-platform-trait-boundary.md` | Original |
@@ -249,14 +295,17 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-016-window-state-in-guest-user32.md` | Original |
 | `docs/adr/ADR-017-guest-dll-exception.md` | Original |
 | `docs/adr/ADR-018-gpl3-compatible-sources-and-checked-provenance.md` | Original |
+| `docs/adr/ADR-022-waits-queue-on-their-objects.md` | Original |
 | `LICENSES/AdditionRef-Bathyal-guest-exception.txt` | Original (a GPL-3.0 section 7 additional permission written for Bathyal) |
 | `guest/user32/Cargo.toml` | Original |
 | `guest/user32/src/lib.rs` | Original |
 | `guest/user32/src/button.rs` | Original |
 | `tests/programs/window_basic.c` | Original |
 | `tests/expected/window_basic.exitcode` | Captured on Windows 11 from tests/programs/window_basic.c (scripts/diff-run.sh --capture window_basic) |
+| `tests/expected/window_basic.meta` | Written with the capture of tests/programs/window_basic.c (scripts/diff-run.sh --capture window_basic) |
 | `tests/expected/window_basic.stdout` | Captured on Windows 11 from tests/programs/window_basic.c (scripts/diff-run.sh --capture window_basic) |
 | `tests/expected/window_basic.32.exitcode` | Captured on Windows 11 from tests/programs/window_basic.c built for i686 (scripts/diff-run.sh --capture window_basic.32) |
+| `tests/expected/window_basic.32.meta` | Written with the capture of tests/programs/window_basic.c built for i686 (scripts/diff-run.sh --capture window_basic.32) |
 | `tests/expected/window_basic.32.stdout` | Captured on Windows 11 from tests/programs/window_basic.c built for i686 (scripts/diff-run.sh --capture window_basic.32) |
 | `.github/dependabot.yml` | Original |
 | `SECURITY.md` | Original |
@@ -271,8 +320,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/bad_pointers.c` | Original |
 | `tests/programs/window_keys.c` | Original |
 | `tests/expected/window_keys.exitcode` | Captured on Windows 11 from tests/programs/window_keys.c (scripts/diff-run.sh --capture window_keys) |
+| `tests/expected/window_keys.meta` | Written with the capture of tests/programs/window_keys.c (scripts/diff-run.sh --capture window_keys) |
 | `tests/expected/window_keys.stdout` | Captured on Windows 11 from tests/programs/window_keys.c (scripts/diff-run.sh --capture window_keys) |
 | `tests/expected/window_keys.32.exitcode` | Captured on Windows 11 from tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |
+| `tests/expected/window_keys.32.meta` | Written with the capture of tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |
 | `tests/expected/window_keys.32.stdout` | Captured on Windows 11 from tests/programs/window_keys.c built for i686 (scripts/diff-run.sh --capture window_keys.32) |
 | `scripts/check-licensing.sh` | Original |
 | `deny.toml` | Original |
@@ -292,13 +343,20 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/vmem_wrap.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
 | `tests/expected/vmem_wrap.32.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
 | `tests/expected/vmem_wrap.32.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/expected/vmem_wrap.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
 | `tests/programs/gdi_dib.c` | Original |
 | `tests/expected/gdi_dib.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
+| `tests/expected/gdi_dib.meta` | Written with the capture of tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
 | `tests/expected/gdi_dib.stdout` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
 | `tests/expected/gdi_dib.32.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c built for i686 (scripts/diff-run.sh --capture gdi_dib.32) |
+| `tests/expected/gdi_dib.32.meta` | Written with the capture of tests/programs/gdi_dib.c built for i686 (scripts/diff-run.sh --capture gdi_dib.32) |
 | `tests/expected/gdi_dib.32.stdout` | Captured on Windows 11 from tests/programs/gdi_dib.c built for i686 (scripts/diff-run.sh --capture gdi_dib.32) |
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
-| `tests/expected/vmem_wrap.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
-| `tests/expected/vmem_wrap.32.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/programs/window_visible.c` | Original |
+| `tests/expected/window_visible.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
+| `tests/expected/window_visible.stdout` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
+| `tests/expected/window_visible.32.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
+| `tests/expected/window_visible.32.stdout` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
