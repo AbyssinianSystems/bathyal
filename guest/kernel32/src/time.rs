@@ -7,15 +7,17 @@
 //! Algorithms").
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FALSE, FILETIME, NTSTATUS, SYSTEMTIME, TRUE};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FALSE, FILETIME, SYSTEMTIME, TRUE};
 
-use crate::{set_last_error, succeeded};
+use crate::abi::PERFORMANCE_FREQUENCY;
+use crate::set_last_error;
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
 #[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
-    fn NtQuerySystemTime(time: *mut i64) -> NTSTATUS;
-    fn NtQueryPerformanceCounter(counter: *mut i64, frequency: *mut i64) -> NTSTATUS;
+    // Bathyal-private: clock reads that need no system call (ADR-021).
+    fn BathyalSystemTime() -> i64;
+    fn BathyalPerformanceCounter() -> i64;
 }
 
 const TICKS_PER_DAY: u64 = 864_000_000_000;
@@ -23,10 +25,8 @@ const TICKS_PER_DAY: u64 = 864_000_000_000;
 const DAYS_TO_1601: i64 = 584_694;
 
 fn now() -> u64 {
-    let mut time = 0;
-    // SAFETY: valid out pointer.
-    unsafe { NtQuerySystemTime(&mut time) };
-    time as u64
+    // SAFETY: no preconditions.
+    unsafe { BathyalSystemTime() as u64 }
 }
 
 fn filetime(ticks: u64) -> FILETIME {
@@ -132,25 +132,25 @@ pub unsafe extern "system" fn SystemTimeToFileTime(time: *const SYSTEMTIME, out:
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn QueryPerformanceCounter(counter: *mut i64) -> BOOL {
     // SAFETY: caller contract.
-    if succeeded(unsafe { NtQueryPerformanceCounter(counter, core::ptr::null_mut()) }) { TRUE } else { FALSE }
+    unsafe { *counter = BathyalPerformanceCounter() };
+    TRUE
 }
 
 /// # Safety
 /// `frequency` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn QueryPerformanceFrequency(frequency: *mut i64) -> BOOL {
-    let mut counter = 0;
     // SAFETY: caller contract.
-    if succeeded(unsafe { NtQueryPerformanceCounter(&mut counter, frequency) }) { TRUE } else { FALSE }
+    unsafe { *frequency = PERFORMANCE_FREQUENCY as i64 };
+    TRUE
 }
 
 /// Milliseconds since an arbitrary start, from the performance counter.
 #[unsafe(no_mangle)]
 pub extern "system" fn GetTickCount64() -> u64 {
-    let (mut counter, mut frequency) = (0i64, 0i64);
-    // SAFETY: valid out pointers.
-    unsafe { NtQueryPerformanceCounter(&mut counter, &mut frequency) };
-    if frequency <= 0 { 0 } else { counter as u64 / (frequency as u64 / 1000) }
+    // SAFETY: no preconditions.
+    let counter = unsafe { BathyalPerformanceCounter() };
+    counter as u64 / (PERFORMANCE_FREQUENCY / 1000)
 }
 
 #[unsafe(no_mangle)]
