@@ -149,37 +149,6 @@ core::arch::global_asm!(".globl _Unwind_Resume", "_Unwind_Resume:", "ud2");
 #[cfg(target_arch = "x86")]
 core::arch::global_asm!(".globl __Unwind_Resume", "__Unwind_Resume:", "ud2");
 
-// Precompiled `core` calls strlen, which would otherwise import msvcrt.dll.
-#[cfg(target_arch = "x86_64")]
-core::arch::global_asm!(
-    ".globl strlen",
-    "strlen:",
-    "mov rax, rcx",
-    "2:",
-    "cmp byte ptr [rax], 0",
-    "je 3f",
-    "inc rax",
-    "jmp 2b",
-    "3:",
-    "sub rax, rcx",
-    "ret",
-);
-#[cfg(target_arch = "x86")]
-core::arch::global_asm!(
-    ".globl _strlen",
-    "_strlen:",
-    "mov ecx, [esp + 4]",
-    "mov eax, ecx",
-    "2:",
-    "cmp byte ptr [eax], 0",
-    "je 3f",
-    "inc eax",
-    "jmp 2b",
-    "3:",
-    "sub eax, ecx",
-    "ret",
-);
-
 // ---- state ----
 
 struct Class {
@@ -432,7 +401,7 @@ impl State {
             atom,
             name: "Button".encode_utf16().collect(),
             style: 0,
-            proc: button::wndproc as usize,
+            proc: button::wndproc as *const () as usize,
             cls_extra: 0,
             wnd_extra: 0,
             instance: 0,

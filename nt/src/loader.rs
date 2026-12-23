@@ -553,7 +553,7 @@ impl<'a, P: Platform> Loader<'a, P> {
         for s in &pe.sections {
             let start = s.VirtualAddress as usize;
             let len = align_up((unsafe { s.Misc.VirtualSize } as usize).max(s.SizeOfRawData as usize), page);
-            if len == 0 || start % page != 0 || start + len > m.size {
+            if len == 0 || !start.is_multiple_of(page) || start + len > m.size {
                 continue;
             }
             let c = s.Characteristics;

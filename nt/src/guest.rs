@@ -49,7 +49,7 @@ pub fn write_bytes<P: Platform + ?Sized>(platform: &P, addr: u64, bytes: &[u8]) 
 /// `count` UTF-16 units at `addr`.
 pub fn read_u16s<P: Platform + ?Sized>(platform: &P, addr: u64, count: usize) -> Result<Vec<u16>, NTSTATUS> {
     let bytes = read_bytes(platform, addr, count * 2)?;
-    Ok(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+    Ok(bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect())
 }
 
 /// Write `value` at `addr` if `addr` is not null: optional out parameters.

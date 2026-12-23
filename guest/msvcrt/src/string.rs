@@ -6,7 +6,7 @@
 //! Byte loops read through read_volatile so LLVM cannot turn them into calls to the
 //! very functions being defined.
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 use core::ptr::{self, read_volatile};
 
 use crate::heap;
@@ -75,7 +75,7 @@ pub unsafe extern "C" fn memchr(s: *const c_void, c: i32, n: usize) -> *mut c_vo
 /// # Safety
 /// `s` must be a NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn strlen(s: *const u8) -> usize {
+pub unsafe extern "C" fn strlen(s: *const c_char) -> usize {
     let mut n = 0;
     // SAFETY: caller contract.
     while unsafe { read_volatile(s.add(n)) } != 0 {
@@ -260,7 +260,7 @@ pub unsafe extern "C" fn strpbrk(s: *const u8, accept: *const u8) -> *mut u8 {
 pub unsafe extern "C" fn strstr(haystack: *const u8, needle: *const u8) -> *mut u8 {
     // SAFETY: caller contract.
     unsafe {
-        let n = strlen(needle);
+        let n = strlen(needle.cast());
         if n == 0 {
             return haystack.cast_mut();
         }
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn _strdup(s: *const u8) -> *mut u8 {
     }
     // SAFETY: caller contract; the copy has room for the string and its NUL.
     unsafe {
-        let n = strlen(s) + 1;
+        let n = strlen(s.cast()) + 1;
         let copy = heap::alloc(n, false).cast::<u8>();
         if !copy.is_null() {
             ptr::copy_nonoverlapping(s, copy, n);
@@ -395,8 +395,7 @@ unsafe fn parse_integer(s: *const u8, base: i32) -> Option<(bool, u64, bool, *co
         }
         let start = p;
         let (mut value, mut overflow) = (0u64, false);
-        loop {
-            let Some(d) = (*p as char).to_digit(36).map(u64::from).filter(|&d| d < base) else { break };
+        while let Some(d) = (*p as char).to_digit(36).map(u64::from).filter(|&d| d < base) {
             match value.checked_mul(base).and_then(|v| v.checked_add(d)) {
                 Some(v) => value = v,
                 None => {

@@ -787,7 +787,7 @@ impl<P: Platform> Shared<P> {
             return STATUS_INVALID_PARAMETER;
         }
         let list = match guest::read_bytes(self.platform, handles, count * 8) {
-            Ok(bytes) => bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes"))).collect::<Vec<u64>>(),
+            Ok(bytes) => bytes.as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c)).collect::<Vec<u64>>(),
             Err(status) => return status,
         };
         self.wait(&list, wait_type == 0, timeout)

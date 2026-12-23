@@ -501,7 +501,7 @@ pub unsafe fn format(out: &mut dyn Sink, format: *const u8, args: *const u8) {
                     if conv == b'S' || wide {
                         let s = if ptr == 0 { c"(null)".as_ptr().cast::<u8>() } else { core::ptr::null() };
                         if ptr == 0 {
-                            let n = crate::string::strlen(s).min(limit);
+                            let n = crate::string::strlen(s.cast()).min(limit);
                             emit(out, &spec, b"", core::slice::from_raw_parts(s, n), false);
                         } else {
                             // Narrow a UTF-16 string, ASCII only, in pieces.
