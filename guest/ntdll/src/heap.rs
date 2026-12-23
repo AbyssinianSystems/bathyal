@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! The process heap: RtlAllocateHeap, RtlFreeHeap, RtlReAllocateHeap, RtlSizeHeap.
 //!
 //! Original. Not the Windows heap's design, only its documented behavior. Blocks

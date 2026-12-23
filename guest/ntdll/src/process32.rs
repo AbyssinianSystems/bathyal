@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! The 32-bit PEB and process parameters of a 32-bit process.
 //!
 //! Original. Under WoW64 the host builds the 64-bit PEB; the 32-bit one is built

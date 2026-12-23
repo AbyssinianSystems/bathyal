@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MinGW-w64 packages, pinned for Ubuntu 24.04 (noble). CI installs exactly these,
+# and scripts/build-tests.sh warns when the local install differs, because test
+# programs built with another compiler or CRT can print differently from the
+# Windows capture. Change these only together with a WSL reinstall and recapture
+# check. Versions: https://launchpad.net/ubuntu/noble/+source/gcc-mingw-w64
+gcc-mingw-w64-x86-64=13.2.0-6ubuntu1+26.1
+gcc-mingw-w64-i686=13.2.0-6ubuntu1+26.1
+mingw-w64-x86-64-dev=11.0.1-3build1
+mingw-w64-i686-dev=11.0.1-3build1

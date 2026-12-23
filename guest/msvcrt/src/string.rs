@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Memory, strings, character classes and number conversion, in the "C" locale.
 //!
 //! Original, from the C standard and Microsoft's C runtime documentation. Character

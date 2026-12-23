@@ -18,6 +18,17 @@ out="$root/build/tests"
 mkdir -p "$out"
 cd "$root"
 
+# Warn when the local MinGW differs from the versions CI pins: a different
+# compiler or CRT can change what a test prints.
+if command -v dpkg-query >/dev/null; then
+    while IFS='=' read -r pkg want; do
+        have=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)
+        if [ "$have" != "$want" ]; then
+            echo "warning: $pkg is ${have:-not installed}, CI pins $want (scripts/mingw-packages.txt)" >&2
+        fi
+    done < <(grep -vE '^(#|$)' "$root/scripts/mingw-packages.txt")
+fi
+
 for src in "$root"/tests/programs/*.c; do
     name=$(basename "$src" .c)
     flags=$(sed -n 's|^// bathyal-cflags:||p' "$src" | head -n1)

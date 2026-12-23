@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Structured exception dispatch for the 32-bit ntdll.
 //!
 //! Original, written from the documented x86 model: each thread keeps a chain of
