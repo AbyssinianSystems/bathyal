@@ -48,7 +48,9 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Window creation and destruction messages and their order, the `WS_EX_WINDOWEDGE` added for a framed window, duplicate class error 1410, class atoms from 0xC000, the `Button` class name, synchronous `BN_CLICKED` from `BM_CLICK` and from a posted click, no `WM_PARENTNOTIFY` for a posted button press | guest/user32 | Observed on Windows 11 via tests/programs/window_basic.c, as 64-bit and 32-bit builds; message and API contracts from Microsoft documentation |
 | `TranslateMessage` results (nonzero for every key message), `WM_CHAR` and `WM_SYSCHAR` values and lParam for unshifted US keys, no character for F1, arrows or Shift, and the `WM_DWMNCRENDERINGCHANGED` posted to a new top-level window | guest/user32 | Observed on Windows 11 via tests/programs/window_keys.c, as 64-bit and 32-bit builds |
 | `FillRect` excluding the right and bottom edges, `SetPixel` returning the color set and `CLR_INVALID` outside, `GetPixel` results, zeroed DIB section pixels stored as 0x00RRGGBB, `SelectObject` returning the stock bitmap, `DeleteObject` and `DeleteDC` results | guest/gdi32, guest/user32 | Observed on Windows 11 via tests/programs/gdi_dib.c, as 64-bit and 32-bit builds; the 10,000 GDI object quota from Microsoft documentation ("GDI Objects") |
+| `GetSystemInfo` and `GetNativeSystemInfo` address ranges, architecture and processor type under WoW64 (highest address 0x7ffeffff and 0xfffeffff), and `NtQuerySystemInformation(SystemBasicInformation)` taking only the exact length (0x40, or 0x2c for 32-bit) and returning it either way | guest/kernel32/src/system.rs, guest/ntdll/src/wow64.rs, nt/src/system.rs | Observed on Windows 11 via tests/programs/sysinfo.c, as 64-bit and 32-bit builds |
 | `WM_SHOWWINDOW` from `ShowWindow`, `WM_PAINT` from `UpdateWindow` with the whole client area in rcPaint, `SendInput` returning the events inserted, and a real button press on a child sending its parent `WM_PARENTNOTIFY` with the point in the parent's client coordinates before the button's `WM_COMMAND` | guest/user32 | Observed on Windows 11 via tests/programs/window_visible.c, as 64-bit and 32-bit builds |
+| Wayland wire format, message layouts and opcodes of `wl_display`, `wl_registry`, `wl_callback`, `wl_compositor`, `wl_surface`, `wl_shm`, `wl_shm_pool`, `wl_buffer`, `wl_seat`, `wl_pointer`, `xdg_wm_base`, `xdg_surface`, `xdg_toplevel`; Linux input codes `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE` | platform-linux/src/wayland.rs | Wayland protocol specifications `wayland.xml` (Wayland 1.22) and `xdg-shell.xml` (wayland-protocols 1.45), MIT license, read as documentation; no code copied. Input codes from the Linux UAPI header `input-event-codes.h` |
 | msvcrt printf floating point: 17 significant digits then zeros, three-digit exponents, `1.#INF`, `-1.#IND`, `1.#QNAN` and their rounding | guest/msvcrt/src/printf.rs | Observed on Windows 11 via tests/programs/crt_printf.c |
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it; `ERROR_INVALID_USER_BUFFER` (1784) for the data of a file write; the last error surviving printf | nt/src/guest.rs, nt/src/syscalls.rs, guest/ntdll, guest/msvcrt | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes) and the Windows 11 capture of tests/programs/bad_pointers.c (64-bit and .32). `STATUS_INVALID_USER_BUFFER` as the NT status behind 1784 is inferred: kernel32 maps it to that code, and the capture shows only the Win32 code |
@@ -87,6 +89,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `nt/src/syscalls.rs` | Original |
 | `platform-linux/Cargo.toml` | Original |
 | `platform-linux/src/lib.rs` | Original |
+| `platform-linux/src/wayland.rs` | Original, written from the Wayland protocol specifications (see the references table) |
 | `platform-linux/src/clock.rs` | Original |
 | `guest/ntdll/src/clock.rs` | Original |
 | `docs/adr/ADR-021-guest-clock-function.md` | Original |
@@ -174,6 +177,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/threads.stdout` | Captured on Windows 11 from tests/programs/threads.c (scripts/diff-run.sh --capture) |
 | `nt/src/objects.rs` | Original |
 | `nt/src/waits.rs` | Original |
+| `nt/src/display.rs` | Original |
 | `tests/programs/sync.c` | Original |
 | `tests/programs/waiters.c` | Original |
 | `tests/expected/waiters.exitcode` | Captured on Windows 11 from tests/programs/waiters.c (scripts/diff-run.sh --capture) |
@@ -308,6 +312,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-017-guest-dll-exception.md` | Original |
 | `docs/adr/ADR-018-gpl3-compatible-sources-and-checked-provenance.md` | Original |
 | `docs/adr/ADR-022-waits-queue-on-their-objects.md` | Original |
+| `docs/adr/ADR-023-wayland-display-wire-protocol.md` | Original |
 | `LICENSES/AdditionRef-Bathyal-guest-exception.txt` | Original (a GPL-3.0 section 7 additional permission written for Bathyal) |
 | `guest/user32/Cargo.toml` | Original |
 | `guest/user32/src/lib.rs` | Original |
@@ -352,6 +357,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `.github/dependabot.yml` | Original |
 | `scripts/check-toolchain-age.sh` | Original |
 | `.github/workflows/toolchain-age.yml` | Original |
+| `tests/programs/vmem_wrap.c` | Original |
+| `tests/expected/vmem_wrap.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/expected/vmem_wrap.32.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
+| `tests/expected/vmem_wrap.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
+| `tests/expected/vmem_wrap.32.meta` | Captured on Windows 11 from tests/programs/vmem_wrap.c built for i686 (scripts/diff-run.sh --capture vmem_wrap.32) |
 | `tests/programs/gdi_dib.c` | Original |
 | `tests/expected/gdi_dib.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
 | `tests/expected/gdi_dib.meta` | Written with the capture of tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
@@ -362,6 +374,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/lock.rs` | Original |
 | `guest/gdi32/Cargo.toml` | Original |
 | `guest/gdi32/src/lib.rs` | Original |
+| `tests/programs/sysinfo.c` | Original |
+| `tests/expected/sysinfo.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.meta` | Written with the capture of tests/programs/sysinfo.c (scripts/diff-run.sh --capture sysinfo) |
+| `tests/expected/sysinfo.32.exitcode` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
+| `tests/expected/sysinfo.32.stdout` | Captured on Windows 11 from tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
+| `tests/expected/sysinfo.32.meta` | Written with the capture of tests/programs/sysinfo.c built for i686 (scripts/diff-run.sh --capture sysinfo.32) |
 | `tests/programs/window_visible.c` | Original |
 | `tests/expected/window_visible.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |
 | `tests/expected/window_visible.meta` | Written with the capture of tests/programs/window_visible.c (scripts/diff-run.sh --capture window_visible) |

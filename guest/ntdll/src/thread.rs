@@ -68,7 +68,7 @@ pub extern "system" fn RtlExitUserThread(status: u32) -> ! {
     // SAFETY: NtTerminateThread is a stub with this signature; on the current thread
     // it does not return.
     unsafe {
-        let f: TerminateFn = core::mem::transmute(crate::NtTerminateThread as usize);
+        let f: TerminateFn = core::mem::transmute(crate::NtTerminateThread as *const () as usize);
         f(-2, status);
         core::arch::asm!("ud2", options(noreturn))
     }
@@ -78,7 +78,7 @@ pub extern "system" fn RtlExitUserThread(status: u32) -> ! {
 pub fn wait(word: &AtomicU32, expected: u32) {
     // SAFETY: BathyalWaitOnAddress is a stub with this signature.
     unsafe {
-        let f: WaitFn = core::mem::transmute(crate::BathyalWaitOnAddress as usize);
+        let f: WaitFn = core::mem::transmute(crate::BathyalWaitOnAddress as *const () as usize);
         f(word.as_ptr(), expected, core::ptr::null());
     }
 }
@@ -87,7 +87,7 @@ pub fn wait(word: &AtomicU32, expected: u32) {
 pub fn wake(word: &AtomicU32, count: u32) {
     // SAFETY: BathyalWakeAddress is a stub with this signature.
     unsafe {
-        let f: WakeFn = core::mem::transmute(crate::BathyalWakeAddress as usize);
+        let f: WakeFn = core::mem::transmute(crate::BathyalWakeAddress as *const () as usize);
         f(word.as_ptr(), count);
     }
 }

@@ -41,9 +41,6 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/test-inputs.sh
 . "$root/scripts/test-inputs.sh"
-# Tests in PRs opened before captures had a meta file. Remove a name once its
-# meta is committed; add none.
-no_meta_yet=" sysinfo "
 mode=expected
 case "${1:-}" in
     --windows) mode=windows; shift ;;
@@ -169,14 +166,10 @@ if [ "$mode" = windows ]; then
     label="windows"
 else
     # Before the pending check, so a pending test cannot hide a stale capture.
-    if [ -f "$expected/$name.meta" ] || [[ "$no_meta_yet" != *" $base "* ]]; then
-        if [ "$(meta_hash "$expected/$name.meta")" != "$(test_hash "$name")" ]; then
-            echo "STALE $name: tests/expected/$name.meta is missing or does not match the test's source, flags or stdin."
-            echo "  Recapture on Windows: scripts/build-tests.sh && scripts/diff-run.sh --capture $name"
-            exit 1
-        fi
-    else
-        echo "note: $name has no meta file, so its capture is not checked against its source"
+    if [ "$(meta_hash "$expected/$name.meta")" != "$(test_hash "$name")" ]; then
+        echo "STALE $name: tests/expected/$name.meta is missing or does not match the test's source, flags or stdin."
+        echo "  Recapture on Windows: scripts/build-tests.sh && scripts/diff-run.sh --capture $name"
+        exit 1
     fi
     cp "$expected/$name.stdout" "$work/want.stdout"
     cp "$expected/$name.exitcode" "$work/want.exitcode"

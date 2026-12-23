@@ -76,6 +76,32 @@ pub const NT_BATHYAL_WAIT_ON_ADDRESS: u32 = 0x1002;
 /// address, count. Exported by guest ntdll as `BathyalWakeAddress`.
 pub const NT_BATHYAL_WAKE_ADDRESS: u32 = 0x1003;
 
+/// Bathyal-private display calls (ADR-023), exported by guest ntdll under the same
+/// names. `BathyalWindowShow(width, height, *Id)` puts a window on screen and
+/// writes its id, 0 when there is no display.
+pub const NT_BATHYAL_WINDOW_SHOW: u32 = 0x1010;
+/// `BathyalWindowPresent(id, pixels, width, height, stride)`: show `height` rows of
+/// `width` 32-bit 0x00RRGGBB pixels, rows `stride` pixels apart.
+pub const NT_BATHYAL_WINDOW_PRESENT: u32 = 0x1011;
+/// `BathyalWindowDestroy(id)`.
+pub const NT_BATHYAL_WINDOW_DESTROY: u32 = 0x1012;
+/// `BathyalInputPoll(*InputEvent)`: the next pointer event, or
+/// STATUS_NO_MORE_ENTRIES.
+pub const NT_BATHYAL_INPUT_POLL: u32 = 0x1013;
+
+/// What `BathyalInputPoll` writes: the same layout for 32-bit and 64-bit guests.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct InputEvent {
+    /// The window, as `BathyalWindowShow` numbered it.
+    pub window: u32,
+    /// The pointer position in the window.
+    pub x: i32,
+    pub y: i32,
+    /// Buttons down after the event: bit 0 left, bit 1 right, bit 2 middle.
+    pub buttons: u32,
+}
+
 /// Bathyal-private: copy guest memory. Arguments: destination, source, length (at
 /// most `COPY_MEMORY_LIMIT`). Returns STATUS_SUCCESS, or STATUS_ACCESS_VIOLATION
 /// without faulting if either range is bad. The i686 ntdll's WoW64 thunks read and

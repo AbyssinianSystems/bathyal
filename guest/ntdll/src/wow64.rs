@@ -13,16 +13,19 @@
 //! a 32-bit pointer is also a valid 64-bit one.
 
 use core::arch::naked_asm;
+use core::ffi::c_void;
 use core::mem::{offset_of, size_of, zeroed, MaybeUninit};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Wdk::Foundation::{OBJECT_ATTRIBUTES, OBJECT_ATTRIBUTES64};
 use windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION;
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION32, MEMORY_BASIC_INFORMATION64};
+use windows_sys::Wdk::System::SystemInformation::SystemBasicInformation;
 use windows_sys::Wdk::System::SystemServices::IO_STATUS_BLOCK64;
-use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_NOT_IMPLEMENTED, UNICODE_STRING};
+use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS, UNICODE_STRING};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Kernel::STRING64;
+use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
 /// How one argument crosses from 32 to 64 bits.
 pub mod kind {
@@ -41,16 +44,17 @@ pub mod kind {
     pub const UNICODE_STRING: u8 = 5;
     /// `*HANDLE` array whose length is the call's first argument, read by the call.
     pub const HANDLE_ARRAY: u8 = 6;
-    /// Not converted yet: the call logs STATUS_NOT_IMPLEMENTED if the argument is
-    /// not null.
-    pub const UNSUPPORTED: u8 = 7;
     /// NtQueryVirtualMemory's buffer: the information class is the argument before,
     /// the buffer length the one after. MemoryBasicInformation only.
-    pub const MEMORY_INFO: u8 = 8;
+    pub const MEMORY_INFO: u8 = 7;
     /// NtSetInformationFile's buffer: its length is the argument after, the class
     /// two after. FileRenameInformation and FileLinkInformation are widened; other
     /// classes Bathyal sets have one layout at both sizes.
-    pub const SET_FILE_INFO: u8 = 9;
+    pub const SET_FILE_INFO: u8 = 8;
+    /// NtQuerySystemInformation's buffer: the information class is the argument
+    /// before, the buffer length the one after, the returned length (a pointer, may be
+    /// null) two after. SystemBasicInformation only.
+    pub const SYSTEM_INFO: u8 = 9;
 }
 
 /// `FileRenameInformation` and `FileLinkInformation`: both take the
@@ -72,6 +76,21 @@ const _: () = assert!(
 );
 /// Room for the 64-bit header and the longest NT path, 32767 UTF-16 units.
 const RENAME64_WORDS: usize = (RENAME64_NAME + 2 * 32767).div_ceil(8);
+
+/// SYSTEM_BASIC_INFORMATION in the 64-bit layout, as 64-bit words: 24 reserved bytes,
+/// four reserved pointers, then the processor count in the first byte of a padded
+/// word. windows-sys gives only the native type; the assert ties the field order and
+/// sizes to it.
+const BASIC64_WORDS: usize = 8;
+const BASIC64_RESERVED_POINTERS: usize = 3;
+const BASIC64_PROCESSORS: usize = 7;
+const _: () = assert!(
+    offset_of!(SYSTEM_BASIC_INFORMATION, Reserved2) == 24
+        && offset_of!(SYSTEM_BASIC_INFORMATION, NumberOfProcessors) == 40
+        && size_of::<SYSTEM_BASIC_INFORMATION>() == 44
+);
+/// Most processors a 32-bit process sees: one per bit of its affinity mask.
+const MAX_PROCESSORS32: u8 = 32;
 
 /// Most arguments any call takes.
 const MAX_ARGS: usize = 12;
@@ -99,6 +118,7 @@ struct Scratch {
     unicode: STRING64,
     handles: [u64; MAX_HANDLES],
     memory: MEMORY_BASIC_INFORMATION64,
+    basic: [u64; BASIC64_WORDS],
 }
 
 /// Copy `len` bytes through Bathyal, which fails with STATUS_ACCESS_VIOLATION on a
@@ -262,7 +282,6 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                 }
                 s.handles.as_ptr() as u64
             }
-            kind::UNSUPPORTED => return not_implemented("a WoW64 argument Bathyal does not convert yet"),
             _ => u64::from(a),
         };
     }
@@ -271,6 +290,19 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
     let mut rename = MaybeUninit::<[u64; RENAME64_WORDS]>::uninit();
     for (i, &k) in kinds.iter().enumerate() {
         let p = args[i] as usize;
+        // Before the null check: asking for the size with a null buffer is valid.
+        if k == kind::SYSTEM_INFO {
+            if args[i - 1] != SystemBasicInformation as u32 {
+                return not_implemented("NtQuerySystemInformation class (WoW64)");
+            }
+            if p != 0 {
+                s.args[i] = s.basic.as_ptr() as u64;
+            }
+            // NT takes only the exact length. A caller's wrong length must stay
+            // wrong, even when it is the 64-bit size.
+            let exact = args[i + 1] as usize == size_of::<SYSTEM_BASIC_INFORMATION>();
+            s.args[i + 1] = if exact { size_of_val(&s.basic) as u64 } else { 0 };
+        }
         if p == 0 {
             continue;
         }
@@ -324,6 +356,10 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
     let mut failure = None;
     for (i, (&k, &a)) in kinds.iter().zip(args).enumerate() {
         let p = a as usize;
+        // NT wrote the 64-bit size as the returned length, for a null buffer too.
+        if k == kind::SYSTEM_INFO && args[i + 2] != 0 && matches!(status, STATUS_SUCCESS | STATUS_INFO_LENGTH_MISMATCH) {
+            failure = failure.or(put(args[i + 2] as usize, size_of::<SYSTEM_BASIC_INFORMATION>() as u32).err());
+        }
         if p == 0 {
             continue;
         }
@@ -346,6 +382,20 @@ unsafe extern "C" fn thunk(number: u32, packed: u64, count: u32, args: *const u3
                 if kinds.get(i + 2) == Some(&kind::POINTER_SIZED) && s.pointer_sized[i + 2] != 0 {
                     s.pointer_sized[i + 2] = size_of::<MEMORY_BASIC_INFORMATION32>() as u64;
                 }
+            }
+            kind::SYSTEM_INFO if status >= 0 => {
+                let b = &s.basic;
+                // SAFETY: plain data; all-zero is valid.
+                let mut narrow: SYSTEM_BASIC_INFORMATION = unsafe { zeroed() };
+                for (bytes, word) in narrow.Reserved1.as_chunks_mut::<8>().0.iter_mut().zip(b) {
+                    *bytes = word.to_le_bytes();
+                }
+                for (pointer, word) in narrow.Reserved2.iter_mut().zip(&b[BASIC64_RESERVED_POINTERS..]) {
+                    *pointer = *word as usize as *mut c_void;
+                }
+                narrow.NumberOfProcessors = (b[BASIC64_PROCESSORS] as u8).min(MAX_PROCESSORS32) as _;
+                // NT succeeds only for the exact length, so the buffer holds this.
+                failure = failure.or(put(p, narrow).err());
             }
             kind::IO_STATUS => {
                 // SAFETY: the union's status member is what Bathyal writes.
@@ -444,7 +494,7 @@ wow64_calls! {
     NtDeleteFile = abi::NT_DELETE_FILE, [OBJECT_ATTRIBUTES];
     NtQuerySystemTime = abi::NT_QUERY_SYSTEM_TIME, [VALUE];
     NtQueryPerformanceCounter = abi::NT_QUERY_PERFORMANCE_COUNTER, [VALUE, VALUE];
-    NtQuerySystemInformation = abi::NT_QUERY_SYSTEM_INFORMATION, [VALUE, UNSUPPORTED, VALUE, VALUE];
+    NtQuerySystemInformation = abi::NT_QUERY_SYSTEM_INFORMATION, [VALUE, SYSTEM_INFO, VALUE, VALUE];
     NtFlushBuffersFile = abi::NT_FLUSH_BUFFERS_FILE, [HANDLE, IO_STATUS];
     NtLockFile = abi::NT_LOCK_FILE, [HANDLE, HANDLE, VALUE, VALUE, IO_STATUS, VALUE, VALUE, VALUE, VALUE, VALUE];
     NtUnlockFile = abi::NT_UNLOCK_FILE, [HANDLE, IO_STATUS, VALUE, VALUE, VALUE];
@@ -453,6 +503,11 @@ wow64_calls! {
     BathyalWaitOnAddress = abi::NT_BATHYAL_WAIT_ON_ADDRESS, [VALUE, VALUE, VALUE];
     BathyalWakeAddress = abi::NT_BATHYAL_WAKE_ADDRESS, [VALUE, VALUE];
     BathyalNotImplemented = abi::NT_BATHYAL_NOT_IMPLEMENTED, [VALUE, VALUE];
+    // The display calls take values and pointers to 32-bit fields only.
+    BathyalWindowShow = abi::NT_BATHYAL_WINDOW_SHOW, [VALUE, VALUE, VALUE];
+    BathyalWindowPresent = abi::NT_BATHYAL_WINDOW_PRESENT, [VALUE, VALUE, VALUE, VALUE, VALUE];
+    BathyalWindowDestroy = abi::NT_BATHYAL_WINDOW_DESTROY, [VALUE];
+    BathyalInputPoll = abi::NT_BATHYAL_INPUT_POLL, [VALUE];
 }
 
 /// Report STATUS_NOT_IMPLEMENTED for `what`, through the host's log.

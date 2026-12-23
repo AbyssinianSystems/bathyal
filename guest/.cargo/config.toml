@@ -16,11 +16,13 @@ rustflags = [
 linker = "i686-w64-mingw32-gcc"
 # As for x86_64. 32-bit symbols carry decorations: the entry point is stdcall
 # (_DllMainCRTStartup@12), and --kill-at exports undecorated names, as Windows'
-# DLLs do and MinGW's import libraries expect.
+# DLLs do and MinGW's import libraries expect. rustc lists exports undecorated, and
+# --enable-stdcall-fixup matches them to the decorated symbols without a warning each.
 rustflags = [
     "-C", "link-arg=-nostartfiles",
     "-C", "link-arg=-nodefaultlibs",
     "-C", "link-arg=-Wl,--entry=_DllMainCRTStartup@12",
     "-C", "link-arg=-Wl,--dynamicbase",
     "-C", "link-arg=-Wl,--kill-at",
+    "-C", "link-arg=-Wl,--enable-stdcall-fixup",
 ]

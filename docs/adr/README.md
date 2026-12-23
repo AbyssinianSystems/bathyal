@@ -40,3 +40,4 @@ These mirror the org's BDR rules.
 | [ADR-020](ADR-020-guest-memory-through-the-platform.md) | Guest Memory Access Through the Platform | Approved |
 | [ADR-021](ADR-021-guest-clock-function.md) | Guest Clock Reads Call a Host Clock Function, Without a System Call | Approved |
 | [ADR-022](ADR-022-waits-queue-on-their-objects.md) | Blocked Waits Queue on Their Objects | Approved |
+| [ADR-023](ADR-023-wayland-display-wire-protocol.md) | Windows on Screen Through a Hand-Written Wayland Client | Approved |

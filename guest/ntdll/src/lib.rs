@@ -99,6 +99,11 @@ syscall_stub!(BathyalWakeAddress, abi::NT_BATHYAL_WAKE_ADDRESS);
 // Bathyal-private: BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS.
 // Guest DLLs call it from every stub so the host logs which function was reached.
 syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);
+// Bathyal-private display calls (ADR-023), for guest user32.
+syscall_stub!(BathyalWindowShow, abi::NT_BATHYAL_WINDOW_SHOW);
+syscall_stub!(BathyalWindowPresent, abi::NT_BATHYAL_WINDOW_PRESENT);
+syscall_stub!(BathyalWindowDestroy, abi::NT_BATHYAL_WINDOW_DESTROY);
+syscall_stub!(BathyalInputPoll, abi::NT_BATHYAL_INPUT_POLL);
 
 /// Signature shared by DLL entry points and TLS callbacks.
 type InitFn = unsafe extern "system" fn(module: usize, reason: u32, reserved: usize) -> i32;
@@ -120,7 +125,7 @@ fn set_initial_fpu_control() {
 fn terminate(status: i32) -> ! {
     // SAFETY: NtTerminateProcess is a stub with this Windows signature.
     unsafe {
-        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as usize);
+        let f: TerminateFn = core::mem::transmute(NtTerminateProcess as *const () as usize);
         f(-1, status);
         core::arch::asm!("ud2", options(noreturn))
     }
@@ -205,7 +210,7 @@ pub extern "system" fn RtlNtStatusToDosError(status: NTSTATUS) -> u32 {
         STATUS_OBJECT_NAME_INVALID => ERROR_INVALID_NAME,
         STATUS_END_OF_FILE => ERROR_HANDLE_EOF,
         STATUS_BUFFER_TOO_SMALL => ERROR_INSUFFICIENT_BUFFER,
-        STATUS_INVALID_PARAMETER | STATUS_INVALID_PAGE_PROTECTION => ERROR_INVALID_PARAMETER,
+        STATUS_INVALID_PARAMETER | STATUS_INVALID_PAGE_PROTECTION | windows_sys::Win32::Foundation::STATUS_UNABLE_TO_FREE_VM => ERROR_INVALID_PARAMETER,
         STATUS_CONFLICTING_ADDRESSES | STATUS_NOT_COMMITTED | STATUS_FREE_VM_NOT_AT_BASE | STATUS_MEMORY_NOT_ALLOCATED => {
             ERROR_INVALID_ADDRESS
         }

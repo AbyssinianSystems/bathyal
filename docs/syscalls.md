@@ -60,7 +60,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
 | 0x001E | `NtQuerySystemTime` | kernel32 reads the clock without it (see Clocks) |
 | 0x001F | `NtQueryPerformanceCounter` | A 10 MHz counter from the host's monotonic clock; kernel32 reads it without this call (see Clocks) |
-| 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in |
+| 0x0020 | `NtQuerySystemInformation` | `SystemBasicInformation`, with only `NumberOfProcessors` filled in (at most 64; at most 32 for a 32-bit process, one per affinity mask bit, not checked on Windows because the capture machine has 20) |
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
 | 0x0023 | `NtUnlockFile` | |
@@ -79,6 +79,10 @@ The executable's implicit TLS gets index 0 and one block (`TEB.ThreadLocalStorag
 ## Virtual memory
 
 `nt/src/vm.rs` keeps the process address space: each allocation starts on a 64K boundary, and each page is reserved or committed with a Windows protection. A private allocation is one host mapping rounded up to 64K, so the rest of its last 64K block stays unusable, as on Windows. Images, the stack, PEB, TEB and process parameters are all in the table, so `VirtualQuery` sees them. Image pages report Windows' image protections: headers read-only, code `PAGE_EXECUTE_READ`, writable sections `PAGE_WRITECOPY`. `tests/programs/vmem.c` covers what is implemented.
+
+A range that wraps or ends past the top of user memory fails with `STATUS_INVALID_PARAMETER` before anything else is checked, except `NtProtectVirtualMemory`'s protection. A range that starts in an allocation and leaves it fails with `STATUS_CONFLICTING_ADDRESSES`, or `STATUS_UNABLE_TO_FREE_VM` for a free. In a 32-bit process the limit is still the 64-bit one, and the addresses above 2 GB behave like one reservation that cannot be changed. `tests/programs/vmem_wrap.c` covers these.
+
+Limits: releasing part of an allocation through `NtFreeVirtualMemory` is a logged `STATUS_NOT_IMPLEMENTED`. A range that starts outside every allocation returns `STATUS_MEMORY_NOT_ALLOCATED`; only its Win32 error is confirmed on Windows.
 
 Gaps: memory Bathyal maps for itself is not in the table, so a query can report it as part of a free region. Writable image pages stay `PAGE_WRITECOPY` after a write (Windows switches them to `PAGE_READWRITE`). The stack does not grow and has no `PAGE_GUARD` page; its lowest page is reserved instead.
 
@@ -148,7 +152,9 @@ Guest gdi32 (`guest/gdi32`) keeps GDI objects in-process too, in a table of 10,0
 
 `ShowWindow` (`SW_SHOW`) sends `WM_SHOWWINDOW` and marks the window and its visible children for painting. `UpdateWindow` sends `WM_PAINT` at once; otherwise `PeekMessageW` and `GetMessageW` return `WM_PAINT` after posted messages, input and `WM_QUIT`. `BeginPaint` returns a DC over a 32-bit DIB of the window's own size, validates the area and sends `WM_ERASEBKGND`. The cursor position is user32 state: `SetCursorPos` moves it, and `SendInput` turns left button presses and releases into input messages for the window under the cursor (frontmost visible top-level window, `WS_EX_TOPMOST` first, then its children). Retrieving a press on a child sends each ancestor `WM_PARENTNOTIFY` with the point in its client coordinates; a posted press does not (`tests/programs/window_visible.c`).
 
-Limits: no window is shown on screen yet: window surfaces stay in memory. Children paint into their own surfaces, not their parent's, and the button draws nothing. There is no screen DC, no mapping modes or clipping regions, no fonts or text, and no raster operation but `PATCOPY`. There are no timers, cross-thread `SendMessageW`, mouse capture, `WM_MOUSEMOVE`, activation or focus. `ShowWindow` handles only `SW_SHOW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect`, `ClientToScreen` and hit testing are exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
+Shown top-level windows reach the screen through four Bathyal-private calls (ADR-023): `ShowWindow` creates a host window, every `EndPaint` composes the top-level window's surface with its visible children's and presents it, and `DestroyWindow` removes it. On Linux, `platform-linux` speaks Wayland itself (`platform-linux/src/wayland.rs`) when `WAYLAND_DISPLAY` is set; otherwise, as in CI, windows stay in memory. While a host window exists, `PeekMessageW` and `GetMessageW` poll host pointer input (`GetMessageW` every 10 ms): a move sets the cursor to the window's position plus the point, and a left button change goes through the `SendInput` path. The button paints a gray face and border, blue while pressed.
+
+Limits: the compositor places windows, so Bathyal's window coordinates are its own. No keyboard input from the host, no cursor images, decorations or resizing, and the button has no text (no fonts). There is no screen DC, no mapping modes or clipping regions, no fonts or text, and no raster operation but `PATCOPY`. There are no timers, cross-thread `SendMessageW`, mouse capture, `WM_MOUSEMOVE`, activation or focus. `ShowWindow` handles only `SW_SHOW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect`, `ClientToScreen` and hit testing are exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
 
 ## Known limits
 

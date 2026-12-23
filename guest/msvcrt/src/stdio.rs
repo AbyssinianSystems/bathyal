@@ -108,7 +108,7 @@ impl Drop for Held {
 /// Lock the stream `f` for one call, if it is one of `_iob`'s.
 fn lock_stream(f: *mut FILE) -> Option<Held> {
     let index = (f as usize).checked_sub(iob() as usize)? / size_of::<FILE>();
-    (index < MAX_STREAMS && (f as usize - iob() as usize) % size_of::<FILE>() == 0).then(|| Held::new(STREAM_LOCKS + index as i32))
+    (index < MAX_STREAMS && (f as usize - iob() as usize).is_multiple_of(size_of::<FILE>())).then(|| Held::new(STREAM_LOCKS + index as i32))
 }
 
 fn fds() -> &'static mut [Fd; MAX_FDS] {
@@ -647,7 +647,7 @@ pub unsafe extern "C" fn fputs(text: *const u8, f: *mut FILE) -> i32 {
     // SAFETY: caller contract.
     let Some(s) = (unsafe { stream(f) }) else { return EOF };
     // SAFETY: caller contract.
-    let bytes = unsafe { core::slice::from_raw_parts(text, crate::string::strlen(text)) };
+    let bytes = unsafe { core::slice::from_raw_parts(text, crate::string::strlen(text.cast())) };
     if put_bytes(s, bytes) == bytes.len() { 0 } else { EOF }
 }
 

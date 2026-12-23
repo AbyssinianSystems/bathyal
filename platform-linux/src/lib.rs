@@ -40,8 +40,11 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, StreamKind, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame,
 };
+
+mod wayland;
+use wayland::Wayland;
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
 const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
@@ -353,7 +356,7 @@ unsafe extern "C" fn on_sigsys(_sig: libc::c_int, _info: *mut libc::siginfo_t, c
         // Return into the host instead of the guest, with the selector left at ALLOW
         // and default floating point control state.
         let g = &mut frame.uc.uc_mcontext.gregs;
-        g[libc::REG_RIP as usize] = bathyal_guest_exited as usize as libc::greg_t;
+        g[libc::REG_RIP as usize] = bathyal_guest_exited as *const () as usize as libc::greg_t;
         g[libc::REG_RSP as usize] = HOST_RSP.with(Cell::get) as libc::greg_t;
         // Back to 64-bit mode, which also keeps the host FS base (see the trampoline).
         let csgsfs = g[libc::REG_CSGSFS as usize] as u64;
@@ -571,22 +574,63 @@ pub struct LinuxPlatform {
     /// The root of drive C: (the working directory), opened on first use. Every
     /// file path resolves inside it (ADR-019).
     root: OnceLock<std::os::fd::OwnedFd>,
+    /// The Wayland connection, made when the first window is shown (ADR-023).
+    display: std::sync::Mutex<Display>,
+}
+
+#[derive(Default)]
+enum Display {
+    /// No window shown yet.
+    #[default]
+    Untried,
+    /// No compositor, or the connection failed: windows are discarded.
+    Off,
+    On(Box<Wayland>),
 }
 
 impl LinuxPlatform {
     /// Record each exit code, in decimal, to `file` before exiting.
     pub fn with_exit_code_file(file: std::fs::File) -> Self {
-        Self { exit_code_file: Some(file), root: OnceLock::new() }
+        Self { exit_code_file: Some(file), ..Self::default() }
+    }
+
+    /// Run `f` on the Wayland connection, with `connect` connecting first if no
+    /// window has been shown yet. A failure is logged once and turns the display
+    /// off.
+    fn with_display<R: Default>(&self, connect: bool, f: impl FnOnce(&mut Wayland) -> std::io::Result<R>) -> R {
+        let mut display = self.display.lock().unwrap_or_else(|e| e.into_inner());
+        if connect && matches!(*display, Display::Untried) {
+            *display = match Wayland::connect() {
+                Ok(w) => Display::On(Box::new(w)),
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.log(format_args!("no Wayland display, windows stay off screen: {e}"));
+                    }
+                    Display::Off
+                }
+            };
+        }
+        let Display::On(w) = &mut *display else {
+            return R::default();
+        };
+        match f(w) {
+            Ok(r) => r,
+            Err(e) => {
+                self.log(format_args!("Wayland connection lost, windows stay off screen: {e}"));
+                *display = Display::Off;
+                R::default()
+            }
+        }
     }
 
     /// Install the process-wide signal handlers, once.
     fn install_handlers(&self) -> Result<()> {
-        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as usize)?;
+        install_handler(libc::SIGSYS, bathyal_sigsys_trampoline as *const () as usize)?;
         // Guest faults must reach Bathyal with the selector switched to ALLOW, or the
         // handler's own system calls would trap. This replaces Rust's stack-overflow
         // handler; a fault in Bathyal itself still ends the process.
         for signal in FAULT_SIGNALS {
-            install_handler(signal, bathyal_fault_trampoline as usize)?;
+            install_handler(signal, bathyal_fault_trampoline as *const () as usize)?;
         }
         Ok(())
     }
@@ -1180,6 +1224,22 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+
+    fn window_show(&self, width: u32, height: u32) -> u32 {
+        self.with_display(true, |w| w.show(width, height))
+    }
+
+    fn window_present(&self, id: u32, pixels: &[u32], width: u32, height: u32, stride: u32) {
+        self.with_display(false, |w| w.present(id, pixels, width, height, stride));
+    }
+
+    fn window_destroy(&self, id: u32) {
+        self.with_display(false, |w| w.destroy(id));
+    }
+
+    fn input_poll(&self) -> Option<PointerEvent> {
+        self.with_display(false, |w| w.poll())
     }
 }
 

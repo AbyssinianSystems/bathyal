@@ -362,4 +362,40 @@ pub trait Platform: Sync {
 
     /// Rename; with `replace` false, fail if `to` exists.
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()>;
+
+    // Display (ADR-023). A backend without a display keeps the defaults: windows
+    // are discarded and no input arrives.
+
+    /// Put a window of `width` by `height` pixels on screen. Returns its id, or 0
+    /// when there is no display.
+    fn window_show(&self, width: u32, height: u32) -> u32 {
+        let _ = (width, height);
+        0
+    }
+
+    /// Show `pixels` in window `id`: `height` rows of `width` pixels, `stride`
+    /// pixels apart, each 0x00RRGGBB.
+    fn window_present(&self, id: u32, pixels: &[u32], width: u32, height: u32, stride: u32) {
+        let _ = (id, pixels, width, height, stride);
+    }
+
+    fn window_destroy(&self, id: u32) {
+        let _ = id;
+    }
+
+    /// The next pointer event on any window, without waiting.
+    fn input_poll(&self) -> Option<PointerEvent> {
+        None
+    }
+}
+
+/// Pointer input on a window that [`Platform::window_show`] made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerEvent {
+    pub window: u32,
+    /// The pointer position in the window, in pixels from its top-left corner.
+    pub x: i32,
+    pub y: i32,
+    /// Buttons down after this event: bit 0 left, bit 1 right, bit 2 middle.
+    pub buttons: u32,
 }

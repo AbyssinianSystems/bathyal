@@ -11,6 +11,7 @@
 extern crate alloc;
 
 pub mod abi;
+mod display;
 mod exception;
 mod exception32;
 mod files;
