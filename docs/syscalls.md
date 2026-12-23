@@ -88,7 +88,7 @@ Gaps: memory Bathyal maps for itself is not in the table, so a query can report 
 
 ## Exceptions
 
-A fault in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP on Linux) reaches `GuestHandler::fault` with the guest's registers. `nt/src/exception.rs` turns it into an exception record and a CONTEXT, as Windows reports them, writes both below the faulting stack pointer, and resumes the thread in guest ntdll's `BathyalExceptionDispatcher(record, context)`. That entry point is Bathyal-private: Windows' `KiUserExceptionDispatcher` has an undocumented convention. A fault in Bathyal itself still crashes normally.
+A fault in guest code (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP on Linux) reaches `GuestHandler::fault` with the guest's registers. `nt/src/exception.rs` turns it into an exception record and a CONTEXT, as Windows reports them, writes both below the faulting stack pointer, and resumes the thread in guest ntdll's `BathyalExceptionDispatcher(record, context)`. That entry point is Bathyal-private: Windows' `KiUserExceptionDispatcher` has an undocumented convention. A fault in Bathyal itself still crashes the process, after one log line with the signal, faulting address, `rip` and the system call being answered, if any. Fault signals stay unblocked inside both handlers so such a fault reaches the handler at all; with them blocked, the kernel kills the process without running it.
 
 Dispatch runs in guest ntdll (`guest/ntdll/src/seh.rs`), written from Microsoft's documentation of x64 exception handling: vectored handlers, then frame-based handlers found through each image's `.pdata` and `.xdata`, then the filter `SetUnhandledExceptionFilter` set. A handler that continues execution resumes through `NtContinue`. `RaiseException` takes the same path from `RtlRaiseException`. `__C_specific_handler` lives in ntdll; kernel32 and msvcrt forward to it, and kernel32 also forwards `RtlRaiseException` and `RtlUnwindEx`. If nothing handles an exception, `NtRaiseException` (second chance) logs it and the process exits with the exception code.
 
@@ -142,7 +142,9 @@ Guest user32 (`guest/user32`) keeps window classes, windows and per-thread messa
 
 `TranslateMessage` posts `WM_CHAR` or `WM_SYSCHAR` for letters, digits, space, return, backspace, escape and tab with the US layout, and a new top-level window gets a posted `WM_DWMNCRENDERINGCHANGED`, as on Windows (`tests/programs/window_keys.c`).
 
-Limits: no window is shown on screen yet, and there is no painting, timers or cross-thread `SendMessageW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
+Guest gdi32 (`guest/gdi32`) keeps GDI objects in-process too, in a table of 10,000 handles (Windows' default per-process quota): memory DCs, 32-bit uncompressed DIB sections and solid brushes, drawn in software. `FillRect` (user32) selects the brush and calls `PatBlt` with `PATCOPY`; `SetPixel` and `GetPixel` return `CLR_INVALID` outside the bitmap (`tests/programs/gdi_dib.c`).
+
+Limits: no window is shown on screen yet, and there is no window painting (`WM_PAINT`, `BeginPaint`), no screen DC, no mapping modes or clipping regions, no fonts or text, and no raster operation but `PATCOPY`. There are no timers or cross-thread `SendMessageW`. There is no keyboard state, so translation assumes no modifier is down and Caps Lock is off, and only the US layout exists. `GetClientRect` is exact only for windows without a frame. `CW_USEDEFAULT` and menus log `STATUS_NOT_IMPLEMENTED`.
 
 ## Known limits
 

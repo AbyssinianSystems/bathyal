@@ -462,7 +462,9 @@ impl<P: Platform> Nt<P> {
     fn guest_not_implemented(&self, name: u64, len: usize) -> NTSTATUS {
         let bytes = guest::read_bytes(self.platform, name, len.min(256)).unwrap_or_default();
         let name = core::str::from_utf8(&bytes).unwrap_or("(invalid name)");
-        self.not_implemented(format_args!("guest {name:?}"))
+        // Logged as is: the platform log escapes control characters, and diff-run.sh
+        // matches the bare name against bathyal-allow-stub lines.
+        self.not_implemented(format_args!("guest {name}"))
     }
 
     /// BathyalCopyMemory(Destination, Source, Length): see `abi::NT_BATHYAL_COPY_MEMORY`.

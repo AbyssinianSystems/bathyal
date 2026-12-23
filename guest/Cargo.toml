@@ -3,7 +3,7 @@
 # kept out of the host workspace because they need their own target and profile.
 [workspace]
 resolver = "2"
-members = ["ntdll", "kernel32", "msvcrt", "user32"]
+members = ["ntdll", "kernel32", "msvcrt", "user32", "gdi32"]
 
 [workspace.package]
 version = "0.1.0"

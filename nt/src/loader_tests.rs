@@ -365,6 +365,30 @@ fn missing_name_is_entry_point_not_found() {
 }
 
 #[test]
+fn every_unresolved_import_is_logged_before_failing() {
+    // ADR-012: one run names every missing import, then fails with the first.
+    let mut exe = Image::exe();
+    imports(&mut exe, "dep.dll", &[Imp::Name("Gamma"), Imp::Name("Alpha"), Imp::Ordinal(7)]);
+    let (result, _, platform) = load(&exe, Dlls(vec![("dep.dll", dep_dll())]));
+    assert!(matches!(result, Err(LoadError::EntryPointNotFound { ref name, .. }) if name == "Gamma"), "{result:?}");
+    let logs = platform.logs.borrow();
+    assert!(logs.iter().any(|l| l.starts_with("test.exe imports dep.dll!Gamma: ")), "{logs:?}");
+    assert!(logs.iter().any(|l| l.starts_with("test.exe imports dep.dll!#7: ")), "{logs:?}");
+    assert!(!logs.iter().any(|l| l.contains("Alpha")), "{logs:?}");
+    assert_eq!(logs.last().map(|l| l.as_str()), Some("2 unresolved imports"));
+}
+
+#[test]
+fn a_missing_dll_is_logged_and_loading_continues() {
+    let mut exe = Image::exe();
+    imports(&mut exe, "nowhere.dll", &[Imp::Name("Alpha")]);
+    let (result, _, platform) = load(&exe, Dlls::default());
+    assert!(matches!(result, Err(LoadError::DllNotFound(ref n)) if n == "nowhere.dll"), "{result:?}");
+    let logs = platform.logs.borrow();
+    assert_eq!(logs.first().map(|l| l.as_str()), Some("test.exe imports nowhere.dll: DLL not found: nowhere.dll"), "{logs:?}");
+}
+
+#[test]
 fn ordinal_out_of_range_is_entry_point_not_found() {
     for ordinal in [4, 7] {
         let mut exe = Image::exe();
