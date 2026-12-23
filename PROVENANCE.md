@@ -326,8 +326,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-020-guest-memory-through-the-platform.md` | Original |
 | `nt/src/guest.rs` | Original |
 | `tests/expected/bad_pointers.32.exitcode` | Captured on Windows 11 from tests/programs/bad_pointers.c built for i686 (scripts/diff-run.sh --capture bad_pointers.32) |
+| `tests/expected/bad_pointers.32.meta` | Written with the capture of tests/programs/bad_pointers.c built for i686 (scripts/diff-run.sh --capture bad_pointers.32) |
 | `tests/expected/bad_pointers.32.stdout` | Captured on Windows 11 from tests/programs/bad_pointers.c built for i686 (scripts/diff-run.sh --capture bad_pointers.32) |
 | `tests/expected/bad_pointers.exitcode` | Captured on Windows 11 from tests/programs/bad_pointers.c (scripts/diff-run.sh --capture) |
+| `tests/expected/bad_pointers.meta` | Written with the capture of tests/programs/bad_pointers.c (scripts/diff-run.sh --capture) |
 | `tests/expected/bad_pointers.stdout` | Captured on Windows 11 from tests/programs/bad_pointers.c (scripts/diff-run.sh --capture) |
 | `tests/programs/bad_pointers.c` | Original |
 | `tests/programs/window_keys.c` | Original |
