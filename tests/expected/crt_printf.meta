@@ -1,0 +1,4 @@
+hash: 3a101c1c5acc6258a0d36a74dd46e2c0b3e1bdc711c6e5b6c5b54e2ce84681db
+flags: -O2 -Wall -Wextra -Werror -D__USE_MINGW_ANSI_STDIO=0 -fno-builtin
+gcc: x86_64-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]
