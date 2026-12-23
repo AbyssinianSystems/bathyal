@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -lgdi32
-// bathyal-pending: no window is shown on screen yet (M5)
-// bathyal-pending-32: no window is shown on screen yet (M5)
 //
 // M5 gate: a window with a button opens on screen and responds to a click. A
 // frameless topmost popup (so no nonclient metrics or other windows get in the
