@@ -14,10 +14,8 @@
 
 extern crate alloc;
 
-use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -45,6 +43,10 @@ mod mem;
 mem_private!();
 
 mod button;
+
+#[path = "../../lock.rs"]
+mod lock;
+use lock::Locked;
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
 #[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
@@ -152,28 +154,6 @@ core::arch::global_asm!(
 
 // ---- state ----
 
-/// A spin lock over the process's window state. Held only for table updates.
-struct Locked<T> {
-    busy: AtomicBool,
-    value: UnsafeCell<T>,
-}
-
-// SAFETY: access to `value` is serialized by `busy`.
-unsafe impl<T> Sync for Locked<T> {}
-
-impl<T> Locked<T> {
-    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        while self.busy.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            core::hint::spin_loop();
-        }
-        // SAFETY: the lock is held; `f` cannot reach this lock again because it
-        // never calls a window procedure.
-        let r = f(unsafe { &mut *self.value.get() });
-        self.busy.store(false, Ordering::Release);
-        r
-    }
-}
-
 struct Class {
     atom: u16,
     name: Vec<u16>,
@@ -232,17 +212,14 @@ struct State {
     initialized: bool,
 }
 
-static STATE: Locked<State> = Locked {
-    busy: AtomicBool::new(false),
-    value: UnsafeCell::new(State {
-        classes: Vec::new(),
-        next_atom: 0xC000,
-        windows: Vec::new(),
-        next_unique: 1,
-        queues: Vec::new(),
-        initialized: false,
-    }),
-};
+static STATE: Locked<State> = Locked::new(State {
+    classes: Vec::new(),
+    next_atom: 0xC000,
+    windows: Vec::new(),
+    next_unique: 1,
+    queues: Vec::new(),
+    initialized: false,
+});
 
 impl State {
     fn window(&self, hwnd: usize) -> Option<&Window> {
@@ -958,3 +935,4 @@ pub unsafe extern "system" fn TranslateMessage(msg: *const MSG) -> BOOL {
     }
     TRUE
 }
+
