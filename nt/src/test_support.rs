@@ -117,6 +117,9 @@ impl MockPlatform {
     }
 }
 
+/// The mock treats guest addresses below this as unmapped.
+pub const BAD_POINTER_LIMIT: u64 = 0x10000;
+
 impl Platform for MockPlatform {
     fn page_size(&self) -> usize {
         PAGE
@@ -153,6 +156,25 @@ impl Platform for MockPlatform {
         // SAFETY: tests pass ranges the mock mapped.
         unsafe { core::ptr::write_bytes(addr, 0, len) };
         self.protects.borrow_mut().push((addr as usize, len, Protection::NoAccess));
+        Ok(())
+    }
+
+    /// Addresses below 64K (where Windows maps nothing) stand for bad pointers.
+    fn read_guest(&self, addr: u64, buf: &mut [u8]) -> platform::Result<()> {
+        if addr < BAD_POINTER_LIMIT {
+            return Err(Error::new(ErrorKind::Other, 14));
+        }
+        // SAFETY: tests pass memory they own.
+        unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), buf.len()) };
+        Ok(())
+    }
+
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> platform::Result<()> {
+        if addr < BAD_POINTER_LIMIT {
+            return Err(Error::new(ErrorKind::Other, 14));
+        }
+        // SAFETY: tests pass memory they own.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
         Ok(())
     }
 
