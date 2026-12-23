@@ -274,3 +274,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `.github/dependabot.yml` | Original |
 | `scripts/check-toolchain-age.sh` | Original |
 | `.github/workflows/toolchain-age.yml` | Original |
+| `tests/programs/gdi_dib.c` | Original |
+| `tests/expected/gdi_dib.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
+| `tests/expected/gdi_dib.stdout` | Captured on Windows 11 from tests/programs/gdi_dib.c (scripts/diff-run.sh --capture gdi_dib) |
+| `tests/expected/gdi_dib.32.exitcode` | Captured on Windows 11 from tests/programs/gdi_dib.c built for i686 (scripts/diff-run.sh --capture gdi_dib.32) |
+| `tests/expected/gdi_dib.32.stdout` | Captured on Windows 11 from tests/programs/gdi_dib.c built for i686 (scripts/diff-run.sh --capture gdi_dib.32) |
