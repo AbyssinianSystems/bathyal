@@ -38,8 +38,11 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, Protection, Result, StdStream, StreamKind, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame,
 };
+
+mod wayland;
+use wayland::Wayland;
 
 const PR_SET_SYSCALL_USER_DISPATCH: libc::c_int = 59;
 const PR_SYS_DISPATCH_ON: libc::c_ulong = 1;
@@ -549,12 +552,53 @@ pub struct LinuxPlatform {
     /// Where to record the full 32-bit Windows exit code. A Linux exit status keeps
     /// only the low 8 bits.
     exit_code_file: Option<std::fs::File>,
+    /// The Wayland connection, made when the first window is shown (ADR-023).
+    display: std::sync::Mutex<Display>,
+}
+
+#[derive(Default)]
+enum Display {
+    /// No window shown yet.
+    #[default]
+    Untried,
+    /// No compositor, or the connection failed: windows are discarded.
+    Off,
+    On(Box<Wayland>),
 }
 
 impl LinuxPlatform {
     /// Record each exit code, in decimal, to `file` before exiting.
     pub fn with_exit_code_file(file: std::fs::File) -> Self {
-        Self { exit_code_file: Some(file) }
+        Self { exit_code_file: Some(file), ..Self::default() }
+    }
+
+    /// Run `f` on the Wayland connection, with `connect` connecting first if no
+    /// window has been shown yet. A failure is logged once and turns the display
+    /// off.
+    fn with_display<R: Default>(&self, connect: bool, f: impl FnOnce(&mut Wayland) -> std::io::Result<R>) -> R {
+        let mut display = self.display.lock().unwrap_or_else(|e| e.into_inner());
+        if connect && matches!(*display, Display::Untried) {
+            *display = match Wayland::connect() {
+                Ok(w) => Display::On(Box::new(w)),
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        self.log(format_args!("no Wayland display, windows stay off screen: {e}"));
+                    }
+                    Display::Off
+                }
+            };
+        }
+        let Display::On(w) = &mut *display else {
+            return R::default();
+        };
+        match f(w) {
+            Ok(r) => r,
+            Err(e) => {
+                self.log(format_args!("Wayland connection lost, windows stay off screen: {e}"));
+                *display = Display::Off;
+                R::default()
+            }
+        }
     }
 
     /// Install the process-wide signal handlers, once.
@@ -853,7 +897,7 @@ impl Platform for LinuxPlatform {
 
     fn spawn_guest(&self, entry: GuestEntry) -> Result<()> {
         // Setup needs only map and log; exits go through the caller's platform.
-        let platform = LinuxPlatform { exit_code_file: None };
+        let platform = LinuxPlatform::default();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .stack_size(256 * 1024)
@@ -1008,6 +1052,22 @@ impl Platform for LinuxPlatform {
             return Err(last_error());
         }
         Ok(())
+    }
+
+    fn window_show(&self, width: u32, height: u32) -> u32 {
+        self.with_display(true, |w| w.show(width, height))
+    }
+
+    fn window_present(&self, id: u32, pixels: &[u32], width: u32, height: u32, stride: u32) {
+        self.with_display(false, |w| w.present(id, pixels, width, height, stride));
+    }
+
+    fn window_destroy(&self, id: u32) {
+        self.with_display(false, |w| w.destroy(id));
+    }
+
+    fn input_poll(&self) -> Option<PointerEvent> {
+        self.with_display(false, |w| w.poll())
     }
 }
 
