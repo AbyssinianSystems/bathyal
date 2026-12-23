@@ -86,6 +86,16 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `nt/src/syscalls.rs` | Original |
 | `platform-linux/Cargo.toml` | Original |
 | `platform-linux/src/lib.rs` | Original |
+| `platform-linux/src/clock.rs` | Original |
+| `guest/ntdll/src/clock.rs` | Original |
+| `docs/adr/ADR-021-guest-clock-function.md` | Original |
+| `tests/programs/clock.c` | Original |
+| `tests/expected/clock.exitcode` | Captured on Windows 11 from tests/programs/clock.c (scripts/diff-run.sh --capture clock) |
+| `tests/expected/clock.stdout` | Captured on Windows 11 from tests/programs/clock.c (scripts/diff-run.sh --capture clock) |
+| `tests/expected/clock.meta` | Written with the capture of tests/programs/clock.c (scripts/diff-run.sh --capture) |
+| `tests/expected/clock.32.exitcode` | Captured on Windows 11 from tests/programs/clock.c built for i686 (scripts/diff-run.sh --capture clock.32) |
+| `tests/expected/clock.32.stdout` | Captured on Windows 11 from tests/programs/clock.c built for i686 (scripts/diff-run.sh --capture clock.32) |
+| `tests/expected/clock.32.meta` | Written with the capture of tests/programs/clock.c built for i686 (scripts/diff-run.sh --capture clock.32) |
 | `platform/Cargo.toml` | Original |
 | `platform/src/lib.rs` | Original |
 | `runner/Cargo.toml` | Original |
