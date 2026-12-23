@@ -503,6 +503,11 @@ wow64_calls! {
     BathyalWaitOnAddress = abi::NT_BATHYAL_WAIT_ON_ADDRESS, [VALUE, VALUE, VALUE];
     BathyalWakeAddress = abi::NT_BATHYAL_WAKE_ADDRESS, [VALUE, VALUE];
     BathyalNotImplemented = abi::NT_BATHYAL_NOT_IMPLEMENTED, [VALUE, VALUE];
+    // The display calls take values and pointers to 32-bit fields only.
+    BathyalWindowShow = abi::NT_BATHYAL_WINDOW_SHOW, [VALUE, VALUE, VALUE];
+    BathyalWindowPresent = abi::NT_BATHYAL_WINDOW_PRESENT, [VALUE, VALUE, VALUE, VALUE, VALUE];
+    BathyalWindowDestroy = abi::NT_BATHYAL_WINDOW_DESTROY, [VALUE];
+    BathyalInputPoll = abi::NT_BATHYAL_INPUT_POLL, [VALUE];
 }
 
 /// Report STATUS_NOT_IMPLEMENTED for `what`, through the host's log.

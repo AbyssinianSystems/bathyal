@@ -99,6 +99,11 @@ syscall_stub!(BathyalWakeAddress, abi::NT_BATHYAL_WAKE_ADDRESS);
 // Bathyal-private: BathyalNotImplemented(name: *const u8, len: usize) -> NTSTATUS.
 // Guest DLLs call it from every stub so the host logs which function was reached.
 syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);
+// Bathyal-private display calls (ADR-023), for guest user32.
+syscall_stub!(BathyalWindowShow, abi::NT_BATHYAL_WINDOW_SHOW);
+syscall_stub!(BathyalWindowPresent, abi::NT_BATHYAL_WINDOW_PRESENT);
+syscall_stub!(BathyalWindowDestroy, abi::NT_BATHYAL_WINDOW_DESTROY);
+syscall_stub!(BathyalInputPoll, abi::NT_BATHYAL_INPUT_POLL);
 
 /// Signature shared by DLL entry points and TLS callbacks.
 type InitFn = unsafe extern "system" fn(module: usize, reason: u32, reserved: usize) -> i32;

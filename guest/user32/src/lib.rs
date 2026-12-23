@@ -61,6 +61,21 @@ use lock::Locked;
 #[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     fn BathyalNotImplemented(name: *const u8, len: usize) -> i32;
+    // Display calls (ADR-023): NTSTATUS results.
+    fn BathyalWindowShow(width: u32, height: u32, id: *mut u32) -> i32;
+    fn BathyalWindowPresent(id: u32, pixels: *const u32, width: u32, height: u32, stride: u32) -> i32;
+    fn BathyalWindowDestroy(id: u32) -> i32;
+    fn BathyalInputPoll(event: *mut InputEvent) -> i32;
+}
+
+/// What BathyalInputPoll writes (nt/src/abi.rs `InputEvent`).
+#[repr(C)]
+#[derive(Default)]
+struct InputEvent {
+    window: u32,
+    x: i32,
+    y: i32,
+    buttons: u32,
 }
 
 #[cfg_attr(target_arch = "x86", link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated"))]
@@ -93,6 +108,7 @@ unsafe extern "system" {
     fn DeleteObject(object: HGDIOBJ) -> BOOL;
     fn DeleteDC(dc: HDC) -> BOOL;
     fn GdiFlush() -> BOOL;
+    pub(crate) fn CreateSolidBrush(color: u32) -> HBRUSH;
 }
 
 const INFINITE: u32 = u32::MAX;
@@ -195,6 +211,8 @@ pub(crate) struct Window {
     erase: bool,
     /// Where the window's painting goes, made by the first BeginPaint.
     surface: Option<Surface>,
+    /// A shown top-level window's id on the host display (ADR-023), else 0.
+    host: u32,
     thread: u32,
     /// WM_DESTROY has been sent: DestroyWindow on it again does nothing.
     destroying: bool,
@@ -208,6 +226,10 @@ struct Surface {
     dc: usize,
     bitmap: usize,
     old: usize,
+    /// The DIB's pixels, `width` by `height`, rows top down.
+    bits: usize,
+    width: i32,
+    height: i32,
 }
 
 struct Queue {
@@ -231,6 +253,8 @@ struct State {
     initialized: bool,
     /// The cursor position on the screen.
     cursor: (i32, i32),
+    /// The mouse buttons down, as the host display last reported them.
+    host_buttons: u32,
     next_z: u64,
 }
 
@@ -242,6 +266,7 @@ static STATE: Locked<State> = Locked::new(State {
     queues: Vec::new(),
     initialized: false,
     cursor: (0, 0),
+    host_buttons: 0,
     next_z: 1,
 });
 
@@ -631,6 +656,7 @@ pub unsafe extern "system" fn CreateWindowExW(
             update: None,
             erase: false,
             surface: None,
+            host: 0,
             thread: me,
             destroying: false,
             pressed: false,
@@ -715,11 +741,15 @@ fn send_ncdestroy(hwnd: usize) {
     }
     if STATE.with(|s| s.window(hwnd).is_some()) {
         send(hwnd, WM_NCDESTROY, 0, 0);
-        let surface = STATE.with(|s| {
-            let surface = s.window_mut(hwnd).and_then(|w| w.surface.take());
+        let (surface, host) = STATE.with(|s| {
+            let taken = s.window_mut(hwnd).map(|w| (w.surface.take(), w.host)).unwrap_or((None, 0));
             s.remove(hwnd);
-            surface
+            taken
         });
+        if host != 0 {
+            // SAFETY: plain ntdll call.
+            unsafe { BathyalWindowDestroy(host) };
+        }
         if let Some(surface) = surface {
             free_surface(surface);
         }
@@ -777,6 +807,13 @@ pub extern "system" fn ShowWindow(hwnd: HWND, cmd: SHOW_WINDOW_CMD) -> BOOL {
                 s.invalidate_tree(hwnd as usize);
             }
         });
+        let top = with_window(hwnd, |w| (w.parent == 0 && w.host == 0).then_some((w.cx, w.cy))).flatten();
+        if let Some((cx, cy)) = top {
+            let mut id = 0;
+            // SAFETY: plain ntdll call with a local out value.
+            unsafe { BathyalWindowShow(cx.max(1) as u32, cy.max(1) as u32, &mut id) };
+            with_window(hwnd, |w| w.host = id);
+        }
     }
     was as BOOL
 }
@@ -970,6 +1007,9 @@ pub extern "system" fn PostQuitMessage(code: i32) {
 /// order Windows documents: posted messages, input, WM_QUIT, then WM_PAINT for a
 /// window that needs painting (left in place until the window is painted).
 fn peek(out: &mut MSG, filter: HWND, min: u32, max: u32, remove: bool) -> bool {
+    if STATE.with(|s| s.host_windows()) {
+        poll_host_input();
+    }
     let me = current_thread();
     let mut input_taken = false;
     let found = STATE.with(|s| {
@@ -1089,9 +1129,11 @@ pub unsafe extern "system" fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, m
         if peek(out, hwnd, min, max, true) {
             return (out.message != WM_QUIT) as BOOL;
         }
-        let event = STATE.with(|s| s.queue(current_thread()).event);
+        // Host input does not set the queue's event, so look again every 10 ms
+        // while a window is on the host display.
+        let (event, timeout) = STATE.with(|s| (s.queue(current_thread()).event, if s.host_windows() { 10 } else { INFINITE }));
         // SAFETY: the queue's event handle.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        unsafe { WaitForSingleObject(event, timeout) };
     }
 }
 
@@ -1203,7 +1245,14 @@ fn create_surface(cx: i32, cy: i32) -> Option<Surface> {
             return None;
         }
         let old = SelectObject(dc, bitmap);
-        Some(Surface { dc: dc as usize, bitmap: bitmap as usize, old: old as usize })
+        Some(Surface {
+            dc: dc as usize,
+            bitmap: bitmap as usize,
+            old: old as usize,
+            bits: bits as usize,
+            width: cx.max(1),
+            height: cy.max(1),
+        })
     }
 }
 
@@ -1266,7 +1315,145 @@ pub unsafe extern "system" fn EndPaint(hwnd: HWND, _ps: *const PAINTSTRUCT) -> B
     }
     // SAFETY: plain gdi32 call.
     unsafe { GdiFlush() };
+    present(hwnd as usize);
     TRUE
+}
+
+/// Show the top-level window holding `hwnd` on the host display, if it is there:
+/// its surface with each visible child's surface drawn over it at the child's
+/// position, clipped to the parent.
+fn present(hwnd: usize) {
+    let frame = STATE.with(|s| {
+        let mut top = hwnd;
+        while let Some(w) = s.window(top) {
+            if w.parent == 0 {
+                break;
+            }
+            top = w.parent;
+        }
+        let w = s.window(top)?;
+        if w.host == 0 {
+            return None;
+        }
+        let (cx, cy) = (w.cx.max(1), w.cy.max(1));
+        let mut frame = alloc::vec![0u32; cx as usize * cy as usize];
+        let clip = RECT { left: 0, top: 0, right: cx, bottom: cy };
+        s.compose(top, &mut frame, cx, 0, 0, clip);
+        Some((w.host, frame, cx, cy))
+    });
+    if let Some((host, frame, cx, cy)) = frame {
+        // SAFETY: plain ntdll call with a local buffer of cx * cy pixels.
+        unsafe { BathyalWindowPresent(host, frame.as_ptr(), cx as u32, cy as u32, cx as u32) };
+    }
+}
+
+impl State {
+    /// Draw window `hwnd`'s surface into `frame` (rows `stride` pixels) with its
+    /// client origin at (`x`, `y`), inside `clip`, then its visible children over it
+    /// in stacking order.
+    fn compose(&self, hwnd: usize, frame: &mut [u32], stride: i32, x: i32, y: i32, clip: RECT) {
+        let Some(w) = self.window(hwnd) else {
+            return;
+        };
+        let clip = RECT {
+            left: clip.left.max(x),
+            top: clip.top.max(y),
+            right: clip.right.min(x + w.cx),
+            bottom: clip.bottom.min(y + w.cy),
+        };
+        if clip.left >= clip.right || clip.top >= clip.bottom {
+            return;
+        }
+        if let Some(sf) = &w.surface {
+            for row in clip.top..clip.bottom.min(y + sf.height) {
+                let (from, to) = (clip.left, clip.right.min(x + sf.width));
+                if from >= to {
+                    break;
+                }
+                let src = ((row - y) * sf.width + (from - x)) as usize;
+                let dst = (row * stride + from) as usize;
+                let n = (to - from) as usize;
+                // SAFETY: the DIB holds sf.width * sf.height pixels and the source
+                // run lies inside it; the destination run lies inside `frame`.
+                let pixels = unsafe { core::slice::from_raw_parts((sf.bits as *const u32).add(src), n) };
+                frame[dst..dst + n].copy_from_slice(pixels);
+            }
+        }
+        let mut children: Vec<(u64, usize, i32, i32)> = self
+            .windows
+            .iter()
+            .flatten()
+            .filter(|c| c.parent == hwnd && c.style & WS_VISIBLE != 0)
+            .map(|c| (c.z, c.hwnd, c.x, c.y))
+            .collect();
+        children.sort_unstable();
+        for (_, child, cx, cy) in children {
+            self.compose(child, frame, stride, x + cx, y + cy, clip);
+        }
+    }
+
+    fn host_windows(&self) -> bool {
+        self.windows.iter().flatten().any(|w| w.host != 0)
+    }
+}
+
+/// Mark a window's whole client area for painting and erasing.
+pub(crate) fn invalidate(hwnd: HWND) {
+    STATE.with(|s| {
+        if let Some(w) = s.window_mut(hwnd as usize) {
+            w.update = Some(RECT { left: 0, top: 0, right: w.cx.max(0), bottom: w.cy.max(0) });
+            w.erase = true;
+        }
+    });
+}
+
+/// Turn host pointer events into cursor moves and button input (ADR-023): the
+/// cursor goes to the window's position plus the point in it, and a change of the
+/// left button goes through the same input path as SendInput.
+fn poll_host_input() {
+    loop {
+        let mut e = InputEvent::default();
+        // SAFETY: plain ntdll call with a local out value.
+        if unsafe { BathyalInputPoll(&mut e) } != 0 {
+            return;
+        }
+        let change = STATE.with(|s| {
+            let w = s.windows.iter().flatten().find(|w| w.host == e.window && w.parent == 0)?;
+            s.cursor = (w.x + e.x, w.y + e.y);
+            let was = core::mem::replace(&mut s.host_buttons, e.buttons);
+            Some((was ^ e.buttons) & 1 != 0)
+        });
+        if change == Some(true) {
+            if e.buttons & 1 != 0 {
+                post_button(WM_LBUTTONDOWN, MK_LBUTTON as WPARAM);
+            } else {
+                post_button(WM_LBUTTONUP, 0);
+            }
+        }
+    }
+}
+
+/// Queue a mouse button message at the cursor for the window under it.
+fn post_button(msg: u32, wp: WPARAM) {
+    let event = STATE.with(|s| {
+        let (x, y) = s.cursor;
+        let (hwnd, cx, cy) = s.window_from_point(x, y)?;
+        let thread = s.window(hwnd)?.thread;
+        let q = s.queue(thread);
+        q.input.push_back(MSG {
+            hwnd: hwnd as HWND,
+            message: msg,
+            wParam: wp,
+            lParam: make_lparam(cx, cy),
+            pt: POINT { x, y },
+            ..MSG::default()
+        });
+        Some(q.event)
+    });
+    if let Some(event) = event {
+        // SAFETY: the queue's event handle.
+        unsafe { SetEvent(event) };
+    }
 }
 
 // ---- input ----
@@ -1363,25 +1550,7 @@ pub unsafe extern "system" fn SendInput(count: u32, inputs: *const INPUT, size: 
                 return i as u32;
             }
         };
-        let event = STATE.with(|s| {
-            let (x, y) = s.cursor;
-            let (hwnd, cx, cy) = s.window_from_point(x, y)?;
-            let thread = s.window(hwnd)?.thread;
-            let q = s.queue(thread);
-            q.input.push_back(MSG {
-                hwnd: hwnd as HWND,
-                message: msg,
-                wParam: wp,
-                lParam: make_lparam(cx, cy),
-                pt: POINT { x, y },
-                ..MSG::default()
-            });
-            Some(q.event)
-        });
-        if let Some(event) = event {
-            // SAFETY: the queue's event handle.
-            unsafe { SetEvent(event) };
-        }
+        post_button(msg, wp);
     }
     count
 }
