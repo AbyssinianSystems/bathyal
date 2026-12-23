@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -lgdi32
-// bathyal-pending: gdi32 is not implemented yet (M5)
-// bathyal-pending-32: gdi32 is not implemented yet (M5)
 //
 // M5: GDI drawing into a memory DC, with no window and no screen. A 16x8 32-bit
 // top-down DIB section is selected into a memory DC; FillRect, SetPixel and
