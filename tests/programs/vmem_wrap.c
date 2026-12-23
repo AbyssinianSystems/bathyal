@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-cflags: -nostdlib -e entry -lkernel32 -lntdll -fno-tree-loop-distribute-patterns
+// bathyal-allow-stub-32: a WoW64 argument Bathyal does not convert yet
 //
 // Virtual memory ranges that wrap or leave the address space: address plus size, or
 // that sum rounded up to a page, passes the top of user memory or of a pointer.
