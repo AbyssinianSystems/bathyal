@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! The C heap is the process heap, as in Microsoft's C runtime.
 
 use core::ffi::c_void;

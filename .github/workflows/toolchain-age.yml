@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Weekly reminder to bump the pinned Rust toolchain (scripts/check-toolchain-age.sh).
+# Kept out of ci.yml so a new stable release never turns an unrelated PR red.
+name: toolchain-age
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pinned Rust is at most two releases behind stable
+        run: scripts/check-toolchain-age.sh

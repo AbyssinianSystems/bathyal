@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Files and directories, on top of ntdll's NT file calls.
 //!
 //! Original, from the Win32 documentation of each function and behavior observed on

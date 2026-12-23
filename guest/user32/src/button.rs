@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! The built-in BUTTON class: push buttons only. A click is a left button press
 //! and release inside the button; the release sends the parent WM_COMMAND with
 //! BN_CLICKED, while the release is being handled (window_basic capture).

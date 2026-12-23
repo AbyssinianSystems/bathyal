@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Bathyal's guest `kernel32.dll`. Milestone 1 exports: GetStdHandle, WriteConsoleW,
 //! WriteFile, GetLastError, ExitProcess. Each is a thin layer over ntdll, as on Windows.
 

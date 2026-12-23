@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! errno, the runtime's internal locks, locale queries, environment, time, threads,
 //! assertions, and the functions programs import that Bathyal does not support yet.
 //!

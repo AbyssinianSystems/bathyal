@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# cargo-deny policy (ADR-018). CI runs `cargo deny check` for the host workspace
+# and, with --manifest-path guest/Cargo.toml, for the guest DLLs.
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on any RustSec vulnerability, unmaintained or unsound notice, or yanked crate.
+yanked = "deny"
+
+[licenses]
+# Licenses compatible with GPL-3.0-or-later and, for guest/, with the ADR-017
+# exception. Never GPL-2.0-only. Add a license here only with an ADR.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-or-later",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+# Bathyal's own crates are unpublished and carry GPL-3.0-or-later (with the
+# guest exception under guest/); this policy is about third-party code.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

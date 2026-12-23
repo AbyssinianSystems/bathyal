@@ -3,7 +3,7 @@
 Bathyal is a Rust runtime that runs unmodified Windows PE programs by acting as the Windows NT kernel and its core services. It runs on Linux first and on its own Rust kernel later. Guest code runs natively on the CPU; every system call it makes is answered by Bathyal.
 
 - Repo: public, in the Abyssinian Systems GitHub org
-- License: GPL-3.0-or-later
+- License: GPL-3.0-or-later; `guest/` adds a section 7 exception for the Windows programs that load it (ADR-017)
 - Owner: Rihoj (James Ray)
 
 ## Architecture
@@ -56,13 +56,14 @@ cargo clippy --workspace -- -D warnings
 - A test fails if Bathyal logs a `STATUS_NOT_IMPLEMENTED` stub its source does not allow. `// bathyal-allow-stub: WHAT` allows one (WHAT is the logged text before `: STATUS_NOT_IMPLEMENTED`, without `guest `, e.g. `kernel32.GetModuleHandleA`); `// bathyal-allow-stub-32: WHAT` allows it for the i686 build only. Allow only deliberate stubs; an accidental one gets an issue.
 - `diff-run.sh` limits each run to `BATHYAL_TIMEOUT` seconds (default 120) and prints Bathyal's stderr for a failing run.
 - `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`, or `guest/target/i686-pc-windows-gnu/release` for a 32-bit program. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
+- `rust-toolchain.toml` pins Rust. Bump it alone, in its own PR, whenever `.github/workflows/toolchain-age.yml` (weekly) reports the pin more than two releases behind stable. `scripts/mingw-packages.txt` pins MinGW; keep WSL on the same versions.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
 
 ## Rules
 
-- **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and GPL/LGPL-compatible sources only.
+- **No Microsoft code.** Never disassemble, decompile or copy Microsoft binaries or leaked source. Use documentation, windows-rs metadata, behavior observed on real Windows, and sources whose license is compatible with GPL-3.0-or-later only. Never GPL-2.0-only code (ADR-018).
 - **Record provenance.** Anything ported from Raven, Wine or another project gets a `PROVENANCE.md` entry (repo, path, commit, license) before the commit lands. Original code is marked original.
-- **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- **SPDX headers** on every source file: `// SPDX-License-Identifier: GPL-3.0-or-later`. Under `guest/`: `GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception` (ADR-017); code ported into `guest/` must allow that exception, so no GPL-only code there.
 - **Behavior comes from tests.** Each new API gets a MinGW test program and expected output captured on Windows. No test, no claim that it works.
 - **One test suite, two backends.** Tests must not depend on Linux details, so they pass unchanged on Bathyal's own kernel later.
 - **Stay in scope.** Implement only what the current milestone's test programs call. Stub everything else with a logged `STATUS_NOT_IMPLEMENTED`.
