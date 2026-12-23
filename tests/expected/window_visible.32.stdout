@@ -1,0 +1,14 @@
+  WM_PARENTNOTIFY event=0001 id=101 child_is_window=1
+client: 0 0 300 200
+ShowWindow
+  WM_SHOWWINDOW 1
+UpdateWindow
+  WM_PAINT dc=1 rcPaint=0 0 300 200
+IsWindowVisible: 1 button: 1
+button center on screen: 180 140
+SetCursorPos: 1
+SendInput: 2
+  WM_PARENTNOTIFY event=0201 x=80 y=40
+  WM_COMMAND id=101 code=0 from_button=1
+clicked: 1
+  WM_DESTROY
