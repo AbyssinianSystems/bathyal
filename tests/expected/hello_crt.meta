@@ -1,0 +1,4 @@
+hash: 6c4ccd32d4e79290478ff72fdd04449834203bb42a1caa058ec26f4d915717d9
+flags: -O2 -Wall -Wextra -Werror -Wno-array-bounds
+gcc: x86_64-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

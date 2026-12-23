@@ -1,0 +1,4 @@
+hash: 197caa8735f41e1660c15b41edd00ba4f165184e4114cd15907f75ae29e548cd
+flags: -O2 -Wall -Wextra -Werror -nostdlib -e _entry -lkernel32 -Wno-array-bounds
+gcc: i686-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

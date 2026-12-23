@@ -10,6 +10,9 @@
 # TEST is a name (hello), a source (tests/programs/hello.c) or an exe (build/tests/hello.exe).
 # NAME.32 (hello.32) is the i686 build of tests/programs/NAME.c.
 # Expected results live in tests/expected/TEST.stdout and tests/expected/TEST.exitcode.
+# tests/expected/TEST.meta records what the capture came from: a hash of the test's
+# inputs (scripts/test-inputs.sh), its flags, compiler and Windows version. When the
+# inputs no longer match the hash, expected mode prints STALE and exits 1.
 # Stdout is captured through a pipe on both sides, so neither side has a console.
 # If tests/programs/TEST.stdin exists, it is the program's standard input on both
 # sides (a file, as with `program < TEST.stdin`); otherwise stdin is inherited.
@@ -36,6 +39,11 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/test-inputs.sh
+. "$root/scripts/test-inputs.sh"
+# Tests in PRs opened before captures had a meta file. Remove a name once its
+# meta is committed; add none.
+no_meta_yet=" bad_pointers clock sysinfo waiters window_visible "
 mode=expected
 case "${1:-}" in
     --windows) mode=windows; shift ;;
@@ -135,8 +143,23 @@ run_bathyal() {
     fi
 }
 
+# meta_hash FILE: the input hash a meta file records, empty if there is none.
+meta_hash() {
+    [ ! -f "$1" ] || sed -n 's/^hash: //p' "$1"
+}
+
 if [ "$mode" = capture ]; then
-    run_windows "$expected/$name.stdout" "$expected/$name.exitcode"
+    # The meta must describe the exe that ran, not a source edited since the build.
+    built="$root/build/tests/$name.meta"
+    if [ "$(meta_hash "$built")" != "$(test_hash "$name")" ]; then
+        echo "$exe is older than its source: run scripts/build-tests.sh" >&2
+        exit 2
+    fi
+    run_windows "$work/captured.stdout" "$work/captured.exitcode"
+    winver=$(cd /mnt/c && cmd.exe /c ver | tr -d '\r' | grep -m1 .)
+    cp "$work/captured.stdout" "$expected/$name.stdout"
+    cp "$work/captured.exitcode" "$expected/$name.exitcode"
+    { cat "$built"; echo "windows: $winver"; } >"$expected/$name.meta"
     echo "captured tests/expected/$name.stdout (exit $(cat "$expected/$name.exitcode"))"
     exit 0
 fi
@@ -145,6 +168,16 @@ if [ "$mode" = windows ]; then
     run_windows "$work/want.stdout" "$work/want.exitcode"
     label="windows"
 else
+    # Before the pending check, so a pending test cannot hide a stale capture.
+    if [ -f "$expected/$name.meta" ] || [[ "$no_meta_yet" != *" $base "* ]]; then
+        if [ "$(meta_hash "$expected/$name.meta")" != "$(test_hash "$name")" ]; then
+            echo "STALE $name: tests/expected/$name.meta is missing or does not match the test's source, flags or stdin."
+            echo "  Recapture on Windows: scripts/build-tests.sh && scripts/diff-run.sh --capture $name"
+            exit 1
+        fi
+    else
+        echo "note: $name has no meta file, so its capture is not checked against its source"
+    fi
     cp "$expected/$name.stdout" "$work/want.stdout"
     cp "$expected/$name.exitcode" "$work/want.exitcode"
     label="expected"
