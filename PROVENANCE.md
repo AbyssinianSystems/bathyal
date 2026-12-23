@@ -287,3 +287,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/ntdll/src/clock.rs` | Original |
 | `docs/adr/ADR-021-guest-clock-function.md` | Original |
 | `tests/programs/clock.c` | Original |
+| `tests/expected/clock.exitcode` | Captured on Windows 11 from tests/programs/clock.c (scripts/diff-run.sh --capture clock) |
+| `tests/expected/clock.stdout` | Captured on Windows 11 from tests/programs/clock.c (scripts/diff-run.sh --capture clock) |
+| `tests/expected/clock.32.exitcode` | Captured on Windows 11 from tests/programs/clock.c built for i686 (scripts/diff-run.sh --capture clock.32) |
+| `tests/expected/clock.32.stdout` | Captured on Windows 11 from tests/programs/clock.c built for i686 (scripts/diff-run.sh --capture clock.32) |
