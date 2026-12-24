@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Bug report
+description: Bathyal does something Windows does not, or crashes.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what Windows does, and what Bathyal did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The program and its command line. Do not attach Microsoft binaries.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      value: "- [ ] A test that fails today passes and matches Windows output"
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Distribution, kernel version (uname -r), WSL or not, and whether the program is 32-bit or 64-bit.
+  - type: textarea
+    id: log
+    attributes:
+      label: Bathyal's stderr
+      render: text
