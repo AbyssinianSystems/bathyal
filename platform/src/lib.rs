@@ -5,9 +5,9 @@
 //! userspace backend implements it first; Bathyal's own kernel implements it later.
 //! This crate is `no_std` so the same trait compiles into that kernel.
 //!
-//! Milestone 1 needs: map memory with protections, change protections, run guest code
-//! with GS pointing at a TEB, deliver guest system calls to a handler, write to the
-//! standard streams, log, and exit.
+//! It covers memory and its protections, guest threads (their system calls and faults go
+//! to a [`GuestHandler`]), waits and wakes, clocks, the standard streams, files, windows
+//! and pointer input, logging, and exit.
 
 #![no_std]
 

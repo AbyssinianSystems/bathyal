@@ -102,6 +102,15 @@ fn environment(settings: &[(String, String)]) -> Vec<String> {
     variables.into_values().collect()
 }
 
+/// Write `code` in decimal to the `--exit-code-file`.
+fn record_exit_code(mut file: &std::fs::File, code: u32) {
+    use std::io::Write;
+    if let Err(e) = file.write_all(format!("{code}\n").as_bytes()) {
+        // Not eprintln, which panics when standard error is gone.
+        let _ = writeln!(std::io::stderr(), "bathyal: cannot record exit code {code}: {e}");
+    }
+}
+
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
@@ -161,17 +170,16 @@ fn main() -> ExitCode {
         }
     };
 
-    let platform = match exit_code_file {
-        None => LinuxPlatform::default(),
-        Some(path) => match std::fs::File::create(&path) {
-            Ok(file) => LinuxPlatform::with_exit_code_file(file),
+    if let Some(path) = exit_code_file {
+        match std::fs::File::create(&path) {
+            Ok(file) => platform_linux::on_exit(move |code| record_exit_code(&file, code)),
             Err(e) => {
                 eprintln!("bathyal: {}", escape_controls(&format!("{}: {e}", path.display())));
                 return ExitCode::from(2);
             }
-        },
-    };
-    let platform: &'static LinuxPlatform = Box::leak(Box::new(platform));
+        }
+    }
+    let platform: &'static LinuxPlatform = Box::leak(Box::default());
 
     let exe = match std::fs::read(&program) {
         Ok(bytes) => bytes,
