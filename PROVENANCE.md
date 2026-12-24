@@ -59,6 +59,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Code page 1252 from 0x80 to 0x9F, U+0191 converting to 0x83, `CT_CTYPE1` classes and `LCMapStringW` case mapping of its characters, `GetCPInfo` results, `MB_PRECOMPOSED` allowed with UTF-8 | guest/kernel32/src/text.rs, guest/kernel32/src/locale.rs | Observed on Windows 11 via tests/programs/codepage.c |
 | `GetModuleFileNameW` cutting a path that does not fit, `GetConsoleMode` and `SetConsoleMode` on a pipe (error 6), missing modules (error 126) | guest/kernel32/src/startup.rs, guest/kernel32/src/system.rs | Observed on Windows 11 via tests/programs/startup.c |
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
+| `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
+| `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
 | `SLIST_HEADER` layouts | guest/kernel32/src/slist.rs | windows-rs metadata |
 | Output of the official `sqlite3.exe` | tests/expected/sqlite_official.stdout | Observed on Windows 11 via tests/programs/sqlite_official.stdin |
 
@@ -435,3 +437,17 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/sqlite_official.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
 | `tests/expected/sqlite_official.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official.stdin |
 | `tests/expected/sqlite_official.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/programs/file_info.c` | Original |
+| `tests/expected/file_info.exitcode` | Captured on Windows 11 from tests/programs/file_info.c |
+| `tests/expected/file_info.meta` | Written with the capture of tests/programs/file_info.c |
+| `tests/expected/file_info.stdout` | Captured on Windows 11 from tests/programs/file_info.c |
+| `tests/expected/file_info.32.exitcode` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/expected/file_info.32.meta` | Written with the capture of tests/programs/file_info.c built for i686 |
+| `tests/expected/file_info.32.stdout` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/programs/filetime.c` | Original |
+| `tests/expected/filetime.exitcode` | Captured on Windows 11 from tests/programs/filetime.c |
+| `tests/expected/filetime.meta` | Written with the capture of tests/programs/filetime.c |
+| `tests/expected/filetime.stdout` | Captured on Windows 11 from tests/programs/filetime.c |
+| `tests/expected/filetime.32.exitcode` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |
+| `tests/expected/filetime.32.meta` | Written with the capture of tests/programs/filetime.c built for i686 |
+| `tests/expected/filetime.32.stdout` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |

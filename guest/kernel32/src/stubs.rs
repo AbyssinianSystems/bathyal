@@ -43,17 +43,14 @@ stubs! {
     UnhandledExceptionFilter(_pointers: *const c_void) -> i32 = 0;
     OutputDebugStringW(_text: *const u16);
     SetEnvironmentVariableW(_name: *const u16, _value: *const u16) -> BOOL = FALSE;
-    GetCurrentDirectoryW(_length: u32, _buffer: *mut u16) -> u32 = 0;
     DuplicateHandle(_from: HANDLE, _handle: HANDLE, _to: HANDLE, _new: *mut HANDLE, _access: u32, _inherit: BOOL, _options: u32) -> BOOL = FALSE;
     SetStdHandle(_which: u32, _handle: HANDLE) -> BOOL = FALSE;
     CreatePipe(_read: *mut HANDLE, _write: *mut HANDLE, _security: *const c_void, _size: u32) -> BOOL = FALSE;
     PeekNamedPipe(_pipe: HANDLE, _buffer: *mut c_void, _size: u32, _read: *mut u32, _available: *mut u32, _left: *mut u32) -> BOOL = FALSE;
-    GetFileInformationByHandle(_file: HANDLE, _information: *mut c_void) -> BOOL = FALSE;
     SetFileAttributesW(_name: *const u16, _attributes: u32) -> BOOL = FALSE;
     FindFirstFileExW(_pattern: *const u16, _level: i32, _data: *mut c_void, _search: i32, _filter: *const c_void, _flags: u32) -> HANDLE = INVALID_HANDLE_VALUE;
     GetConsoleOutputCP() -> u32 = 0;
     ReadConsoleW(_console: HANDLE, _buffer: *mut c_void, _chars: u32, _read: *mut u32, _control: *const c_void) -> BOOL = FALSE;
-    FileTimeToSystemTime(_time: *const c_void, _out: *mut c_void) -> BOOL = FALSE;
     SystemTimeToTzSpecificLocalTime(_zone: *const c_void, _utc: *const c_void, _local: *mut c_void) -> BOOL = FALSE;
     /// u32::MAX is TIME_ZONE_ID_INVALID.
     GetTimeZoneInformation(_zone: *mut c_void) -> u32 = u32::MAX;

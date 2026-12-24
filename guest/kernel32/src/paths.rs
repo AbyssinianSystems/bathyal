@@ -247,6 +247,28 @@ pub unsafe extern "system" fn GetTempPathW(length: u32, buffer: *mut u16) -> u32
     root.len() as u32
 }
 
+/// Without the trailing backslash, unless it is a drive's root. When the buffer is
+/// too small, returns the size it needs, NUL included, and leaves it alone.
+///
+/// # Safety
+/// `buffer` must be writable for `length` units.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetCurrentDirectoryW(length: u32, buffer: *mut u16) -> u32 {
+    let mut directory = current_directory();
+    if directory.len() > 3 {
+        directory = &directory[..directory.len() - 1];
+    }
+    if directory.len() + 1 > length as usize {
+        return directory.len() as u32 + 1;
+    }
+    // SAFETY: caller contract; room checked above.
+    unsafe {
+        ptr::copy_nonoverlapping(directory.as_ptr(), buffer, directory.len());
+        *buffer.add(directory.len()) = 0;
+    }
+    directory.len() as u32
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn SetCurrentDirectoryW(_name: *const u16) -> windows_sys::core::BOOL {
     not_implemented("kernel32.SetCurrentDirectoryW");

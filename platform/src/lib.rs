@@ -71,6 +71,10 @@ pub struct FileInfo {
     pub directory: bool,
     pub size: u64,
     pub times: FileTimes,
+    /// Two paths or handles name the same file when `id` and `volume` both match. 0
+    /// in listings the backend does not fill them in for.
+    pub id: u64,
+    pub volume: u64,
 }
 
 /// A file's times in nanoseconds since 1970-01-01 UTC (before it, negative).

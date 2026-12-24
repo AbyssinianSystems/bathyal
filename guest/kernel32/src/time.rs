@@ -73,29 +73,50 @@ pub unsafe extern "system" fn GetSystemTimePreciseAsFileTime(out: *mut FILETIME)
     unsafe { *out = filetime(now()) };
 }
 
-/// # Safety
-/// `out` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn GetSystemTime(out: *mut SYSTEMTIME) {
-    let ticks = now();
+/// A FILETIME count as a date and time.
+fn system_time(ticks: u64) -> SYSTEMTIME {
     let days = (ticks / TICKS_PER_DAY) as i64;
     let rest = ticks % TICKS_PER_DAY;
     let (year, month, day) = civil(days + DAYS_TO_1601);
     // 1601-01-01 was a Monday; Sunday is 0.
     let weekday = ((days + 1) % 7) as u16;
-    // SAFETY: caller contract.
-    unsafe {
-        *out = SYSTEMTIME {
-            wYear: year as u16,
-            wMonth: month as u16,
-            wDayOfWeek: weekday,
-            wDay: day as u16,
-            wHour: (rest / 36_000_000_000) as u16,
-            wMinute: (rest / 600_000_000 % 60) as u16,
-            wSecond: (rest / 10_000_000 % 60) as u16,
-            wMilliseconds: (rest / 10_000 % 1000) as u16,
-        };
+    SYSTEMTIME {
+        wYear: year as u16,
+        wMonth: month as u16,
+        wDayOfWeek: weekday,
+        wDay: day as u16,
+        wHour: (rest / 36_000_000_000) as u16,
+        wMinute: (rest / 600_000_000 % 60) as u16,
+        wSecond: (rest / 10_000_000 % 60) as u16,
+        wMilliseconds: (rest / 10_000 % 1000) as u16,
     }
+}
+
+/// # Safety
+/// `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetSystemTime(out: *mut SYSTEMTIME) {
+    // SAFETY: caller contract.
+    unsafe { *out = system_time(now()) };
+}
+
+/// Observed on Windows: every time that is not negative as a signed number has a date,
+/// also the ones after 30827 that SystemTimeToFileTime refuses.
+///
+/// # Safety
+/// `time` must be readable and `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn FileTimeToSystemTime(time: *const FILETIME, out: *mut SYSTEMTIME) -> BOOL {
+    // SAFETY: caller contract.
+    let time = unsafe { *time };
+    let ticks = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    if ticks > i64::MAX as u64 {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    // SAFETY: caller contract.
+    unsafe { *out = system_time(ticks) };
+    TRUE
 }
 
 /// # Safety
