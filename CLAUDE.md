@@ -54,6 +54,7 @@ cargo clippy --workspace -- -D warnings
 - Per-test MinGW flags go on a `// bathyal-cflags:` line in the test source.
 - `--capture` also writes `tests/expected/NAME.meta`: a hash of the test's source, flags and stdin, plus the compiler and Windows version. CI reports STALE and fails when the hash no longer matches; rebuild and recapture on Windows, never edit the meta. Changing a `//` comment line needs no recapture.
 - `scripts/build-tests.sh` also builds each test for i686 as `build/tests/NAME.32.exe`, with expected output in `tests/expected/NAME.32.*`. `// bathyal-skip-32: REASON` skips that build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
+- `// bathyal-prebuilt: PATH` makes a test of an x64 program its `bathyal-setup` script fetched, instead of compiling the source (`sqlite_official`).
 - A test Bathyal cannot pass yet carries `// bathyal-pending: REASON`. Its Windows output is still captured and committed; CI reports it PENDING, and fails once it passes so the line gets removed.
 - A test fails if Bathyal logs a `STATUS_NOT_IMPLEMENTED` stub its source does not allow. `// bathyal-allow-stub: WHAT` allows one (WHAT is the logged text before `: STATUS_NOT_IMPLEMENTED`, without `guest `, e.g. `kernel32.GetModuleHandleA`); `// bathyal-allow-stub-32: WHAT` allows it for the i686 build only. Allow only deliberate stubs; an accidental one gets an issue.
 - `diff-run.sh` limits each run to `BATHYAL_TIMEOUT` seconds (default 120) and prints Bathyal's stderr for a failing run.

@@ -10,6 +10,8 @@
 # line names a script under scripts/ to run first, such as one that fetches
 # third-party source. A "// bathyal-skip-32: REASON" line skips the i686 build
 # while the test is not yet portable (M4 closes only when none is left).
+# A "// bathyal-prebuilt: PATH" line means the test is the x64 program at PATH, which
+# the setup script fetched: it is copied, not compiled, and has no i686 build.
 # Each exe gets a NAME.meta beside it (input hash, flags, compiler), which
 # diff-run.sh --capture commits with the Windows output.
 set -euo pipefail
@@ -52,6 +54,17 @@ build() {
     echo "built build/tests/$2.exe"
 }
 
+# copy_prebuilt NAME: take the fetched exe as the test's, and record its hash.
+copy_prebuilt() {
+    rm -f "$out/$1.meta" "$out/$1.32.exe" "$out/$1.32.meta"
+    cp "$root/$(test_prebuilt "$1")" "$out/$1.exe"
+    {
+        echo "hash: $(test_hash "$1")"
+        echo "prebuilt: sha256 $(sha256sum "$out/$1.exe" | cut -d' ' -f1)"
+    } >"$out/$1.meta"
+    echo "copied build/tests/$1.exe"
+}
+
 sources=("$root"/tests/programs/*.c)
 if [ $# -gt 0 ]; then
     sources=()
@@ -67,6 +80,10 @@ for src in "${sources[@]}"; do
     setup=$(sed -n 's|^// bathyal-setup:[[:space:]]*||p' "$src" | head -n1)
     if [ -n "$setup" ]; then
         "$root/scripts/$setup"
+    fi
+    if [ -n "$(test_prebuilt "$name")" ]; then
+        copy_prebuilt "$name"
+        continue
     fi
     build "$cc" "$name"
     if grep -q '^// bathyal-skip-32:' "$src"; then

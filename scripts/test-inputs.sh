@@ -17,6 +17,12 @@ test_flags() {
     printf '%s\n' "-O2 -Wall -Wextra -Werror${flags:+ $flags}"
 }
 
+# test_prebuilt NAME: the path of the fetched x64 program that is the test, relative
+# to the repository root, or nothing for a test compiled from its source.
+test_prebuilt() {
+    sed -n 's|^// bathyal-prebuilt:[[:space:]]*||p' "$test_root/tests/programs/${1%.32}.c" | head -n1
+}
+
 # test_sources FILE...: FILEs plus the files under tests/programs/ that they
 # include, directly or not. An include found elsewhere (SQLite's shell.c) comes
 # from the test's bathyal-setup script, which is hashed instead.
