@@ -186,6 +186,30 @@ pub unsafe fn nt_name(name: *const u16) -> Option<Wide> {
     nt_name_of(unsafe { units(name) }?)
 }
 
+/// The NT name of the console's input or screen, if `name` is `CONIN$` or `CONOUT$` in
+/// any case.
+///
+/// # Safety
+/// `name` must be null or a NUL-terminated UTF-16 string.
+pub unsafe fn console_name(name: *const u16) -> Option<Wide> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: caller contract.
+    let name = unsafe { units(name) }?;
+    ["\\??\\CONIN$", "\\??\\CONOUT$"].into_iter().find_map(|full| {
+        let same = name.len() + 4 == full.len() && name.iter().zip(&full.as_bytes()[4..]).all(|(&a, &b)| a < 0x80 && (a as u8).eq_ignore_ascii_case(&b));
+        if !same {
+            return None;
+        }
+        let mut out = Wide::with_capacity(full.len())?;
+        for b in full.bytes() {
+            out.push(&[u16::from(b)]);
+        }
+        Some(out)
+    })
+}
+
 pub fn nt_name_of(name: &[u16]) -> Option<Wide> {
     let full = full_path(name)?;
     let full = full.as_slice();

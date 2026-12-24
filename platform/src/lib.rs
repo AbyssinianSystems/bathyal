@@ -270,6 +270,10 @@ pub trait Platform: Sync {
         self.std_kind(stream) == StreamKind::Console
     }
 
+    /// Columns and rows of the terminal the standard streams are on, if there is one
+    /// and it knows.
+    fn console_size(&self) -> Option<(u16, u16)>;
+
     /// Write bytes to a standard stream. Returns the number of bytes written.
     fn write_std(&self, stream: StdStream, bytes: &[u8]) -> Result<usize>;
 

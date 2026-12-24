@@ -1,0 +1,11 @@
+select 1+1;
+create table places(name text, visits int);
+insert into places
+values ('Zürich', 3),
+       ('Kraków', 4);
+select name, visits, length(name) from places;
+selec oops;
+.mode box
+select sum(visits) as total from places;
+.tables
+^Z

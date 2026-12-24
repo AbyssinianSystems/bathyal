@@ -13,9 +13,13 @@
 # tests/expected/TEST.meta records what the capture came from: a hash of the test's
 # inputs (scripts/test-inputs.sh), its flags, compiler and Windows version. When the
 # inputs no longer match the hash, expected mode prints STALE and exits 1.
-# Stdout is captured through a pipe on both sides, so neither side has a console.
+# Stdout is captured through a pipe or file on both sides, so it is never a console.
 # If tests/programs/TEST.stdin exists, it is the program's standard input on both
 # sides (a file, as with `program < TEST.stdin`); otherwise stdin is inherited.
+# If tests/programs/TEST.typed exists, standard input and error are a console on both
+# sides, and its lines are typed there; "^Z" on a line of its own ends the input. What
+# the console shows is not compared. Windows uses a pseudo console
+# (scripts/console-host.c), Linux a terminal (scripts/run-typed.py).
 # A "// bathyal-args: ARGUMENTS" line gives the program arguments. cmd.exe and bash
 # both read it, so write what means the same to both: plain words, and "..." with
 # \" for a quote and \\ for a backslash before the closing quote. No $ ` % ! or ^.
@@ -80,6 +84,7 @@ expected="$root/tests/expected"
 [ -f "$exe" ] || { echo "missing $exe: run scripts/build-tests.sh" >&2; exit 2; }
 
 stdin="$root/tests/programs/$base.stdin"
+typed="$root/tests/programs/$base.typed"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -108,7 +113,13 @@ run_windows() {
         *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
     esac
     # Run from the exe's own fresh directory, so tests that create files do so there.
-    if [ -n "$arguments" ]; then
+    if [ -f "$typed" ]; then
+        ${CC_MINGW:-x86_64-w64-mingw32-gcc} -O2 -Wall -Wextra -Werror -o "$dir/console-host.exe" "$root/scripts/console-host.c"
+        cp "$typed" "$dir/lines.typed"
+        printf '@.\\%s %s >stdout.txt\r\n' "$name.exe" "$arguments" >"$dir/run.cmd"
+        (cd "$dir" && cmd.exe /v:on /c '.\console-host.exe lines.typed cmd.exe /c .\run.cmd & echo !ERRORLEVEL! 1>&2') 2>"$work/windows.stderr" >&2 || true
+        cp "$dir/stdout.txt" "$1"
+    elif [ -n "$arguments" ]; then
         # From a batch file: quotes do not survive as part of a /c argument.
         printf '@.\\%s %s%s\r\n@echo %%ERRORLEVEL%% 1>&2\r\n' "$name.exe" "$arguments" "$redirect" >"$dir/run.cmd"
         (cd "$dir" && cmd.exe /c '.\run.cmd') >"$1" 2>"$work/windows.stderr" || true
@@ -142,7 +153,9 @@ run_bathyal() {
     local arguments=()
     eval "arguments=($(test_args "$name"))"
     run+=(${arguments[@]+"${arguments[@]}"})
-    if [ -f "$stdin" ]; then
+    if [ -f "$typed" ]; then
+        (cd "$work/cwd" && "$root/scripts/run-typed.py" "$typed" "$work/bathyal.stderr" "${run[@]}") | cat >"$1"
+    elif [ -f "$stdin" ]; then
         (cd "$work/cwd" && "${run[@]}" <"$stdin" 2>"$work/bathyal.stderr") | cat >"$1"
     else
         (cd "$work/cwd" && "${run[@]}" 2>"$work/bathyal.stderr") | cat >"$1"

@@ -31,7 +31,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | --- | --- | --- |
 | 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
 | 0x0002 | `NtWriteFile` | Synchronous only; event or APC logs `STATUS_NOT_IMPLEMENTED`; byte offsets on files only |
-| 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
+| 0x0003 | `NtDeviceIoControlFile` | Only the Bathyal-private `IOCTL_BATHYAL_CONSOLE_*` codes: write, read, get and set the mode, and the screen size |
 | 0x0004 | `NtAllocateVirtualMemory` | Current process only; `MEM_RESERVE`, `MEM_COMMIT`; no `ZeroBits` |
 | 0x0005 | `NtFreeVirtualMemory` | `MEM_DECOMMIT`, `MEM_RELEASE` |
 | 0x0006 | `NtProtectVirtualMemory` | Committed pages only; no `PAGE_GUARD`, `PAGE_NOCACHE`, `PAGE_WRITECOMBINE` yet |
@@ -53,7 +53,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0016 | `NtWaitForMultipleObjects` | Up to 64 handles, wait any or all; same limits as `NtWaitForSingleObject` |
 | 0x0017 | `NtCreateFile` | Files and directories on drive C: (see Drive C:); share access and file attributes ignored |
 | 0x0018 | `NtOpenFile` | As `NtCreateFile` with `FILE_OPEN` |
-| 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only |
+| 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only. Typed lines end in CR LF, and Ctrl+Z or the terminal's Ctrl+D ends the input |
 | 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (times and attributes), `FileStandardInformation`, `FilePositionInformation`, `FileInternalInformation` (the host's inode number) |
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
@@ -144,7 +144,7 @@ Limits ([#12](https://github.com/AbyssinianSystems/bathyal/issues/12)): a descri
 
 ### Programs with their own C runtime
 
-The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `SystemTimeToTzSpecificLocalTime` is a logged stub too, because Bathyal has no time zone: the runtime then has no file times, which the session does not show. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
+The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `SystemTimeToTzSpecificLocalTime` is a logged stub too, because Bathyal has no time zone: the runtime then has no file times, which the session does not show. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
 
 ## Windows (M5)
 
@@ -165,5 +165,5 @@ Limits: the compositor places windows, so Bathyal's window coordinates are its o
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes (ADR-022).
 - Guest pointers passed to system calls are copied through the platform (ADR-020): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. The exception is the data buffer of `NtWriteFile` to a file, which returns `STATUS_INVALID_USER_BUFFER` (`ERROR_INVALID_USER_BUFFER`, 1784), as the Windows capture of `bad_pointers` shows; a bad buffer for a standard stream write has no capture and still returns `STATUS_ACCESS_VIOLATION`. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
-- `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
+- The console is the terminal Bathyal runs in. `tests/programs/console.c` and `sqlite_official_typed.c` compare typed input with a Windows pseudo console (`scripts/console-host.c`); what the screen shows is not compared. The terminal edits and echoes lines, so a program cannot turn that off (`SetConsoleMode` on the input logs it). The screen mode is kept but changes nothing, the cursor is always reported at the top left, `ReadFile` gives `?` for typed characters beyond ASCII (`ReadConsoleW` does not), and `CONIN$` and `CONOUT$` open only a standard stream that is a terminal. While a program waits for typing, its other threads wait at their next system call.
 - `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

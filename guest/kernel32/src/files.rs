@@ -41,7 +41,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 
-use crate::paths::{nt_name, units, MAX_NAME};
+use crate::paths::{console_name, nt_name, units, MAX_NAME};
 use crate::{not_implemented, set_last_error, succeeded};
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
@@ -189,7 +189,7 @@ pub unsafe extern "system" fn CreateFileW(
         options |= FILE_NON_DIRECTORY_FILE;
     }
     // SAFETY: caller contract.
-    let Some(nt) = (unsafe { nt_name(name) }) else { return INVALID_HANDLE_VALUE };
+    let Some(nt) = (unsafe { console_name(name).or_else(|| nt_name(name)) }) else { return INVALID_HANDLE_VALUE };
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());

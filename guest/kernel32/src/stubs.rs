@@ -49,8 +49,6 @@ stubs! {
     PeekNamedPipe(_pipe: HANDLE, _buffer: *mut c_void, _size: u32, _read: *mut u32, _available: *mut u32, _left: *mut u32) -> BOOL = FALSE;
     SetFileAttributesW(_name: *const u16, _attributes: u32) -> BOOL = FALSE;
     FindFirstFileExW(_pattern: *const u16, _level: i32, _data: *mut c_void, _search: i32, _filter: *const c_void, _flags: u32) -> HANDLE = INVALID_HANDLE_VALUE;
-    GetConsoleOutputCP() -> u32 = 0;
-    ReadConsoleW(_console: HANDLE, _buffer: *mut c_void, _chars: u32, _read: *mut u32, _control: *const c_void) -> BOOL = FALSE;
     SystemTimeToTzSpecificLocalTime(_zone: *const c_void, _utc: *const c_void, _local: *mut c_void) -> BOOL = FALSE;
     /// u32::MAX is TIME_ZONE_ID_INVALID.
     GetTimeZoneInformation(_zone: *mut c_void) -> u32 = u32::MAX;
