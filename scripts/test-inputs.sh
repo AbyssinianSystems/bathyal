@@ -17,6 +17,11 @@ test_flags() {
     printf '%s\n' "-O2 -Wall -Wextra -Werror${flags:+ $flags}"
 }
 
+# test_args NAME: the command-line arguments the test runs with, or nothing.
+test_args() {
+    sed -n 's|^// bathyal-args:[[:space:]]*||p' "$test_root/tests/programs/${1%.32}.c" | head -n1
+}
+
 # test_prebuilt NAME: the path of the fetched x64 program that is the test, relative
 # to the repository root, or nothing for a test compiled from its source.
 test_prebuilt() {
@@ -41,7 +46,7 @@ test_sources() {
 }
 
 # test_hash NAME: one hash over everything in the repository that decides what
-# the test prints: architecture, flags, sources, stdin and setup script. Lines
+# the test prints: architecture, flags, sources, stdin, arguments and setup script. Lines
 # that are only a // comment do not count, so a bathyal-pending line can go
 # without a recapture; they do count in a file that uses __LINE__.
 test_hash() {
@@ -62,6 +67,7 @@ test_hash() {
             echo "stdin"
             cat "$dir/$base.stdin"
         fi
+        if [ -n "$(test_args "$base")" ]; then echo "args $(test_args "$base")"; fi
         setup=$(sed -n 's|^// bathyal-setup:[[:space:]]*||p' "$dir/$base.c" | head -n1)
         if [ -n "$setup" ]; then
             echo "setup $setup"

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `bathyal`: run a Windows PE program on Linux.
 //!
-//! Usage: `bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe`
+//! Usage: `bathyal [--guest-dir DIR] [--exit-code-file FILE] [--] PROGRAM.exe [ARGUMENT...]`
+//!
+//! Everything after the program is passed to it, options included.
 //!
 //! The process exit status is the low 8 bits of the Windows exit code, which is all
 //! Linux keeps. `--exit-code-file` also writes the full 32-bit code to FILE in decimal.
@@ -59,9 +61,25 @@ fn check_guest_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const USAGE: &str = "usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] [--] PROGRAM.exe [ARGUMENT...]";
+
+const HELP: &str = "
+Run a Windows program. Arguments after it are passed to it.
+
+  --guest-dir DIR        read Bathyal's DLLs from DIR
+  --exit-code-file FILE  write the program's full 32-bit exit code to FILE
+  --help                 print this help
+  --version              print the version";
+
 fn usage() -> ExitCode {
-    eprintln!("usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe");
+    eprintln!("{USAGE}");
     ExitCode::from(2)
+}
+
+/// Print for `--help` and `--version`; a closed pipe is a failure, not a panic.
+fn print(text: &str) -> ExitCode {
+    use std::io::Write;
+    if writeln!(std::io::stdout(), "{text}").is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 fn main() -> ExitCode {
@@ -77,13 +95,30 @@ fn main() -> ExitCode {
             } else {
                 exit_code_file = Some(PathBuf::from(value));
             }
-        } else if program.is_none() {
-            program = Some(PathBuf::from(arg));
-        } else {
+        } else if arg == "--help" {
+            return print(&format!("{USAGE}\n{HELP}"));
+        } else if arg == "--version" {
+            return print(concat!("bathyal ", env!("CARGO_PKG_VERSION")));
+        } else if arg == "--" {
+            program = args.next().map(PathBuf::from);
+            break;
+        } else if arg.as_encoded_bytes().starts_with(b"-") {
+            eprintln!("bathyal: unknown option {}", escape_controls(&arg.to_string_lossy()));
             return usage();
+        } else {
+            program = Some(PathBuf::from(arg));
+            break;
         }
     }
     let Some(program) = program else { return usage() };
+    // Windows arguments are UTF-16: bytes that are not UTF-8 have no equivalent.
+    let arguments: Vec<String> = match args.map(|a| a.into_string()).collect() {
+        Ok(arguments) => arguments,
+        Err(bad) => {
+            eprintln!("bathyal: argument is not valid UTF-8: {}", escape_controls(&bad.to_string_lossy()));
+            return ExitCode::from(2);
+        }
+    };
 
     let platform = match exit_code_file {
         None => LinuxPlatform::default(),
@@ -118,7 +153,7 @@ fn main() -> ExitCode {
     }
 
     let source = GuestDir(guest_dir);
-    match nt::start(platform, &name, &exe, &source) {
+    match nt::start(platform, &name, &arguments, &exe, &source) {
         Ok(never) => match never {},
         Err(e) => {
             // Names in the error come from the PE file: escape them.

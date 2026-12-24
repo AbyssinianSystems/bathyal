@@ -7,6 +7,8 @@
 //! builds the 32-bit PEB from `abi::ProcessInfo`.
 
 use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::fmt;
 use core::mem::size_of;
@@ -36,6 +38,8 @@ pub enum StartError {
     Load(LoadError),
     /// Allocating process memory failed with this NTSTATUS.
     Memory(NTSTATUS),
+    /// The command line does not fit a UNICODE_STRING.
+    CommandLineTooLong,
 }
 
 impl StartError {
@@ -49,6 +53,7 @@ impl StartError {
             Self::Load(LoadError::Unsupported(_)) => STATUS_NOT_IMPLEMENTED,
             Self::Load(LoadError::Map(..)) => STATUS_NO_MEMORY,
             Self::Memory(s) => *s,
+            Self::CommandLineTooLong => STATUS_NAME_TOO_LONG,
         };
         s as u32
     }
@@ -59,6 +64,7 @@ impl fmt::Display for StartError {
         match self {
             Self::Load(e) => e.fmt(f),
             Self::Memory(s) => write!(f, "cannot allocate process memory: status {:#x}", *s as u32),
+            Self::CommandLineTooLong => write!(f, "the command line is longer than {MAX_COMMAND_LINE} UTF-16 units"),
         }
     }
 }
@@ -66,9 +72,52 @@ impl fmt::Display for StartError {
 /// Everything a 32-bit process can see lies below 2 GB (`docs/wow64.md`).
 const WOW64_LIMIT: usize = 0x8000_0000;
 
-/// Load `exe` and run it on the current thread. Returns only on failure, before any
-/// guest code has run.
-pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
+/// Longest command line, without its NUL, as CreateProcessW documents it.
+const MAX_COMMAND_LINE: usize = 32766;
+
+/// The command line for a program and its arguments. Windows programs split it
+/// themselves, so each argument is quoted such that the documented Microsoft C rules
+/// give it back: quotes around one that is empty or has a space, tab or quote in it,
+/// `\"` for a quote, and twice the backslashes before either kind of quote.
+fn command_line(exe_name: &str, arguments: &[String]) -> Result<Vec<u16>, StartError> {
+    let mut line = String::new();
+    // The program name follows simpler rules: quotes only group.
+    if exe_name.contains(' ') {
+        line.extend(["\"", exe_name, "\""]);
+    } else {
+        line.push_str(exe_name);
+    }
+    for argument in arguments {
+        line.push(' ');
+        if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
+            line.push_str(argument);
+            continue;
+        }
+        line.push('"');
+        let mut backslashes = 0;
+        for c in argument.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    // The ones before it are already there once.
+                    line.extend(core::iter::repeat_n('\\', backslashes + 1));
+                    backslashes = 0;
+                }
+                _ => backslashes = 0,
+            }
+            line.push(c);
+        }
+        line.extend(core::iter::repeat_n('\\', backslashes));
+        line.push('"');
+    }
+    let line: Vec<u16> = line.encode_utf16().collect();
+    if line.len() > MAX_COMMAND_LINE { Err(StartError::CommandLineTooLong) } else { Ok(line) }
+}
+
+/// Load `exe` and run it on the current thread with `arguments`. Returns only on
+/// failure, before any guest code has run.
+pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[String], exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
+    let command_line = command_line(exe_name, arguments)?;
     let mut loader = Loader::new(platform, source);
     // The executable decides the process's machine, and so which ntdll loads.
     let machine = crate::pe::machine(exe).map_err(|e| StartError::Load(LoadError::BadImage(exe_name.into(), e)))?;
@@ -100,20 +149,10 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     let map = |vm: &mut AddressSpace, len: usize| allocate(vm, 0, len, MEM_RESERVE | MEM_COMMIT).map(|base| base as *mut u8);
 
     // Process parameters: standard handles, image path, command line and current
-    // directory. Until the C: drive prefix exists (M7) the first two are just the
-    // executable's file name, quoted in the command line if it contains a space, and
-    // the current directory is the root of drive C:, the host working directory.
+    // directory. Until the C: drive prefix exists (M7) the image path is just the
+    // executable's file name, which also starts the command line, and the current directory is the root of drive C:, the host working directory.
     let image_path: alloc::vec::Vec<u16> = exe_name.encode_utf16().collect();
     let current_directory: alloc::vec::Vec<u16> = abi::DRIVE_ROOT.encode_utf16().collect();
-    let mut command_line = alloc::vec::Vec::new();
-    let quote = exe_name.contains(' ');
-    if quote {
-        command_line.push(u16::from(b'"'));
-    }
-    command_line.extend_from_slice(&image_path);
-    if quote {
-        command_line.push(u16::from(b'"'));
-    }
     let params_size = size_of::<RTL_USER_PROCESS_PARAMETERS>();
     let strings_size = 2 * (image_path.len() + command_line.len() + current_directory.len() + 3);
     let params = map(&mut vm, params_size + strings_size)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
@@ -223,4 +262,38 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, exe: &[u8], sour
     let (main, rsp) = nt.new_thread(0).map_err(StartError::Memory)?;
     let shared: &'static Shared<P> = Box::leak(Box::new(Shared::new(platform, nt)));
     platform.run_guest(thread_entry(&main, start_routine as u64, rsp, block as u64, 0), shared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(name: &str, arguments: &[&str]) -> String {
+        let arguments: Vec<String> = arguments.iter().map(|&a| a.into()).collect();
+        String::from_utf16(&command_line(name, &arguments).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plain_arguments_are_not_quoted() {
+        assert_eq!(line("a.exe", &[]), "a.exe");
+        assert_eq!(line("a.exe", &["my.db", "C:\\x\\", "--flag=1"]), "a.exe my.db C:\\x\\ --flag=1");
+    }
+
+    #[test]
+    fn spaces_tabs_quotes_and_nothing_are_quoted() {
+        assert_eq!(line("my app.exe", &["a b", "", "a\tb"]), "\"my app.exe\" \"a b\" \"\" \"a\tb\"");
+        assert_eq!(line("a.exe", &["say \"hi\""]), r#"a.exe "say \"hi\"""#);
+    }
+
+    #[test]
+    fn backslashes_double_only_before_a_quote() {
+        assert_eq!(line("a.exe", &[r"c:\my dir\"]), r#"a.exe "c:\my dir\\""#);
+        assert_eq!(line("a.exe", &[r#"a\"b"#]), r#"a.exe "a\\\"b""#);
+    }
+
+    #[test]
+    fn a_command_line_that_does_not_fit_is_refused() {
+        let long = "x".repeat(MAX_COMMAND_LINE);
+        assert!(matches!(command_line("a.exe", &[long]), Err(StartError::CommandLineTooLong)));
+    }
 }

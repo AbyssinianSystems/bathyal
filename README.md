@@ -29,6 +29,7 @@ cargo build --workspace                       # host crates
 (cd guest && cargo build --release)           # guest DLLs (run from guest/ for its .cargo/config.toml)
 scripts/build-tests.sh                        # MinGW test programs
 scripts/diff-run.sh hello                     # run on Bathyal, diff against tests/expected
+target/debug/bathyal PROGRAM.exe [ARGUMENT...]  # run a program (see --help)
 ```
 
 ## How guest code reaches Bathyal
