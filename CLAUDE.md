@@ -107,11 +107,12 @@ cargo clippy --workspace -- -D warnings
 
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
-Current milestones, in parallel (Rihoj, Dec 19, 2026):
-- **M5** (first window): closed Dec 23, 2026 (below). The next Linux milestone is Rihoj's call.
+Current goal (Rihoj, Dec 24, 2026 UTC): **release 0.1**, which ships when the official `sqlite3.exe` from sqlite.org works on Bathyal: piped input, its own arguments, and typing in a terminal ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). There is no fallback to our own SQLite build. "What the current milestone's test programs call" means what that program and the 0.1 tests call.
+
+Paused until 0.1 ships (Rihoj, Dec 24, 2026 UTC):
 - **K1** (boots in QEMU): the Rust kernel boots under QEMU/KVM on Sonic, with a serial console and a gdb stub reachable over Tailscale. Done when it boots, prints to serial and stops at a breakpoint. `kernel/` is created for it.
 
-Scope rules apply to each track separately. Plan: `docs/milestones.md`.
+Which milestone follows 0.1 is Rihoj's call. Plan: `docs/milestones.md`.
 
 M1 (hello console) closed Dec 18, 2026: `hello.exe` (built `-nostdlib`) matches Windows output and exit code 42 in CI. Details: `docs/handoff.md`, M1 note.
 

@@ -27,7 +27,13 @@ Each milestone builds only what its test programs call; everything else stays a 
 | M9 | Sandbox | Landlock and seccomp confinement, per-path grants, a refusal log | A program can’t read outside granted paths, and each refusal is logged |
 | M10 | First real game | Whatever one game from Rihoj’s library needs (no kernel anti-cheat); Syscall User Dispatch for raw syscalls | The game installs, launches and is playable |
 
+## Release 0.1
+
+Decided by Rihoj, Dec 24, 2026 (UTC). 0.1 ships when the official 64-bit `sqlite3.exe` from sqlite.org works on Bathyal: it answers piped input as on Windows, takes its own arguments, and can be typed into in a terminal. There is no fallback to a build of our own. Issue [#104](https://github.com/AbyssinianSystems/bathyal/issues/104) lists what is left. It comes before M6 and the kernel track, because it is the first program Bathyal runs that this project did not compile.
+
 ## Kernel track
+
+Paused until 0.1 ships (Rihoj, Dec 24, 2026 UTC).
 
 The kernel track starts once M4 passes and runs alongside M5 onward. Bathyal’s own kernel implements the same platform trait, and the existing test programs are its spec. Development runs in QEMU/KVM on Sonic.
 
