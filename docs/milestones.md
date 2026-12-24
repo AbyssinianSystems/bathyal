@@ -53,4 +53,4 @@ The kernel track starts once M4 passes and runs alongside M5 onward. Bathyal’s
 - **Provenance first.** Anything ported from Raven or Wine gets a `PROVENANCE.md` entry before it lands.
 - **No Linux kernel modules or patches.** Kernel-level work happens in Bathyal’s own kernel.
 - **Order can change** after M5. Registry (M7) may need to move earlier if installers or apps demand it sooner.
-- **No dates yet.** Milestones are sized by scope; dates get added once M1 shows the real pace.
+- **Dates live on GitHub.** The [milestones](https://github.com/AbyssinianSystems/bathyal/milestones) and the [project board](https://github.com/orgs/AbyssinianSystems/projects/3) hold start and target dates. Everything after 0.1 is a placeholder until there is more history to plan from.
