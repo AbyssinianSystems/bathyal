@@ -15,6 +15,7 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_MOD_NOT_FOUND, 
 use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, PHANDLER_ROUTINE};
 #[cfg(target_arch = "x86")]
 use windows_sys::Win32::System::{SystemInformation::PROCESSOR_ARCHITECTURE_INTEL, SystemServices::PROCESSOR_INTEL_PENTIUM};
+use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
 use windows_sys::Win32::System::SystemInformation::{PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
@@ -125,11 +126,42 @@ pub extern "system" fn SetConsoleCtrlHandler(_handler: PHANDLER_ROUTINE, _add: B
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn GetConsoleScreenBufferInfo(console: HANDLE, _info: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL {
-    if crate::files::GetFileType(console) == windows_sys::Win32::Storage::FileSystem::FILE_TYPE_CHAR {
+    if is_console(console) {
         not_implemented("kernel32.GetConsoleScreenBufferInfo on a console");
-        return FALSE;
     }
-    set_last_error(ERROR_INVALID_HANDLE);
+    FALSE
+}
+
+/// Whether `handle` is a console. If not, the last error is the one Windows gives a
+/// redirected handle.
+fn is_console(handle: HANDLE) -> bool {
+    let console = crate::files::GetFileType(handle) == windows_sys::Win32::Storage::FileSystem::FILE_TYPE_CHAR;
+    if !console {
+        set_last_error(ERROR_INVALID_HANDLE);
+    }
+    console
+}
+
+/// Fails for a file or pipe, as on Windows. Real consoles have no modes in Bathyal yet.
+///
+/// # Safety
+/// `mode` must be writable.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetConsoleMode(console: HANDLE, _mode: *mut u32) -> BOOL {
+    if is_console(console) {
+        not_implemented("kernel32.GetConsoleMode on a console");
+    }
+    FALSE
+}
+
+/// As GetConsoleMode.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "system" fn SetConsoleMode(console: HANDLE, _mode: u32) -> BOOL {
+    if is_console(console) {
+        not_implemented("kernel32.SetConsoleMode on a console");
+    }
     FALSE
 }
 
@@ -150,7 +182,7 @@ pub extern "system" fn FormatMessageW(_flags: u32, _source: *const c_void, _id: 
 }
 
 /// The executable's load address from the PEB, for GetModuleHandle(NULL).
-fn image_base() -> HMODULE {
+pub fn image_base() -> HMODULE {
     // SAFETY: Bathyal builds the TEB and PEB before guest code runs.
     unsafe { (*(*teb()).ProcessEnvironmentBlock).Reserved3[abi::PEB_IMAGE_BASE_SLOT] }
 }
@@ -176,6 +208,40 @@ pub extern "system" fn GetModuleHandleW(name: *const u16) -> HMODULE {
         return image_base();
     }
     not_implemented("kernel32.GetModuleHandleW");
+    set_last_error(ERROR_MOD_NOT_FOUND);
+    ptr::null_mut()
+}
+
+/// NULL gives the executable's load address, as GetModuleHandleW. Nothing is counted:
+/// Bathyal never unloads a module.
+///
+/// # Safety
+/// `module` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut HMODULE) -> BOOL {
+    let found = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        not_implemented("kernel32.GetModuleHandleExW from an address");
+        ptr::null_mut()
+    } else if name.is_null() {
+        image_base()
+    } else {
+        not_implemented("kernel32.GetModuleHandleExW");
+        ptr::null_mut()
+    };
+    // SAFETY: caller contract.
+    unsafe { *module = found };
+    if found.is_null() {
+        set_last_error(ERROR_MOD_NOT_FOUND);
+        return FALSE;
+    }
+    TRUE
+}
+
+/// Reports a missing DLL, which C runtimes that look for newer system functions
+/// take as "not on this Windows".
+#[unsafe(no_mangle)]
+pub extern "system" fn LoadLibraryExW(_name: *const u16, _file: HANDLE, _flags: u32) -> HMODULE {
+    not_implemented("kernel32.LoadLibraryExW");
     set_last_error(ERROR_MOD_NOT_FOUND);
     ptr::null_mut()
 }

@@ -24,6 +24,9 @@
 # exits 1 so the marker gets removed. "// bathyal-pending-32: REASON" does the same
 # for the i686 build only, and "// bathyal-skip-32: REASON" prints SKIP for it.
 #
+# A test with a "// bathyal-prebuilt: PATH" line is a fetched x64 program
+# (scripts/build-tests.sh), so its NAME.32 always prints SKIP.
+#
 # Bathyal runs under a time limit: BATHYAL_TIMEOUT seconds (default 120). A run
 # that hits it prints TIMEOUT and fails (or is PENDING for a pending test).
 # Bathyal's stderr is captured: a failing run prints it, and every run lists the
@@ -58,6 +61,9 @@ pending_tag="bathyal-pending"
 if [ "$base" != "$name" ]; then
     pending_tag="bathyal-pending-32"
     skip=$(sed -n 's|^// bathyal-skip-32:[[:space:]]*||p' "$source" 2>/dev/null | head -n1)
+    if [ -z "$skip" ] && [ -f "$source" ] && [ -n "$(test_prebuilt "$name")" ]; then
+        skip="a prebuilt x64 program"
+    fi
     if [ -n "$skip" ]; then
         echo "SKIP $name: $skip"
         exit 0

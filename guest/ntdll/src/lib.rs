@@ -25,6 +25,7 @@ mod mem;
 mem_exports!();
 
 mod clock;
+mod fls;
 mod heap;
 #[cfg(target_arch = "x86")]
 mod process32;
