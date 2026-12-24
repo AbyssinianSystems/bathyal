@@ -21,7 +21,7 @@ while IFS= read -r f; do
         echo "missing or wrong SPDX line (want '$want'): $f" >&2
         status=1
     fi
-done < <(git ls-files | grep -E '\.(rs|c|h|sh|toml|def|yml|yaml)$' | grep -vE '(^|/)Cargo\.lock$')
+done < <(git ls-files | grep -E '\.(rs|c|h|sh|mjs|toml|def|yml|yaml)$' | grep -vE '(^|/)Cargo\.lock$')
 
 # PROVENANCE.md lists every tracked file in a table row that starts with its path.
 listed=$(grep -oE '^\| `[^`]+`' PROVENANCE.md | sed 's/^| `//; s/`$//' | sort -u)

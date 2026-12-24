@@ -2,3 +2,4 @@
 /guest/target
 /build
 *:Zone.Identifier
+/scripts/release/node_modules

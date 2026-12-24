@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: release
+
+# Run by hand, always on main, with the release branch in the `branch` field.
+# One run makes the release and stops once, for the owner:
+#
+#   cut      semantic-release picks the version of `branch` from its commits, and
+#            the version bump is committed on top of it. The commit goes to
+#            refs/cut/<run id>, which is not a branch
+#   build    that commit is tested and packed, and every test runs again with
+#            nothing but the packed files
+#   approve  waits until the reviewer of the `release` environment approves it on
+#            the run's page
+#   publish  the release app tags that commit and publishes the same files.
+#            Nothing is built again
+#
+# main is not touched and does not have to be green: merge-up.yml brings the tag
+# to main afterwards. If a job fails or gets no runner, re-run the failed jobs of
+# the same run.
+#
+# The release app trusts this file and merge-up.yml, on main only.
+# See docs/releasing.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to release, release/<major.minor>
+        type: string
+        required: true
+      mode:
+        description: release publishes after your approval; dry-run does the same but tags and publishes nothing; version-only prints the version and its notes
+        type: choice
+        options: [dry-run, release, version-only]
+        default: dry-run
+
+# The other modes never wait for a release or hold one up.
+concurrency:
+  group: release-${{ inputs.mode == 'release' && 'release' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # refs/cut/<run id>
+      actions: read # the release environment's rules
+      checks: read # CI on the branch
+      pull-requests: read # who wrote what is in the release
+    outputs:
+      sha: ${{ steps.cut.outputs.sha }}
+      tag: ${{ steps.cut.outputs.tag }}
+    steps:
+      # Anyone with write access can start a workflow. A changed copy on another
+      # branch can drop this step, but gets no app token and no approval.
+      - name: Only the owner releases, from main's copy of this workflow
+        env:
+          STARTED_BY: ${{ github.actor }}
+          RUN_BY: ${{ github.triggering_actor }}
+          MODE: ${{ inputs.mode }}
+          APP: ${{ vars.RELEASE_APP_CLIENT_ID }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$STARTED_BY" == Rihoj && "$RUN_BY" == Rihoj ]] || fail "Only Rihoj can start or re-run this."
+          if [[ "$MODE" == release ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]] || fail "Run this workflow on main and name the branch to release in its branch field."
+            [[ -n "$APP" ]] || fail "Only the release app can tag. Set it up as docs/releasing.md says."
+          fi
+      # The whole history and the tags are needed to find the last release. The
+      # branch gets a folder of its own, so the release tools are always this
+      # workflow's own version.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}"
+          git fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          git worktree add -q -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/release/package-lock.json
+      # GitHub creates a missing environment by itself, with no reviewer, and
+      # `approve` would then pass without asking anyone.
+      - name: The release environment asks for approval
+        if: inputs.mode != 'version-only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-gate.mjs
+      # Clippy, licenses and advisories are not repeated in `build`.
+      - name: CI passed on the branch
+        if: inputs.mode != 'version-only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: node scripts/release/check-ci.mjs "$(git -C "$RUNNER_TEMP/tree" rev-parse HEAD)" "$MODE"
+      - run: npm --prefix scripts/release ci --ignore-scripts
+      - name: Version and changelog
+        id: cut
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          MODE: ${{ inputs.mode }}
+          NOTES: ${{ runner.temp }}/notes.md
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node scripts/release/cut.mjs "$RUNNER_TEMP/tree" "$BRANCH" "$MODE"
+      - name: What to look at before approving
+        if: steps.cut.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/review.mjs "$RUNNER_TEMP/tree"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.cut.outputs.sha != ''
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          overwrite: true
+          if-no-files-found: error
+
+  build:
+    needs: cut
+    if: needs.cut.outputs.sha != ''
+    # Built here, the binary needs glibc 2.34 or newer (Ubuntu 22.04, Debian 12).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SHA: ${{ needs.cut.outputs.sha }}
+      TAG: ${{ needs.cut.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+          persist-credentials: false
+      - name: Install MinGW-w64 (versions pinned in scripts/mingw-packages.txt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -vE '^(#|$)' scripts/mingw-packages.txt)
+      - name: Install Rust (version and targets from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # No cache: the files that ship are built from nothing but this commit.
+      - name: Unit tests
+        run: cargo test --workspace --locked
+      - name: Build and pack
+        id: package
+        run: |
+          archive=$(scripts/package.sh "$TAG" | tail -n 1)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Cache the SQLite download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/sqlite-cache
+          key: sqlite-${{ hashFiles('scripts/fetch-sqlite.sh', 'scripts/fetch-sqlite-tools.sh') }}
+      - name: Build test programs
+        run: scripts/build-tests.sh
+      # From here on only the unpacked archive is used, as a user would.
+      - name: Every test, with the files that ship
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: scripts/check-archive.sh "$ARCHIVE" "${TAG#v}"
+      - name: Say what was built
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          {
+            echo "## $TAG is built and tested, from commit $SHA"
+            echo '```'
+            cat "$ARCHIVE.sha256"
+            echo '```'
+            echo "The archive is under Artifacts, to try before approving."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bathyal
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256
+
+  # The gate. It runs in a dry run too, so it can be tried without a release. It
+  # is a job of its own because naming an environment changes the identity a job
+  # shows to other services, and the release app has to recognize `publish`.
+  approve:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo "Approved."
+
+  publish:
+    needs: [cut, approve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the release app's token
+    env:
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.cut.outputs.sha }}
+      TAG: ${{ needs.cut.outputs.tag }}
+    steps:
+      # Checked again, because failed jobs can be re-run by someone else.
+      - name: Only the owner releases
+        env:
+          RUN_BY: ${{ github.triggering_actor }}
+        run: |
+          [[ "$RUN_BY" == Rihoj ]] || { echo "::error::Only Rihoj can start or re-run this."; exit 1; }
+      # By name: nothing else this run kept is taken.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bathyal
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
+      - name: Check the archive
+        working-directory: dist
+        run: |
+          sha256sum -c ./*.sha256
+          [[ -f "bathyal-$TAG-x86_64-unknown-linux-gnu.tar.gz" && "$(find . -type f | wc -l)" == 2 ]] ||
+            { echo "::error::Expected one archive for $TAG and its checksum, found:"; ls; exit 1; }
+      # The app has no private key: it trusts this workflow file on main. Only the
+      # app may create v* tags. A dry run on main asks for the token too, so the
+      # setup can be tried without releasing.
+      - name: Release app token
+        id: app
+        if: vars.RELEASE_APP_CLIENT_ID != '' && github.ref == 'refs/heads/main'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+      - name: A dry run stops here
+        if: inputs.mode != 'release'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token && 'yes' || 'no, so the release app is not set up yet' }}
+        run: |
+          {
+            echo "Every step up to the tag worked. Nothing is tagged or published."
+            echo "Release app token: $APP_TOKEN."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Each step below can run again after a failure halfway.
+      - name: Tag
+        if: inputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          at="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")"
+          if [[ -z "$at" ]]; then
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" --silent
+          elif [[ "$at" != "$SHA" ]]; then
+            echo "::error::$TAG already exists at $at"
+            exit 1
+          fi
+      # A draft first, so that every file is there when it is published: after
+      # that an immutable release takes no more files.
+      - name: Publish the release
+        if: inputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [[ "$draft" == false ]]; then
+            echo "$TAG is already published."
+            exit 0
+          elif [[ "$draft" == true ]]; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag --title "Bathyal $TAG" --notes-file notes/notes.md
+          fi
+          gh release edit "$TAG" --draft=false --latest
+          echo "Published: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  # Kept after a failure, because re-running the failed jobs needs the commit.
+  cleanup:
+    needs: [cut, publish]
+    if: always() && needs.cut.outputs.sha != '' && (needs.publish.result == 'success' || inputs.mode == 'dry-run')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the ref; a release's tag keeps its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/cut/$GITHUB_RUN_ID" || true
