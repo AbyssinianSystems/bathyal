@@ -64,8 +64,8 @@ cargo clippy --workspace -- -D warnings
 ## Working on an issue
 
 - Branch from the open `release/X.Y` branch and open the pull request against it.
-- Use a new branch for every pull request. Never reuse a branch name after its squash merge.
-- Only a fix to a file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request.
+- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`.
 - Before pushing, run `scripts/check.sh`, and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
 - Pull request titles follow Conventional Commits and branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
 - Turn on auto-merge when the pull request opens. From a cloud session:
