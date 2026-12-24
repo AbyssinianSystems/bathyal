@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StreamKind, SyscallFrame};
+use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StdStream, StreamKind, SyscallFrame};
 use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolumeInformation, FileInternalInformation, FILE_INTERNAL_INFORMATION};
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{STATUS_FILE_LOCK_CONFLICT, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
@@ -400,6 +400,29 @@ impl<P: Platform> Nt<P> {
         self.resolve(&name)
     }
 
+    /// The console stream that `CONIN$` or `CONOUT$` opens, which kernel32 asks for in
+    /// capitals and without a drive. None for any other name.
+    fn console_named(&self, attributes: u64) -> Result<Option<StdStream>, NTSTATUS> {
+        if attributes == 0 {
+            return Ok(None);
+        }
+        let oa: OBJECT_ATTRIBUTES = guest::read(self.platform, attributes)?;
+        if oa.ObjectName.is_null() {
+            return Ok(None);
+        }
+        let name = String::from_utf16_lossy(&unicode(self.platform, oa.ObjectName as u64)?);
+        let streams: &[StdStream] = match name.as_str() {
+            "\\??\\CONIN$" => &[StdStream::Input],
+            // Output may go to a file while errors go to the screen, or the reverse.
+            "\\??\\CONOUT$" => &[StdStream::Output, StdStream::Error],
+            _ => return Ok(None),
+        };
+        match streams.iter().find(|&&s| self.platform.std_is_console(s)) {
+            Some(&stream) => Ok(Some(stream)),
+            None => Err(STATUS_INVALID_HANDLE),
+        }
+    }
+
     fn open_host(&self, path: &str, write: bool, create_new: bool, truncate: bool) -> Result<HostFile, NTSTATUS> {
         self.platform.open_file(path, write, create_new, truncate).map_err(|e| host_status(self.platform, "open", e))
     }
@@ -433,6 +456,9 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let (read, write) = (access & READ_ACCESS != 0, access & WRITE_ACCESS != 0);
+        if let Some(console) = self.console_named(attributes)? {
+            return self.give_handle(out, iosb, Object::Std(console), FILE_OPENED);
+        }
         let target = self.resolve_attributes(attributes)?;
         let (object, information) = match target.info {
             Some(_) if disposition == FILE_CREATE => return Err(STATUS_OBJECT_NAME_COLLISION),
@@ -472,6 +498,11 @@ impl<P: Platform> Nt<P> {
                 (self.file(host, target.host, read, write), FILE_CREATED)
             }
         };
+        self.give_handle(out, iosb, object, information)
+    }
+
+    /// Finish an open: a handle to `object` in `out`, `information` in `iosb`.
+    fn give_handle(&mut self, out: u64, iosb: u64, object: Object, information: u32) -> Result<(), NTSTATUS> {
         let handle = self.handles.insert(object);
         let wrote = guest::write(self.platform, out, handle);
         let status = match wrote {

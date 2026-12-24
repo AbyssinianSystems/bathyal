@@ -11,8 +11,8 @@ use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, ERROR_MOD_NOT_FOUND, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
-use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, PHANDLER_ROUTINE};
+use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FALSE, HANDLE, HMODULE, NTSTATUS, TRUE};
+use windows_sys::Win32::System::Console::PHANDLER_ROUTINE;
 #[cfg(target_arch = "x86")]
 use windows_sys::Win32::System::{SystemInformation::PROCESSOR_ARCHITECTURE_INTEL, SystemServices::PROCESSOR_INTEL_PENTIUM};
 use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
@@ -116,53 +116,6 @@ pub extern "system" fn SetErrorMode(mode: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn SetConsoleCtrlHandler(_handler: PHANDLER_ROUTINE, _add: BOOL) -> BOOL {
     TRUE
-}
-
-/// Not a console screen buffer: Windows fails redirected handles with
-/// ERROR_INVALID_HANDLE. Real consoles have no screen buffer in Bathyal yet.
-///
-/// # Safety
-/// `info` must be writable.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn GetConsoleScreenBufferInfo(console: HANDLE, _info: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL {
-    if is_console(console) {
-        not_implemented("kernel32.GetConsoleScreenBufferInfo on a console");
-    }
-    FALSE
-}
-
-/// Whether `handle` is a console. If not, the last error is the one Windows gives a
-/// redirected handle.
-fn is_console(handle: HANDLE) -> bool {
-    let console = crate::files::GetFileType(handle) == windows_sys::Win32::Storage::FileSystem::FILE_TYPE_CHAR;
-    if !console {
-        set_last_error(ERROR_INVALID_HANDLE);
-    }
-    console
-}
-
-/// Fails for a file or pipe, as on Windows. Real consoles have no modes in Bathyal yet.
-///
-/// # Safety
-/// `mode` must be writable.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn GetConsoleMode(console: HANDLE, _mode: *mut u32) -> BOOL {
-    if is_console(console) {
-        not_implemented("kernel32.GetConsoleMode on a console");
-    }
-    FALSE
-}
-
-/// As GetConsoleMode.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-#[unsafe(no_mangle)]
-pub extern "system" fn SetConsoleMode(console: HANDLE, _mode: u32) -> BOOL {
-    if is_console(console) {
-        not_implemented("kernel32.SetConsoleMode on a console");
-    }
-    FALSE
 }
 
 #[unsafe(no_mangle)]

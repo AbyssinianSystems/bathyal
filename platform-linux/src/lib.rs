@@ -948,6 +948,15 @@ impl Platform for LinuxPlatform {
         }
     }
 
+    fn console_size(&self) -> Option<(u16, u16)> {
+        [StdStream::Output, StdStream::Error, StdStream::Input].into_iter().find_map(|stream| {
+            // SAFETY: valid out pointer; a descriptor that is no terminal fails.
+            let mut size: libc::winsize = unsafe { core::mem::zeroed() };
+            let done = unsafe { libc::ioctl(fd(stream), libc::TIOCGWINSZ, &mut size) } == 0;
+            (done && size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_col, size.ws_row))
+        })
+    }
+
     fn read_std(&self, stream: StdStream, buf: &mut [u8]) -> Result<usize> {
         loop {
             // SAFETY: the slice is valid for writes.

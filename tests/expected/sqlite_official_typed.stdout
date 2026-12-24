@@ -1,0 +1,22 @@
+SQLite version 3.55.0 2026-12-07 14:18:39
+Enter ".help" for usage hints.
+Connected to a [1;36m[3mtransient in-memory database[0m.
+Use ".open FILENAME" to reopen on a persistent database.
+[1;32mSQLite-3.55 [1;36m[3mmemory[0m-> ╭─────╮
+│ 1+1 │
+╞═════╡
+│   2 │
+╰─────╯
+[1;32mSQLite-3.55 [1;36m[3mmemory[0m-> [1;32mSQLite-3.55 [1;36m[3mmemory[0m->                  [1;36m;[0m->                  [1;36m;[0m-> [1;32mSQLite-3.55 [1;36m[3mmemory[0m-> ╭────────┬────────┬──────────────╮
+│  name  │ visits │ length(name) │
+╞════════╪════════╪══════════════╡
+│ Zürich │      3 │            6 │
+│ Kraków │      4 │            6 │
+╰────────┴────────┴──────────────╯
+[1;32mSQLite-3.55 [1;36m[3mmemory[0m-> [1;32mSQLite-3.55 [1;36m[3mmemory[0m-> [1;32mSQLite-3.55 [1;36m[3mmemory[0m-> ╭───────╮
+│ total │
+╞═══════╡
+│     7 │
+╰───────╯
+[1;32mSQLite-3.55 [1;36m[3mmemory[0m-> places
+[1;32mSQLite-3.55 [1;36m[3mmemory[0m-> 

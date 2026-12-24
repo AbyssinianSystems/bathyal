@@ -140,7 +140,21 @@ const METHOD_NEITHER: u32 = 3;
 /// Input buffer: the UTF-16 code units; input length in bytes. On success the
 /// I/O status block's `Information` holds the bytes consumed.
 /// A handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`.
-pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = (FILE_DEVICE_CONSOLE << 16) | (0x800 << 2) | METHOD_NEITHER;
+pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = console_code(0x800);
+
+/// Bathyal-private: the console mode, a u32 in the output buffer.
+pub const IOCTL_BATHYAL_CONSOLE_GET_MODE: u32 = console_code(0x801);
+/// Bathyal-private: set the console mode to the u32 in the input buffer.
+pub const IOCTL_BATHYAL_CONSOLE_SET_MODE: u32 = console_code(0x802);
+/// Bathyal-private: read typed UTF-16 text into the output buffer, blocking until a
+/// line is typed. `Information` holds the bytes read.
+pub const IOCTL_BATHYAL_CONSOLE_READ: u32 = console_code(0x803);
+/// Bathyal-private: the screen's size, two u16 (columns, rows) in the output buffer.
+pub const IOCTL_BATHYAL_CONSOLE_SIZE: u32 = console_code(0x804);
+
+const fn console_code(function: u32) -> u32 {
+    (FILE_DEVICE_CONSOLE << 16) | (function << 2) | METHOD_NEITHER
+}
 
 /// Index into `RTL_USER_PROCESS_PARAMETERS.Reserved2` of the standard input handle;
 /// output and error follow. Bathyal's choice for these reserved slots; believed to
