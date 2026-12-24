@@ -107,7 +107,7 @@ cargo clippy --workspace -- -D warnings
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
 Current milestones, in parallel (Rihoj, Dec 19, 2026):
-- **M5** (first window): `user32` and `gdi32` basics on Wayland (WSLg during development): windows, message loop, keyboard, mouse, painting. Done when a test window with a button opens and responds to clicks, matching Windows in CI.
+- **M5** (first window): closed Dec 23, 2026 (below). The next Linux milestone is Rihoj's call.
 - **K1** (boots in QEMU): the Rust kernel boots under QEMU/KVM on Sonic, with a serial console and a gdb stub reachable over Tailscale. Done when it boots, prints to serial and stops at a breakpoint. `kernel/` is created for it.
 
 Scope rules apply to each track separately. Plan: `docs/milestones.md`.
@@ -119,6 +119,8 @@ M2 (NT core) closed Dec 18, 2026: all 13 console tests (`hello_crt`, `crt_basic`
 M3 (real console app) closed Dec 18, 2026: the unmodified SQLite 3.55.0 shell (`tests/programs/sqlite.c`, fetched and hash-checked by `scripts/fetch-sqlite.sh`) runs a 48-line session from `tests/programs/sqlite.stdin` (a 2000-row database file, transactions, CSV export and import, column, list, box and line modes, an integrity check, JSON) and matches Windows output byte for byte and exit code 0 in CI, with the 13 M2 tests. Drive C: is the working directory until M7. Limits: `docs/syscalls.md`.
 
 M4 (32-bit programs) closed Dec 19, 2026: all 18 console tests, sqlite included, also pass as i686 builds (`NAME.32`) and match Windows output and exit codes in CI, next to the 64-bit builds. 32-bit code runs WoW64-style in one 64-bit process (`docs/wow64.md`, ADR-010), makes NT calls through a far call to a 64-bit `syscall` stub (ADR-011), and gets x86 structured exceptions through an `fs:[0]` dispatcher in the i686 ntdll. CI fails if any test skips its 32-bit build. Limits: `docs/wow64.md`, `docs/syscalls.md`.
+
+M5 (first window) closed Dec 23, 2026: `window_visible` (a topmost popup with a push button, shown, painted and clicked through `SetCursorPos` and `SendInput`) matches Windows output and exit code 0 in CI as 64-bit and 32-bit builds, with `window_basic`, `window_keys` and `gdi_dib`. Window state lives in guest `user32` and `gdi32` (ADR-016); shown windows reach Wayland through Bathyal's own client in `platform-linux` (ADR-023). Under WSLg on Dragonmount a real mouse click reached the demo window's button (64-bit). Limits: `docs/syscalls.md` (no fonts or text, no host keyboard input, no decorations or resizing).
 
 ## Open decisions
 

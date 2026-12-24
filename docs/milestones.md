@@ -20,7 +20,7 @@ Each milestone builds only what its test programs call; everything else stays a 
 | M2 | NT core | Handles, files, directories, threads, events, mutexes, semaphores (`ntsync` where available), virtual memory with 64K granularity and reserve vs commit, TLS, structured exceptions from Linux signals; default MinGW CRT startup (`msvcrt.dll` and the `kernel32` exports it needs), tested by a default build of `hello.c` | The console test suite runs diff-clean against Windows output. Closed Dec 18, 2026 |
 | M3 | Real console app | Whatever a real tool needs beyond M2 (SQLite shell or 7-Zip CLI) | The tool completes a real workload with output matching Windows. Closed Dec 18, 2026 with the SQLite shell |
 | M4 | 32-bit programs | i686 guest DLLs, 32-bit and 64-bit side by side | M1 to M3 tests pass as 32-bit builds |
-| M5 | First window | `user32` and `gdi32` basics on Wayland (WSLg during development): windows, message loop, keyboard, mouse, painting | A test window with a button opens and responds to clicks |
+| M5 | First window | `user32` and `gdi32` basics on Wayland (WSLg during development): windows, message loop, keyboard, mouse, painting | A test window with a button opens and responds to clicks. Closed Dec 23, 2026 with `window_visible` |
 | M6 | Direct3D | Load DXVK as PE DLLs; Vulkan surface on Wayland; lavapipe in CI | A Direct3D 11 triangle matches a reference image captured on Windows |
 | M7 | Registry and prefix | Persistent registry hives, a `C:` drive prefix, snapshot and restore | A program’s registry writes survive a restart; a snapshot restores cleanly |
 | M8 | Installers | NSIS and Inno Setup first, then MSI and the Visual C++ redistributables | Notepad++ installs from its own installer and starts |
