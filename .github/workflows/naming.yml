@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Pull request titles and branch names (scripts/check-naming.sh). Kept out of
-# ci.yml because it also runs when a title is edited, which must not rebuild
-# everything.
+# ci.yml because it also runs when a title or base branch is edited, which must
+# not rebuild everything. It also refuses pull requests into main from any branch
+# but hotfix/ and release/vX.Y.Z.
 name: naming
 
 on:
@@ -21,10 +22,11 @@ jobs:
           persist-credentials: false
       - name: Self-test
         run: scripts/check-naming.sh --self-test
-      - name: Branch name and title
+      - name: Branch name, title and base
         # Through the environment: both are text a contributor controls.
         env:
           BRANCH: ${{ github.head_ref }}
           TITLE: ${{ github.event.pull_request.title }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: scripts/check-naming.sh "$BRANCH" "$TITLE" "$AUTHOR"
+          BASE: ${{ github.base_ref }}
+        run: scripts/check-naming.sh "$BRANCH" "$TITLE" "$AUTHOR" "$BASE"
