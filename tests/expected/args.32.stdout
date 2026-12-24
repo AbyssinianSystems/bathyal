@@ -1,0 +1,11 @@
+program name: 1
+1: [my.db]
+2: [two words]
+3: []
+4: [say "hi"]
+5: [ends in a backslash\]
+6: [a\"b]
+7: [--option=1]
+8: [--]
+9: [/x]
+after the last: 1

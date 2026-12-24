@@ -61,6 +61,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
 | `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
+| Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
 | `SLIST_HEADER` layouts | guest/kernel32/src/slist.rs | windows-rs metadata |
 | Output of the official `sqlite3.exe` | tests/expected/sqlite_official.stdout | Observed on Windows 11 via tests/programs/sqlite_official.stdin |
 
@@ -451,3 +452,14 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/filetime.32.exitcode` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |
 | `tests/expected/filetime.32.meta` | Written with the capture of tests/programs/filetime.c built for i686 |
 | `tests/expected/filetime.32.stdout` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |
+| `tests/programs/args.c` | Original |
+| `tests/programs/sqlite_official_args.c` | Original |
+| `tests/expected/args.exitcode` | Captured on Windows 11 from tests/programs/args.c |
+| `tests/expected/args.meta` | Written with the capture of tests/programs/args.c |
+| `tests/expected/args.stdout` | Captured on Windows 11 from tests/programs/args.c |
+| `tests/expected/args.32.exitcode` | Captured on Windows 11 from tests/programs/args.c built for i686 |
+| `tests/expected/args.32.meta` | Written with the capture of tests/programs/args.c built for i686 |
+| `tests/expected/args.32.stdout` | Captured on Windows 11 from tests/programs/args.c built for i686 |
+| `tests/expected/sqlite_official_args.exitcode` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |
+| `tests/expected/sqlite_official_args.meta` | Written with the capture of the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |
+| `tests/expected/sqlite_official_args.stdout` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |

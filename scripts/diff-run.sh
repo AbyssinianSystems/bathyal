@@ -16,6 +16,9 @@
 # Stdout is captured through a pipe on both sides, so neither side has a console.
 # If tests/programs/TEST.stdin exists, it is the program's standard input on both
 # sides (a file, as with `program < TEST.stdin`); otherwise stdin is inherited.
+# A "// bathyal-args: ARGUMENTS" line gives the program arguments. cmd.exe and bash
+# both read it, so write what means the same to both: plain words, and "..." with
+# \" for a quote and \\ for a backslash before the closing quote. No $ ` % ! or ^.
 # Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
 # through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
@@ -98,13 +101,20 @@ run_windows() {
     fi
     # WSL interop keeps only 8 bits of the exit code, so run through cmd.exe and
     # print ERRORLEVEL (signed 32-bit) to stderr; stdout stays a pipe.
-    local winexe
+    local winexe arguments
+    arguments=$(test_args "$name")
     winexe=$(wslpath -w "$dir/$name.exe")
     case "$winexe" in
         *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
     esac
     # Run from the exe's own fresh directory, so tests that create files do so there.
-    (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    if [ -n "$arguments" ]; then
+        # From a batch file: quotes do not survive as part of a /c argument.
+        printf '@.\\%s %s%s\r\n@echo %%ERRORLEVEL%% 1>&2\r\n' "$name.exe" "$arguments" "$redirect" >"$dir/run.cmd"
+        (cd "$dir" && cmd.exe /c '.\run.cmd') >"$1" 2>"$work/windows.stderr" || true
+    else
+        (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    fi
     rm -rf "$dir"
     local code
     code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')
@@ -128,6 +138,10 @@ run_bathyal() {
     set +e
     # --foreground keeps an inherited terminal usable; Bathyal starts no children.
     local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code" "$exe")
+    # The arguments line is trusted repository content, quoted for a shell.
+    local arguments=()
+    eval "arguments=($(test_args "$name"))"
+    run+=(${arguments[@]+"${arguments[@]}"})
     if [ -f "$stdin" ]; then
         (cd "$work/cwd" && "${run[@]}" <"$stdin" 2>"$work/bathyal.stderr") | cat >"$1"
     else
