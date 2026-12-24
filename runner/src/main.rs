@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `bathyal`: run a Windows PE program on Linux.
 //!
-//! Usage: `bathyal [--guest-dir DIR] [--exit-code-file FILE] [--] PROGRAM.exe [ARGUMENT...]`
+//! Usage: `bathyal [--guest-dir DIR] [--exit-code-file FILE] [--env NAME=VALUE]... [--] PROGRAM.exe [ARGUMENT...]`
 //!
 //! Everything after the program is passed to it, options included.
 //!
@@ -61,15 +61,32 @@ fn check_guest_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] [--] PROGRAM.exe [ARGUMENT...]";
+const USAGE: &str = "usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] [--env NAME=VALUE]... [--] PROGRAM.exe [ARGUMENT...]";
 
 const HELP: &str = "
 Run a Windows program. Arguments after it are passed to it.
 
   --guest-dir DIR        read Bathyal's DLLs from DIR
   --exit-code-file FILE  write the program's full 32-bit exit code to FILE
+  --env NAME=VALUE       set an environment variable; Linux's own are not passed on
   --help                 print this help
   --version              print the version";
+
+/// What every program finds in its environment (ADR-013). TEMP is the root of drive
+/// C:, the host working directory, because no other directory is sure to exist.
+const DEFAULT_ENVIRONMENT: [(&str, &str); 3] = [("PATH", "C:\\Windows\\System32;C:\\Windows"), ("SystemRoot", "C:\\Windows"), ("TEMP", "C:\\")];
+
+/// The program's environment: the defaults and the `--env` settings, where the last
+/// one of a name wins, whatever its case. Sorted by name, as Windows does. Nothing
+/// comes from the host's environment.
+fn environment(settings: &[(String, String)]) -> Vec<String> {
+    let mut variables = std::collections::BTreeMap::new();
+    let defaults = DEFAULT_ENVIRONMENT.iter().map(|&(name, value)| (name, value));
+    for (name, value) in defaults.chain(settings.iter().map(|(n, v)| (n.as_str(), v.as_str()))) {
+        variables.insert(name.to_ascii_uppercase(), format!("{name}={value}"));
+    }
+    variables.into_values().collect()
+}
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -87,6 +104,7 @@ fn main() -> ExitCode {
     let mut guest_dir = std::env::var_os("BATHYAL_GUEST_DIR").map(PathBuf::from);
     let mut exit_code_file = None;
     let mut program = None;
+    let mut settings = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--guest-dir" || arg == "--exit-code-file" {
             let Some(value) = args.next() else { return usage() };
@@ -94,6 +112,15 @@ fn main() -> ExitCode {
                 guest_dir = Some(value.into());
             } else {
                 exit_code_file = Some(PathBuf::from(value));
+            }
+        } else if arg == "--env" {
+            let setting = args.next().and_then(|s| s.into_string().ok());
+            match setting.as_deref().and_then(|s| s.split_once('=')) {
+                Some((name, value)) if !name.is_empty() => settings.push((name.to_string(), value.to_string())),
+                _ => {
+                    eprintln!("bathyal: --env needs NAME=VALUE in UTF-8");
+                    return usage();
+                }
             }
         } else if arg == "--help" {
             return print(&format!("{USAGE}\n{HELP}"));
@@ -153,7 +180,7 @@ fn main() -> ExitCode {
     }
 
     let source = GuestDir(guest_dir);
-    match nt::start(platform, &name, &arguments, &exe, &source) {
+    match nt::start(platform, &name, &arguments, &environment(&settings), &exe, &source) {
         Ok(never) => match never {},
         Err(e) => {
             // Names in the error come from the PE file: escape them.
@@ -161,5 +188,27 @@ fn main() -> ExitCode {
             // Windows reports a failed load as its NTSTATUS.
             platform.exit(e.status())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn no_host_variable_reaches_the_program() {
+        // Cargo sets this one for every test it runs.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert_eq!(environment(&[]), ["PATH=C:\\Windows\\System32;C:\\Windows", "SystemRoot=C:\\Windows", "TEMP=C:\\"]);
+    }
+
+    #[test]
+    fn settings_replace_defaults_whatever_their_case_and_sort_by_name() {
+        let got = environment(&[set("temp", "C:\\t"), set("b", "1"), set("A", "x=y"), set("B", "2")]);
+        assert_eq!(got, ["A=x=y", "B=2", "PATH=C:\\Windows\\System32;C:\\Windows", "SystemRoot=C:\\Windows", "temp=C:\\t"]);
     }
 }

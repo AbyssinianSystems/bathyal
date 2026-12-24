@@ -23,6 +23,8 @@
 # A "// bathyal-args: ARGUMENTS" line gives the program arguments. cmd.exe and bash
 # both read it, so write what means the same to both: plain words, and "..." with
 # \" for a quote and \\ for a backslash before the closing quote. No $ ` % ! or ^.
+# "// bathyal-env: NAME=VALUE" lines set environment variables on both sides, on top of
+# whatever else each side has, so a test prints only those. No % ! or " in a value.
 # Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
 # through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
@@ -106,7 +108,10 @@ run_windows() {
     fi
     # WSL interop keeps only 8 bits of the exit code, so run through cmd.exe and
     # print ERRORLEVEL (signed 32-bit) to stderr; stdout stays a pipe.
-    local winexe arguments
+    local winexe arguments variable settings=""
+    while IFS= read -r variable; do
+        if [ -n "$variable" ]; then settings+="@set \"$variable\""$'\r\n'; fi
+    done < <(test_env "$name")
     arguments=$(test_args "$name")
     winexe=$(wslpath -w "$dir/$name.exe")
     case "$winexe" in
@@ -116,12 +121,12 @@ run_windows() {
     if [ -f "$typed" ]; then
         ${CC_MINGW:-x86_64-w64-mingw32-gcc} -O2 -Wall -Wextra -Werror -o "$dir/console-host.exe" "$root/scripts/console-host.c"
         cp "$typed" "$dir/lines.typed"
-        printf '@.\\%s %s >stdout.txt\r\n' "$name.exe" "$arguments" >"$dir/run.cmd"
+        printf '%s@.\\%s %s >stdout.txt\r\n' "$settings" "$name.exe" "$arguments" >"$dir/run.cmd"
         (cd "$dir" && cmd.exe /v:on /c '.\console-host.exe lines.typed cmd.exe /c .\run.cmd & echo !ERRORLEVEL! 1>&2') 2>"$work/windows.stderr" >&2 || true
         cp "$dir/stdout.txt" "$1"
-    elif [ -n "$arguments" ]; then
+    elif [ -n "$arguments$settings" ]; then
         # From a batch file: quotes do not survive as part of a /c argument.
-        printf '@.\\%s %s%s\r\n@echo %%ERRORLEVEL%% 1>&2\r\n' "$name.exe" "$arguments" "$redirect" >"$dir/run.cmd"
+        printf '%s@.\\%s %s%s\r\n@echo %%ERRORLEVEL%% 1>&2\r\n' "$settings" "$name.exe" "$arguments" "$redirect" >"$dir/run.cmd"
         (cd "$dir" && cmd.exe /c '.\run.cmd') >"$1" 2>"$work/windows.stderr" || true
     else
         (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
@@ -148,7 +153,11 @@ run_bathyal() {
     local status
     set +e
     # --foreground keeps an inherited terminal usable; Bathyal starts no children.
-    local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code" "$exe")
+    local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code") variable
+    while IFS= read -r variable; do
+        if [ -n "$variable" ]; then run+=(--env "$variable"); fi
+    done < <(test_env "$name")
+    run+=("$exe")
     # The arguments line is trusted repository content, quoted for a shell.
     local arguments=()
     eval "arguments=($(test_args "$name"))"

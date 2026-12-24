@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Threading::{PEB, RTL_USER_PROCESS_PARAMETERS, TE
 use crate::abi;
 
 static mut PEB32: PEB = unsafe { core::mem::zeroed() };
-static mut PARAMS32: RTL_USER_PROCESS_PARAMETERS = unsafe { core::mem::zeroed() };
+static mut PARAMS32: abi::ProcessParameters<RTL_USER_PROCESS_PARAMETERS> = unsafe { core::mem::zeroed() };
 
 fn string(s: [u64; 2]) -> UNICODE_STRING {
     let length = s[1] as u16;
@@ -37,7 +37,8 @@ pub unsafe fn build_peb(block: *const abi::StartBlock32) {
     unsafe {
         let info = &(*block).process;
         crate::wow64::set_stubs(info.syscall_stub, info.clock_stub);
-        let params = &mut *addr_of_mut!(PARAMS32);
+        (*addr_of_mut!(PARAMS32)).environment = info.environment as usize as *mut u16;
+        let params = &mut (*addr_of_mut!(PARAMS32)).documented;
         for (i, &h) in info.std_handles.iter().enumerate() {
             params.Reserved2[abi::PARAMS_STD_HANDLE_SLOT + i] = h as usize as HANDLE;
         }

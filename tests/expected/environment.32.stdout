@@ -1,0 +1,22 @@
+BATHYAL_TWO, room for 64: 9, error 0, [two words]
+bathyal_two, room for 64: 9, error 0, [two words]
+BATHYAL_EQUALS, room for 64: 5, error 0, [a=b;c]
+BATHYAL_TWO, room for 0: 10, error 0
+BATHYAL_TWO, room for 9: 10, error 0, buffer starts 0
+BATHYAL_TWO, room for 10: 9, error 0, [two words]
+BATHYAL_MISSING, room for 64: 0, error 203, buffer starts 23
+BATHYAL, room for 64: 0, error 203, buffer starts 23
+, room for 64: 0, error 203, buffer starts 23
+block: BATHYAL_EQUALS=a=b;c
+block: bathyal_lower=x
+block: BATHYAL_TWO=two words
+getenv: two words
+getenv, other case: x
+getenv, equals sign: a=b;c
+getenv, missing: none
+getenv, part of a name: none
+main: BATHYAL_EQUALS=a=b;c
+main: bathyal_lower=x
+main: BATHYAL_TWO=two words
+defaults: 1 1 1
+temporary files: 12, C:\some dir\

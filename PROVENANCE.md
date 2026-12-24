@@ -63,6 +63,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
 | Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
 | Console modes and which are refused, typed lines and the end of input through `ReadConsoleW` and `ReadFile`, errors for the wrong kind of handle, `CONIN$` and `CONOUT$` | nt/src/syscalls.rs, nt/src/files.rs, guest/kernel32/src/console.rs | Observed on Windows 11 via tests/programs/console.c |
+| `GetEnvironmentVariableW` results and errors, a too small buffer becoming empty, the order of the block, `GetTempPathW` following TMP | guest/kernel32/src/environment.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/environment.c |
+| Position of `Environment` in the process parameters (0x80 on x64, 0x48 on x86) | nt/src/abi.rs | Directly after the fields windows-sys declares; not verified against Windows, and only Bathyal's own DLLs use it |
 | `SLIST_HEADER` layouts | guest/kernel32/src/slist.rs | windows-rs metadata |
 | Output of the official `sqlite3.exe` | tests/expected/sqlite_official.stdout | Observed on Windows 11 via tests/programs/sqlite_official.stdin |
 
@@ -480,3 +482,11 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/sqlite_official_typed.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
 | `tests/expected/sqlite_official_typed.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
 | `tests/expected/sqlite_official_typed.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
+| `guest/kernel32/src/environment.rs` | Original |
+| `tests/programs/environment.c` | Original |
+| `tests/expected/environment.exitcode` | Captured on Windows 11 from tests/programs/environment.c |
+| `tests/expected/environment.meta` | Written with the capture of tests/programs/environment.c |
+| `tests/expected/environment.stdout` | Captured on Windows 11 from tests/programs/environment.c |
+| `tests/expected/environment.32.exitcode` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
+| `tests/expected/environment.32.meta` | Written with the capture of tests/programs/environment.c built for i686 |
+| `tests/expected/environment.32.stdout` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
