@@ -78,3 +78,7 @@ test("merging up starts after the workflows it waits for", () => {
   const names = read("merge-up.yml").match(/^    workflows: \[(.*)\]$/m)[1].split(", ");
   assert.deepEqual(names, ["ci.yml", "release.yml"].map((name) => read(name).match(/^name: (.*)$/m)[1]));
 });
+
+test("the release app's token can tag and merge commits that change workflow files", () => {
+  for (const name of ["release.yml", "merge-up.yml"]) assert.match(read(name), /^          permission-workflows: write$/m, name);
+});
