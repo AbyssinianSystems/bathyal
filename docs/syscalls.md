@@ -54,7 +54,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0017 | `NtCreateFile` | Files and directories on drive C: (see Drive C:); share access and file attributes ignored |
 | 0x0018 | `NtOpenFile` | As `NtCreateFile` with `FILE_OPEN` |
 | 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only |
-| 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (times and attributes), `FileStandardInformation`, `FilePositionInformation` |
+| 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (times and attributes), `FileStandardInformation`, `FilePositionInformation`, `FileInternalInformation` (the host's inode number) |
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
@@ -64,7 +64,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
 | 0x0023 | `NtUnlockFile` | |
-| 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` only (what `GetFileType` needs) |
+| 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` (what `GetFileType` needs) and `FileFsVolumeInformation` (only the serial number, made from the host's device number) |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -144,7 +144,7 @@ Limits ([#12](https://github.com/AbyssinianSystems/bathyal/issues/12)): a descri
 
 ### Programs with their own C runtime
 
-The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on one query ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, `GetCurrentDirectoryW`, `GetFileInformationByHandle` and the console calls that typing at a prompt needs.
+The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `SystemTimeToTzSpecificLocalTime` is a logged stub too, because Bathyal has no time zone: the runtime then has no file times, which the session does not show. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
 
 ## Windows (M5)
 

@@ -525,6 +525,7 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 fn info(m: &std::fs::Metadata) -> FileInfo {
+    use std::os::unix::fs::MetadataExt;
     let ns = |t: std::io::Result<std::time::SystemTime>| match t {
         Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
             Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
@@ -539,6 +540,8 @@ fn info(m: &std::fs::Metadata) -> FileInfo {
         directory: m.is_dir(),
         size: if m.is_dir() { 0 } else { m.len() },
         times: FileTimes { created, accessed: ns(m.accessed()), modified },
+        id: m.ino(),
+        volume: m.dev(),
     }
 }
 
