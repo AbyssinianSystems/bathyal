@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Task
+description: A change to make, with criteria that say when it is done.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The problem or the program that needs this.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Each one checkable by a test, a file or a build. A new API needs a MinGW test and a Windows capture.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: areas
+    attributes:
+      label: Areas touched
+      description: Directories or files, so two changes to the same files are not made at once.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Out of scope, decisions, links

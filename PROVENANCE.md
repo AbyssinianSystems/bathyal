@@ -357,6 +357,10 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `.github/dependabot.yml` | Original |
 | `scripts/check-toolchain-age.sh` | Original |
 | `.github/workflows/toolchain-age.yml` | Original |
+| `.github/pull_request_template.md` | Original |
+| `.github/ISSUE_TEMPLATE/bug.yml` | Original |
+| `.github/ISSUE_TEMPLATE/config.yml` | Original |
+| `.github/ISSUE_TEMPLATE/task.yml` | Original |
 | `tests/programs/vmem_wrap.c` | Original |
 | `tests/expected/vmem_wrap.exitcode` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
 | `tests/expected/vmem_wrap.stdout` | Captured on Windows 11 from tests/programs/vmem_wrap.c (scripts/diff-run.sh --capture vmem_wrap) |
