@@ -64,6 +64,7 @@ pub unsafe extern "system" fn BathyalThreadStart(start: usize, argument: usize) 
 /// End the calling thread with `status`. The last thread to end ends the process.
 #[unsafe(no_mangle)]
 pub extern "system" fn RtlExitUserThread(status: u32) -> ! {
+    crate::fls::BathyalFlsExit();
     notify(DLL_THREAD_DETACH);
     // SAFETY: NtTerminateThread is a stub with this signature; on the current thread
     // it does not return.

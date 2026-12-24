@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_END_OF_FILE,
     STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, TRUE, UNICODE_STRING,
 };
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, DELETE, FILE_BEGIN, FILE_CURRENT, FILE_END, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
@@ -149,21 +150,26 @@ fn close(handle: HANDLE) {
     unsafe { NtClose(handle) };
 }
 
+/// Security attributes may only say whether a child process inherits the handle, which
+/// changes nothing: Bathyal starts no child processes.
+///
 /// # Safety
-/// `name` must be a NUL-terminated UTF-16 string.
+/// `name` must be a NUL-terminated UTF-16 string; `security` null or valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn CreateFileW(
     name: *const u16,
     access: u32,
     _share: u32,
-    security: *const c_void,
+    security: *const SECURITY_ATTRIBUTES,
     creation: u32,
     flags: u32,
     template: HANDLE,
 ) -> HANDLE {
     let unsupported = FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_POSIX_SEMANTICS;
-    if !security.is_null() || !template.is_null() || flags & unsupported != 0 {
-        not_implemented("kernel32.CreateFileW with security attributes, a template, or overlapped, delete-on-close, reparse or POSIX flags");
+    // SAFETY: caller contract.
+    let descriptor = unsafe { security.as_ref() }.is_some_and(|s| !s.lpSecurityDescriptor.is_null());
+    if descriptor || !template.is_null() || flags & unsupported != 0 {
+        not_implemented("kernel32.CreateFileW with a security descriptor, a template, or overlapped, delete-on-close, reparse or POSIX flags");
         return INVALID_HANDLE_VALUE;
     }
     let disposition = match creation {

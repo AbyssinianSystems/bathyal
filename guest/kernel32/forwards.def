@@ -5,3 +5,6 @@ EXPORTS
     RtlRaiseException = ntdll.RtlRaiseException
     RtlUnwindEx = ntdll.RtlUnwindEx
     __C_specific_handler = ntdll.__C_specific_handler
+    RtlCaptureContext = ntdll.RtlCaptureContext
+    RtlLookupFunctionEntry = ntdll.RtlLookupFunctionEntry
+    RtlVirtualUnwind = ntdll.RtlVirtualUnwind

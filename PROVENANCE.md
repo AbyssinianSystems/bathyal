@@ -9,6 +9,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Code | Used in | Source |
 | --- | --- | --- |
 | SQLite amalgamation 3.55.0 (`sqlite3.c`, `shell.c`) | tests/programs/sqlite.c (the M3 workload), compiled into a test program only | Public domain, https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip, SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. Not stored in this repository: `scripts/fetch-sqlite.sh` downloads and verifies it into `build/sqlite` |
+| SQLite's command-line tools for Windows x64, 3.55.0 (`sqlite3.exe`) | tests/programs/sqlite_official.c, run as a test and never committed, linked or disassembled | SQLite is public domain; the build has Microsoft's C runtime linked in. https://www.sqlite.org/2026/sqlite-tools-win-x64-3550000.zip, SHA3-256 `44f171f4e6a60b71f07863c30047862cf0a0d0dc980e9db2c11bb14ed447d890`. Not stored in this repository: `scripts/fetch-sqlite-tools.sh` downloads and verifies it into `build/sqlite-tools` |
 | Rust standard library, `compiler_builtins`, `libc`, `windows-sys`, `windows-link` | `bathyal` and the guest DLLs | MIT OR Apache-2.0 (parts of `compiler_builtins` Apache-2.0 WITH LLVM-exception). Versions, copyright holders and notices: `THIRD-PARTY.md` |
 
 ## Third-party references (facts, not code)
@@ -55,6 +56,11 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it; `ERROR_INVALID_USER_BUFFER` (1784) for the data of a file write; the last error surviving printf | nt/src/guest.rs, nt/src/syscalls.rs, guest/ntdll, guest/msvcrt | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes) and the Windows 11 capture of tests/programs/bad_pointers.c (64-bit and .32). `STATUS_INVALID_USER_BUFFER` as the NT status behind 1784 is inferred: kernel32 maps it to that code, and the capture shows only the Win32 code |
 | SQLite shell output for the M3 workload, including CRLF in text mode and LF in box mode | tests/expected/sqlite.stdout | Observed on Windows 11 via tests/programs/sqlite.c |
+| Code page 1252 from 0x80 to 0x9F, U+0191 converting to 0x83, `CT_CTYPE1` classes and `LCMapStringW` case mapping of its characters, `GetCPInfo` results, `MB_PRECOMPOSED` allowed with UTF-8 | guest/kernel32/src/text.rs, guest/kernel32/src/locale.rs | Observed on Windows 11 via tests/programs/codepage.c |
+| `GetModuleFileNameW` cutting a path that does not fit, `GetConsoleMode` and `SetConsoleMode` on a pipe (error 6), missing modules (error 126) | guest/kernel32/src/startup.rs, guest/kernel32/src/system.rs | Observed on Windows 11 via tests/programs/startup.c |
+| Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
+| `SLIST_HEADER` layouts | guest/kernel32/src/slist.rs | windows-rs metadata |
+| Output of the official `sqlite3.exe` | tests/expected/sqlite_official.stdout | Observed on Windows 11 via tests/programs/sqlite_official.stdin |
 
 ## Files
 
@@ -397,3 +403,35 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/window_visible.32.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
 | `tests/expected/window_visible.32.meta` | Written with the capture of tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
 | `tests/expected/window_visible.32.stdout` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
+| `guest/kernel32/src/locale.rs` | Original |
+| `guest/kernel32/src/slist.rs` | Original |
+| `guest/kernel32/src/startup.rs` | Original |
+| `guest/kernel32/src/stubs.rs` | Original |
+| `guest/ntdll/src/fls.rs` | Original |
+| `scripts/fetch-sqlite-tools.sh` | Original |
+| `tests/programs/codepage.c` | Original |
+| `tests/programs/fls.c` | Original |
+| `tests/programs/startup.c` | Original |
+| `tests/programs/sqlite_official.c` | Original |
+| `tests/programs/sqlite_official.stdin` | Original |
+| `tests/expected/codepage.exitcode` | Captured on Windows 11 from tests/programs/codepage.c |
+| `tests/expected/codepage.meta` | Written with the capture of tests/programs/codepage.c |
+| `tests/expected/codepage.stdout` | Captured on Windows 11 from tests/programs/codepage.c |
+| `tests/expected/codepage.32.exitcode` | Captured on Windows 11 from tests/programs/codepage.c built for i686 |
+| `tests/expected/codepage.32.meta` | Written with the capture of tests/programs/codepage.c built for i686 |
+| `tests/expected/codepage.32.stdout` | Captured on Windows 11 from tests/programs/codepage.c built for i686 |
+| `tests/expected/fls.exitcode` | Captured on Windows 11 from tests/programs/fls.c |
+| `tests/expected/fls.meta` | Written with the capture of tests/programs/fls.c |
+| `tests/expected/fls.stdout` | Captured on Windows 11 from tests/programs/fls.c |
+| `tests/expected/fls.32.exitcode` | Captured on Windows 11 from tests/programs/fls.c built for i686 |
+| `tests/expected/fls.32.meta` | Written with the capture of tests/programs/fls.c built for i686 |
+| `tests/expected/fls.32.stdout` | Captured on Windows 11 from tests/programs/fls.c built for i686 |
+| `tests/expected/startup.exitcode` | Captured on Windows 11 from tests/programs/startup.c |
+| `tests/expected/startup.meta` | Written with the capture of tests/programs/startup.c |
+| `tests/expected/startup.stdout` | Captured on Windows 11 from tests/programs/startup.c |
+| `tests/expected/startup.32.exitcode` | Captured on Windows 11 from tests/programs/startup.c built for i686 |
+| `tests/expected/startup.32.meta` | Written with the capture of tests/programs/startup.c built for i686 |
+| `tests/expected/startup.32.stdout` | Captured on Windows 11 from tests/programs/startup.c built for i686 |
+| `tests/expected/sqlite_official.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/expected/sqlite_official.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/expected/sqlite_official.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
