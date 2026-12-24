@@ -74,7 +74,7 @@ The run stops at once until this is set up, because GitHub creates a missing env
 
 It creates the tag, publishes the release and opens the merge-up pull requests. The workflow's own token cannot do that: a pull request it opens gets no CI run, and only the app may create `v*` tags. No key or token is stored: the app trusts two workflow files on `main` ([workload federation](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app), in public preview).
 
-1. The app belongs to the AbyssinianSystems organization, is private, has the repository permissions Contents, Pull requests and Issues, all read and write, and is installed on this repository.
+1. The app belongs to the AbyssinianSystems organization, is private, has the repository permissions Contents, Pull requests, Issues and Workflows, all read and write, and is installed on this repository.
 2. Organization settings, Developer settings, GitHub Apps, the app, Credentials, **Workload federation**: two policies, both for the repository `AbyssinianSystems/bathyal` and the branch `main`:
 
    | Workflow | Event |
@@ -85,4 +85,4 @@ It creates the tag, publishes the release and opens the merge-up pull requests. 
    Running **merge-up** by hand needs `workflow_dispatch` in the second one too.
 3. Save the app's Client ID as the Actions variable `RELEASE_APP_CLIENT_ID`.
 4. Run **release** on `main` in `dry-run` mode and approve it. The *Release app token* step succeeds when the setup is right.
-5. Only if a merge up is refused over workflow files: give the app the repository permission Workflows, read and write, accept it on the installation, and add `permission-workflows: write` to the *Release app token* step in `merge-up.yml`, in that order. The step fails while it asks for a permission the app does not have.
+5. Changing the app's permissions later: change them on the app, then accept them on the installation, and only then ask for them in a workflow. The *Release app token* step fails while it asks for a permission the app does not have.

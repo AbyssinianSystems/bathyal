@@ -68,6 +68,9 @@ jobs:
           # Without it, issues named by `Closes` in a pull request the app merged
           # stayed open in RustyTavern (the likely cause, not proven).
           permission-issues: write
+          # GitHub can refuse a push or a merge that changes workflow files
+          # without it.
+          permission-workflows: write
       - name: Merge up
         env:
           GH_TOKEN: ${{ github.token }}
