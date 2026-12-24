@@ -92,6 +92,9 @@ jobs:
           done
           exit $status
 
+      - name: Runs from any folder (#49)
+        run: scripts/check-relocatable.sh
+
       # M4 gate (#15): diff-run.sh reports a skipped 32-bit build as SKIP and exits
       # 0, so without this CI stays green with M4 unfinished. bathyal-pending-32
       # stays allowed: those tests still run and show as PENDING.
