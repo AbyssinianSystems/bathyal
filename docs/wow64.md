@@ -52,3 +52,5 @@ The M1 to M3 test programs, built with `i686-w64-mingw32-gcc`, produce the same 
 - Syscall User Dispatch intercepting `int 0x80` from compatibility mode: no longer used since ADR-011. It was confirmed on WSL2's 6.6 kernel and on the CI runner before the far call replaced it.
 - A 64-bit guest's `int 0x80`: still trapped and answered as an NT call, where Windows raises an access violation. Not decided yet (ADR-011).
 - Test naming, settled: `scripts/build-tests.sh` builds `build/tests/NAME.32.exe` beside `NAME.exe`, and expected output is `tests/expected/NAME.32.*`, captured on Windows separately. `// bathyal-skip-32: REASON` skips the 32-bit build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
+
+<!-- Throwaway line for a branch rule test. Never merged. -->
