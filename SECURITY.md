@@ -14,4 +14,4 @@ In scope:
 
 ## Supported versions
 
-Only `main` is supported until the first release.
+Until the first release, only the open `release/X.Y` branch and `main` are supported. After that, only the newest released version gets fixes.

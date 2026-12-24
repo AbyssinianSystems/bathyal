@@ -42,6 +42,7 @@ cargo build --workspace                                        # host crates (ba
 (cd guest && cargo build --release)                            # guest DLLs: run from guest/ so its .cargo/config.toml applies
 (cd guest && cargo build --release --target i686-pc-windows-gnu)  # 32-bit guest DLLs
 scripts/build-tests.sh                                         # MinGW test programs -> build/tests/*.exe
+scripts/check.sh                                               # before pushing: checks what this branch changed
 scripts/diff-run.sh hello                                      # Bathyal vs tests/expected (what CI runs)
 scripts/diff-run.sh hello.32                                   # the same for the i686 build
 scripts/diff-run.sh --windows hello                            # Bathyal vs a live Windows run
@@ -59,6 +60,24 @@ cargo clippy --workspace -- -D warnings
 - `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`, or `guest/target/i686-pc-windows-gnu/release` for a 32-bit program. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
 - `rust-toolchain.toml` pins Rust. Bump it alone, in its own PR, whenever `.github/workflows/toolchain-age.yml` (weekly) reports the pin more than two releases behind stable. `scripts/mingw-packages.txt` pins MinGW; keep WSL on the same versions.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
+
+## Working on an issue
+
+- Branch from the open `release/X.Y` branch and open the pull request against it.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
+- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`. Until the release app exists, do not open one unless Rihoj also allows a one-time merge of `main` into the release branch.
+- Before pushing, run `scripts/check.sh`, and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
+- Pull request titles follow Conventional Commits and branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
+- Turn on auto-merge when the pull request opens. From a cloud session:
+  `gh api -X PUT repos/AbyssinianSystems/bathyal/pulls/N/ccr/auto_merge -f merge_method=squash`
+- Leave auto-merge off on a draft pull request.
+- Never force-push.
+- A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
+- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Do not stack pull requests.
+- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
+- CI runs on Linux only, and Windows results come from committed captures. Do not add macOS or Windows jobs.
+- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word. The workflow does not exist yet, and until it does there are no releases.
 
 ## Rules
 

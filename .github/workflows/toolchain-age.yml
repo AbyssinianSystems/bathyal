@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Weekly reminder to bump the pinned Rust toolchain (scripts/check-toolchain-age.sh).
 # Kept out of ci.yml so a new stable release never turns an unrelated PR red.
+# A schedule only runs from main, so it checks out the newest release/X.Y branch,
+# where a bump lands first, or main when there is none.
 name: toolchain-age
 
 on:
@@ -15,8 +17,15 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
+      - name: Find the newest release branch
+        id: branch
+        run: |
+          newest=$(git ls-remote --heads "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/heads/release/[0-9]*' |
+            sed 's|.*refs/heads/||' | sort -V | tail -n 1)
+          echo "ref=${newest:-main}" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.branch.outputs.ref }}
           persist-credentials: false
       - name: Pinned Rust is at most two releases behind stable
         run: scripts/check-toolchain-age.sh
