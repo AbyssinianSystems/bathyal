@@ -56,6 +56,12 @@ test("the version commit is tested as it ships", () => {
   assert.doesNotMatch(build, /continue-on-error|^        if:/m);
 });
 
+test("the tested commit is kept until it is published, so that failed jobs can be re-run", () => {
+  const { cleanup } = jobs("release.yml");
+  assert.deepEqual(needs(cleanup), ["publish"]);
+  assert.doesNotMatch(cleanup, /^    if:/m);
+});
+
 test("no workflow runs with this repository's secrets on behalf of a pull request", () => {
   for (const name of readdirSync(folder)) assert.doesNotMatch(read(name), /^\s*(-\s*)?["']?pull_request_target\b/m, name);
 });
