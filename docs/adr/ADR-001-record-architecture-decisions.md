@@ -1,6 +1,6 @@
 # ADR-001: Record Architecture Decisions
 
-Status: Approved
+Status: Superseded by ADR-024
 Date: 2026-12-19
 Owners: Rihoj
 Approvers: Rihoj
