@@ -4,8 +4,10 @@ Bathyal's technical decisions. Product-level decisions (what Bathyal is, its bou
 
 ## Rules
 
-These mirror the org's BDR rules.
+These mirror the org's BDR rules, except the threshold.
 
+- Write an ADR only when undoing the decision would be expensive (ADR-024). Otherwise say in the pull request that nothing new was settled.
+- A pull request that adds or supersedes an ADR waits for Rihoj. The coordinator assigns the number.
 - File name: `ADR-XXX-short-title.md`, lowercase kebab-case title.
 - `XXX` is zero-padded and sequential (`001`, `002`). Never renumber.
 - Status is one of `Draft`, `Approved`, `Superseded`, `Deprecated`.
@@ -18,7 +20,7 @@ These mirror the org's BDR rules.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [ADR-001](ADR-001-record-architecture-decisions.md) | Record Architecture Decisions | Approved |
+| [ADR-001](ADR-001-record-architecture-decisions.md) | Record Architecture Decisions | Superseded by ADR-024 |
 | [ADR-002](ADR-002-platform-trait-boundary.md) | NT Personality Behind a Platform Trait | Approved |
 | [ADR-003](ADR-003-existing-linux-kernel-features-only.md) | Existing Linux Kernel Features Only | Approved |
 | [ADR-004](ADR-004-syscall-with-syscall-user-dispatch.md) | Guest ntdll Runs syscall, Trapped by Syscall User Dispatch | Approved |
@@ -41,3 +43,4 @@ These mirror the org's BDR rules.
 | [ADR-021](ADR-021-guest-clock-function.md) | Guest Clock Reads Call a Host Clock Function, Without a System Call | Approved |
 | [ADR-022](ADR-022-waits-queue-on-their-objects.md) | Blocked Waits Queue on Their Objects | Approved |
 | [ADR-023](ADR-023-wayland-display-wire-protocol.md) | Windows on Screen Through a Hand-Written Wayland Client | Approved |
+| [ADR-024](ADR-024-record-decisions-that-are-expensive-to-undo.md) | Record Only Decisions That Are Expensive to Undo | Approved |
