@@ -4,35 +4,35 @@ version = 4
 
 [[package]]
 name = "gdi32"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "kernel32"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "msvcrt"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "ntdll"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "user32"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "windows-sys",
 ]

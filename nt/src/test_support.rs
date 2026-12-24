@@ -182,6 +182,10 @@ impl Platform for MockPlatform {
         if self.console.load(Ordering::Relaxed) { platform::StreamKind::Console } else { platform::StreamKind::Pipe }
     }
 
+    fn console_size(&self) -> Option<(u16, u16)> {
+        None
+    }
+
     /// Standard input holds whatever `stdin` holds, consumed as it is read.
     fn read_std(&self, _: StdStream, buf: &mut [u8]) -> platform::Result<usize> {
         let mut input = self.stdin.borrow_mut();

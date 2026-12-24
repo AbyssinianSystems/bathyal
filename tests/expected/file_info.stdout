@@ -1,0 +1,12 @@
+open: 1
+a: 1, attributes 20, size 0:5, links 1, times set 1
+b: 1, attributes 20, size 0:0, links 1, times set 1
+a again: 1, attributes 20, size 0:5, links 1, times set 1
+directory: 1, attributes 10
+same file: a and a 1, a and b 0; same volume 1
+creation time as by name: 1
+closed: 0, error 6
+pipe: 1, attributes 80, size 0:0, links 1, times set 0
+current directory: length right 1, as GetFullPathNameW 1
+size query: 1
+too small: 1, buffer untouched after the start 1

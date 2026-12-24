@@ -21,9 +21,9 @@ use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StreamKind, SyscallFrame};
-use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
-use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
+use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StdStream, StreamKind, SyscallFrame};
+use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolumeInformation, FileInternalInformation, FILE_INTERNAL_INFORMATION};
+use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{STATUS_FILE_LOCK_CONFLICT, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
 use windows_sys::Win32::Storage::FileSystem::FILE_DEVICE_DISK;
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
@@ -266,6 +266,17 @@ impl<P: Platform> Nt<P> {
     /// device the handle is on, which GetFileType reports.
     pub fn query_volume_information_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
         let (handle, iosb, info, length, class) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3) as usize, f.arg(4) as i32);
+        if class == FileFsVolumeInformation {
+            let volume = self.host_info(&self.handles.get(handle).ok_or(STATUS_INVALID_HANDLE)?)?.volume;
+            // Only the serial number means anything: no creation time and no label.
+            let written = put(
+                self.platform,
+                info,
+                length,
+                FILE_FS_VOLUME_INFORMATION { VolumeSerialNumber: (volume ^ (volume >> 32)) as u32, ..Default::default() },
+            )?;
+            return status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, written));
+        }
         if class != FileFsDeviceInformation {
             return Err(self.not_implemented(format_args!("NtQueryVolumeInformationFile class {class}")));
         }
@@ -286,6 +297,16 @@ impl<P: Platform> Nt<P> {
         }
         guest::write(self.platform, info, FILE_FS_DEVICE_INFORMATION { DeviceType: device, Characteristics: 0 })?;
         status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, size))
+    }
+
+    /// What the host knows about an open file or directory.
+    fn host_info(&self, object: &Object) -> Result<FileInfo, NTSTATUS> {
+        let found = match object {
+            Object::File(file) => self.platform.handle_info(file.host),
+            Object::Directory(dir) => self.platform.file_info(&dir.path),
+            _ => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+        };
+        found.map_err(|e| host_status(self.platform, "file information", e))
     }
 
     /// Find a Windows name on the host.
@@ -379,6 +400,29 @@ impl<P: Platform> Nt<P> {
         self.resolve(&name)
     }
 
+    /// The console stream that `CONIN$` or `CONOUT$` opens, which kernel32 asks for in
+    /// capitals and without a drive. None for any other name.
+    fn console_named(&self, attributes: u64) -> Result<Option<StdStream>, NTSTATUS> {
+        if attributes == 0 {
+            return Ok(None);
+        }
+        let oa: OBJECT_ATTRIBUTES = guest::read(self.platform, attributes)?;
+        if oa.ObjectName.is_null() {
+            return Ok(None);
+        }
+        let name = String::from_utf16_lossy(&unicode(self.platform, oa.ObjectName as u64)?);
+        let streams: &[StdStream] = match name.as_str() {
+            "\\??\\CONIN$" => &[StdStream::Input],
+            // Output may go to a file while errors go to the screen, or the reverse.
+            "\\??\\CONOUT$" => &[StdStream::Output, StdStream::Error],
+            _ => return Ok(None),
+        };
+        match streams.iter().find(|&&s| self.platform.std_is_console(s)) {
+            Some(&stream) => Ok(Some(stream)),
+            None => Err(STATUS_INVALID_HANDLE),
+        }
+    }
+
     fn open_host(&self, path: &str, write: bool, create_new: bool, truncate: bool) -> Result<HostFile, NTSTATUS> {
         self.platform.open_file(path, write, create_new, truncate).map_err(|e| host_status(self.platform, "open", e))
     }
@@ -412,6 +456,9 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let (read, write) = (access & READ_ACCESS != 0, access & WRITE_ACCESS != 0);
+        if let Some(console) = self.console_named(attributes)? {
+            return self.give_handle(out, iosb, Object::Std(console), FILE_OPENED);
+        }
         let target = self.resolve_attributes(attributes)?;
         let (object, information) = match target.info {
             Some(_) if disposition == FILE_CREATE => return Err(STATUS_OBJECT_NAME_COLLISION),
@@ -451,6 +498,11 @@ impl<P: Platform> Nt<P> {
                 (self.file(host, target.host, read, write), FILE_CREATED)
             }
         };
+        self.give_handle(out, iosb, object, information)
+    }
+
+    /// Finish an open: a handle to `object` in `out`, `information` in `iosb`.
+    fn give_handle(&mut self, out: u64, iosb: u64, object: Object, information: u32) -> Result<(), NTSTATUS> {
         let handle = self.handles.insert(object);
         let wrote = guest::write(self.platform, out, handle);
         let status = match wrote {
@@ -543,14 +595,6 @@ impl<P: Platform> Nt<P> {
             Object::Directory(_) => (None, true),
             _ => return Err(STATUS_OBJECT_TYPE_MISMATCH),
         };
-        let times = || -> Result<FileTimes, NTSTATUS> {
-            let found = match &object {
-                Object::File(file) => self.platform.handle_info(file.host),
-                Object::Directory(dir) => self.platform.file_info(&dir.path),
-                _ => unreachable!(),
-            };
-            found.map(|i| i.times).map_err(|e| host_status(self.platform, "times", e))
-        };
         let size = match &file {
             Some(file) => self.platform.file_size(file.host).map_err(|e| host_status(self.platform, "size", e))?,
             None => 0,
@@ -558,7 +602,7 @@ impl<P: Platform> Nt<P> {
         let written = match class {
             FileBasicInformation => {
                 let attributes = if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
-                let t = times()?;
+                let t: FileTimes = self.host_info(&object)?.times;
                 let basic = FILE_BASIC_INFORMATION {
                     CreationTime: filetime(t.created),
                     LastAccessTime: filetime(t.accessed),
@@ -577,6 +621,10 @@ impl<P: Platform> Nt<P> {
                     Directory: u8::from(directory),
                 };
                 put(self.platform, info, length, standard)?
+            }
+            FileInternalInformation => {
+                let id = self.host_info(&object)?.id;
+                put(self.platform, info, length, FILE_INTERNAL_INFORMATION { IndexNumber: id as i64 })?
             }
             FilePositionInformation => {
                 let position = file.map_or(0, |f| f.position.load(Ordering::Relaxed));
@@ -678,7 +726,7 @@ impl<P: Platform> Nt<P> {
             entries.sort_by_cached_key(|e| upper(&e.name));
             // "." and ".." report the listed directory's own times.
             let here = self.platform.file_info(&dir.path).map(|i| i.times).unwrap_or_default();
-            let dot = FileInfo { directory: true, size: 0, times: here };
+            let dot = FileInfo { directory: true, size: 0, times: here, ..FileInfo::default() };
             let mut list = alloc::vec![(String::from("."), dot), (String::from(".."), dot)];
             list.extend(entries.into_iter().map(|e| (e.name, e.info)));
             let wanted = if pattern == 0 {

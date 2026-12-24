@@ -89,6 +89,19 @@ fn set_selector(value: u8) {
 /// Every guest thread's system calls and faults go here. Set once by `run_guest`.
 static HANDLER: OnceLock<&'static dyn GuestHandler> = OnceLock::new();
 
+type ExitHook = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Called by every exit. One per process, like the exit itself, so it does not matter
+/// which `LinuxPlatform` ends the process.
+static EXIT_HOOK: OnceLock<ExitHook> = OnceLock::new();
+
+/// Call `hook` with the full 32-bit Windows exit code just before the process ends, on
+/// the thread that ends it. A Linux exit status keeps only the low 8 bits. Only the
+/// first hook set is kept.
+pub fn on_exit(hook: impl Fn(u32) + Send + Sync + 'static) {
+    let _ = EXIT_HOOK.set(Box::new(hook));
+}
+
 fn handler() -> &'static dyn GuestHandler {
     match HANDLER.get() {
         Some(h) => *h,
@@ -525,6 +538,7 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 fn info(m: &std::fs::Metadata) -> FileInfo {
+    use std::os::unix::fs::MetadataExt;
     let ns = |t: std::io::Result<std::time::SystemTime>| match t {
         Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
             Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
@@ -539,6 +553,8 @@ fn info(m: &std::fs::Metadata) -> FileInfo {
         directory: m.is_dir(),
         size: if m.is_dir() { 0 } else { m.len() },
         times: FileTimes { created, accessed: ns(m.accessed()), modified },
+        id: m.ino(),
+        volume: m.dev(),
     }
 }
 
@@ -568,9 +584,6 @@ fn fd(stream: StdStream) -> libc::c_int {
 /// The Linux backend.
 #[derive(Default)]
 pub struct LinuxPlatform {
-    /// Where to record the full 32-bit Windows exit code. A Linux exit status keeps
-    /// only the low 8 bits.
-    exit_code_file: Option<std::fs::File>,
     /// The root of drive C: (the working directory), opened on first use. Every
     /// file path resolves inside it (ADR-019).
     root: OnceLock<std::os::fd::OwnedFd>,
@@ -589,11 +602,6 @@ enum Display {
 }
 
 impl LinuxPlatform {
-    /// Record each exit code, in decimal, to `file` before exiting.
-    pub fn with_exit_code_file(file: std::fs::File) -> Self {
-        Self { exit_code_file: Some(file), ..Self::default() }
-    }
-
     /// Run `f` on the Wayland connection, with `connect` connecting first if no
     /// window has been shown yet. A failure is logged once and turns the display
     /// off.
@@ -945,6 +953,15 @@ impl Platform for LinuxPlatform {
         }
     }
 
+    fn console_size(&self) -> Option<(u16, u16)> {
+        [StdStream::Output, StdStream::Error, StdStream::Input].into_iter().find_map(|stream| {
+            // SAFETY: valid out pointer; a descriptor that is no terminal fails.
+            let mut size: libc::winsize = unsafe { core::mem::zeroed() };
+            let done = unsafe { libc::ioctl(fd(stream), libc::TIOCGWINSZ, &mut size) } == 0;
+            (done && size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_col, size.ws_row))
+        })
+    }
+
     fn read_std(&self, stream: StdStream, buf: &mut [u8]) -> Result<usize> {
         loop {
             // SAFETY: the slice is valid for writes.
@@ -983,10 +1000,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn exit(&self, code: u32) -> ! {
-        if let Some(file) = &self.exit_code_file {
-            if let Err(e) = (&*file).write_all(format!("{code}\n").as_bytes()) {
-                self.log(format_args!("cannot record exit code {code}: {e}"));
-            }
+        if let Some(hook) = EXIT_HOOK.get() {
+            hook(code);
         }
         // Linux keeps only the low 8 bits of an exit status.
         // SAFETY: _exit has no preconditions.
@@ -1016,7 +1031,6 @@ impl Platform for LinuxPlatform {
     }
 
     fn spawn_guest(&self, entry: GuestEntry) -> Result<()> {
-        // Setup needs only map and log; exits go through the caller's platform.
         let platform = LinuxPlatform::default();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()

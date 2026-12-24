@@ -54,30 +54,38 @@ cargo clippy --workspace -- -D warnings
 - Per-test MinGW flags go on a `// bathyal-cflags:` line in the test source.
 - `--capture` also writes `tests/expected/NAME.meta`: a hash of the test's source, flags and stdin, plus the compiler and Windows version. CI reports STALE and fails when the hash no longer matches; rebuild and recapture on Windows, never edit the meta. Changing a `//` comment line needs no recapture.
 - `scripts/build-tests.sh` also builds each test for i686 as `build/tests/NAME.32.exe`, with expected output in `tests/expected/NAME.32.*`. `// bathyal-skip-32: REASON` skips that build; `// bathyal-pending-32: REASON` marks a 32-bit test Bathyal cannot pass yet.
+- A `tests/programs/NAME.typed` file is typed at a console: standard input and error are a terminal on Linux and a pseudo console on Windows, and only standard output is compared.
+- `// bathyal-args: ARGUMENTS` runs a test with command-line arguments (quoting rules in `scripts/diff-run.sh`).
+- `// bathyal-env: NAME=VALUE` sets an environment variable for a test. Print only variables set this way (ADR-013).
+- `// bathyal-prebuilt: PATH` makes a test of an x64 program its `bathyal-setup` script fetched, instead of compiling the source (`sqlite_official`).
 - A test Bathyal cannot pass yet carries `// bathyal-pending: REASON`. Its Windows output is still captured and committed; CI reports it PENDING, and fails once it passes so the line gets removed.
 - A test fails if Bathyal logs a `STATUS_NOT_IMPLEMENTED` stub its source does not allow. `// bathyal-allow-stub: WHAT` allows one (WHAT is the logged text before `: STATUS_NOT_IMPLEMENTED`, without `guest `, e.g. `kernel32.GetModuleHandleA`); `// bathyal-allow-stub-32: WHAT` allows it for the i686 build only. Allow only deliberate stubs; an accidental one gets an issue.
 - `diff-run.sh` limits each run to `BATHYAL_TIMEOUT` seconds (default 120) and prints Bathyal's stderr for a failing run.
-- `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] PROGRAM.exe` runs a program directly. Guest DLLs default to `guest/target/x86_64-pc-windows-gnu/release`, or `guest/target/i686-pc-windows-gnu/release` for a 32-bit program. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
+- `target/debug/bathyal [--guest-dir DIR] [--exit-code-file FILE] [--env NAME=VALUE]... PROGRAM.exe [ARGUMENT...]` runs a program directly; what follows the program goes to it. Host environment variables do not reach the program. Guest DLLs default to `guest/x86_64-pc-windows-gnu` beside the binary (`guest/i686-pc-windows-gnu` for a 32-bit program), so the binary and `guest/` can move together, else to the build tree's `guest/target/<target>/release`. The process exit status keeps only 8 bits; `--exit-code-file` records the full 32-bit code, which `diff-run.sh` compares.
 - `rust-toolchain.toml` pins Rust. Bump it alone, in its own PR, whenever `.github/workflows/toolchain-age.yml` (weekly) reports the pin more than two releases behind stable. `scripts/mingw-packages.txt` pins MinGW; keep WSL on the same versions.
 - Under WSL interop Windows always sees a pipe for stdout, never a console, so expected output is the redirected behavior.
 
 ## Working on an issue
 
-- Branch from the open `release/X.Y` branch and open the pull request against it.
-- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
-- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`. Until the release app exists, do not open one unless Rihoj also allows a one-time merge of `main` into the release branch.
-- Before pushing, run `scripts/check.sh`, and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
-- Pull request titles follow Conventional Commits and branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
+- `main` is the next version and always takes work. Everything on it when a release branch is cut ships, so merge only finished changes, or keep them switched off.
+- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` and targets that instead.
+- Before pushing, run `scripts/check.sh` (with `--base origin/release/X.Y` for a fix that goes there), and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
+- Pull request titles follow Conventional Commits, because the title decides the version and becomes the release note. Branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
 - Turn on auto-merge when the pull request opens. From a cloud session:
   `gh api -X PUT repos/AbyssinianSystems/bathyal/pulls/N/ccr/auto_merge -f merge_method=squash`
-- Leave auto-merge off on a draft pull request.
-- Never force-push.
-- A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
-- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Only a merge up (`merge-up/X.Y`) uses `merge_method=merge`.
+- Leave auto-merge off on a draft, and on any pull request Rihoj has to read.
+- Open a change to a release workflow (`release.yml`, `merge-up.yml`), a release script (`scripts/release/`, `scripts/package.sh`) or a new decision record as a draft and wait for Rihoj.
+- Never force-push. Never rebase `main` or a release branch.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
+- A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.
+- After the merge, check CI on that branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- After a fix on `release/X.Y`, follow the pull request that merges it up into `main` until it has merged.
 - Do not stack pull requests.
-- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
+- Put "Closes #N" in the pull request text, or "Part of #N" if it doesn't finish the issue.
 - CI runs on Linux only, and Windows results come from committed captures. Do not add macOS or Windows jobs.
-- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word. The workflow does not exist yet, and until it does there are no releases.
+- Never use `pull_request_target`.
+- Only Rihoj starts the release workflow. Never run it, cut a release branch, tag or create a release without their word. How it works: `docs/releasing.md`.
 
 ## Rules
 
@@ -106,11 +114,12 @@ cargo clippy --workspace -- -D warnings
 
 M1 hello console, M2 NT core, M3 real console app, M4 32-bit, M5 first window, M6 Direct3D, M7 registry and prefix, M8 installers, M9 sandbox, M10 first real game. Kernel track K1 to K4 starts after M4. Each milestone closes only when its test programs match Windows output in CI.
 
-Current milestones, in parallel (Rihoj, Dec 19, 2026):
-- **M5** (first window): `user32` and `gdi32` basics on Wayland (WSLg during development): windows, message loop, keyboard, mouse, painting. Done when a test window with a button opens and responds to clicks, matching Windows in CI.
+Current goal (Rihoj, Dec 24, 2026 UTC): **release 0.1**, which ships when the official `sqlite3.exe` from sqlite.org works on Bathyal: piped input, its own arguments, and typing in a terminal ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). There is no fallback to our own SQLite build. "What the current milestone's test programs call" means what that program and the 0.1 tests call.
+
+Paused until 0.1 ships (Rihoj, Dec 24, 2026 UTC):
 - **K1** (boots in QEMU): the Rust kernel boots under QEMU/KVM on Sonic, with a serial console and a gdb stub reachable over Tailscale. Done when it boots, prints to serial and stops at a breakpoint. `kernel/` is created for it.
 
-Scope rules apply to each track separately. Plan: `docs/milestones.md`.
+Which milestone follows 0.1 is Rihoj's call. Plan: `docs/milestones.md`.
 
 M1 (hello console) closed Dec 18, 2026: `hello.exe` (built `-nostdlib`) matches Windows output and exit code 42 in CI. Details: `docs/handoff.md`, M1 note.
 
@@ -119,6 +128,8 @@ M2 (NT core) closed Dec 18, 2026: all 13 console tests (`hello_crt`, `crt_basic`
 M3 (real console app) closed Dec 18, 2026: the unmodified SQLite 3.55.0 shell (`tests/programs/sqlite.c`, fetched and hash-checked by `scripts/fetch-sqlite.sh`) runs a 48-line session from `tests/programs/sqlite.stdin` (a 2000-row database file, transactions, CSV export and import, column, list, box and line modes, an integrity check, JSON) and matches Windows output byte for byte and exit code 0 in CI, with the 13 M2 tests. Drive C: is the working directory until M7. Limits: `docs/syscalls.md`.
 
 M4 (32-bit programs) closed Dec 19, 2026: all 18 console tests, sqlite included, also pass as i686 builds (`NAME.32`) and match Windows output and exit codes in CI, next to the 64-bit builds. 32-bit code runs WoW64-style in one 64-bit process (`docs/wow64.md`, ADR-010), makes NT calls through a far call to a 64-bit `syscall` stub (ADR-011), and gets x86 structured exceptions through an `fs:[0]` dispatcher in the i686 ntdll. CI fails if any test skips its 32-bit build. Limits: `docs/wow64.md`, `docs/syscalls.md`.
+
+M5 (first window) closed Dec 23, 2026: `window_visible` (a topmost popup with a push button, shown, painted and clicked through `SetCursorPos` and `SendInput`) matches Windows output and exit code 0 in CI as 64-bit and 32-bit builds, with `window_basic`, `window_keys` and `gdi_dib`. Window state lives in guest `user32` and `gdi32` (ADR-016); shown windows reach Wayland through Bathyal's own client in `platform-linux` (ADR-023). Under WSLg on Dragonmount a real mouse click reached the demo window's button (64-bit). Limits: `docs/syscalls.md` (no fonts or text, no host keyboard input, no decorations or resizing).
 
 ## Open decisions
 

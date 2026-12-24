@@ -1,0 +1,15 @@
+0000000000000000: 1, 1601-01-01 (1) 00:00:00.000, back 1, within a millisecond 1
+000000000000270f: 1, 1601-01-01 (1) 00:00:00.000, back 1, within a millisecond 1
+0000000000002710: 1, 1601-01-01 (1) 00:00:00.001, back 1, within a millisecond 1
+000000c92a69bfff: 1, 1601-01-01 (1) 23:59:59.999, back 1, within a millisecond 1
+000000c92a69c000: 1, 1601-01-02 (2) 00:00:00.000, back 1, within a millisecond 1
+019db1ded53e8000: 1, 1970-01-01 (4) 00:00:00.000, back 1, within a millisecond 1
+01bf8247ebcc8000: 1, 2000-02-29 (2) 00:00:00.000, back 1, within a millisecond 1
+01bf831116364000: 1, 2000-03-01 (3) 00:00:00.000, back 1, within a millisecond 1
+02307fb4757dffff: 1, 2100-12-10 (5) 23:59:59.999, back 1, within a millisecond 1
+01dc79a5614fcd15: 1, 2025-12-30 (2) 16:00:12.345, back 1, within a millisecond 1
+7fff35f4f06c7fff: 1, 30827-12-31 (5) 23:59:59.999, back 1, within a millisecond 1
+7fff35f4f06c8000: 1, 30828-01-01 (6) 00:00:00.000, back 0, within a millisecond 0
+7fffffffffffffff: 1, 30828-09-14 (4) 02:48:05.477, back 0, within a millisecond 0
+8000000000000000: 0, error 87, untouched 1
+ffffffffffffffff: 0, error 87, untouched 1

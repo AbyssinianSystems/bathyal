@@ -31,7 +31,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | --- | --- | --- |
 | 0x0001 | `NtTerminateProcess` | Current-process handle (-1) exits; null handle is a no-op with one thread |
 | 0x0002 | `NtWriteFile` | Synchronous only; event or APC logs `STATUS_NOT_IMPLEMENTED`; byte offsets on files only |
-| 0x0003 | `NtDeviceIoControlFile` | Only `IOCTL_BATHYAL_CONSOLE_WRITE` (Bathyal-private, used by `WriteConsoleW`) |
+| 0x0003 | `NtDeviceIoControlFile` | Only the Bathyal-private `IOCTL_BATHYAL_CONSOLE_*` codes: write, read, get and set the mode, and the screen size |
 | 0x0004 | `NtAllocateVirtualMemory` | Current process only; `MEM_RESERVE`, `MEM_COMMIT`; no `ZeroBits` |
 | 0x0005 | `NtFreeVirtualMemory` | `MEM_DECOMMIT`, `MEM_RELEASE` |
 | 0x0006 | `NtProtectVirtualMemory` | Committed pages only; no `PAGE_GUARD`, `PAGE_NOCACHE`, `PAGE_WRITECOMBINE` yet |
@@ -53,8 +53,8 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0016 | `NtWaitForMultipleObjects` | Up to 64 handles, wait any or all; same limits as `NtWaitForSingleObject` |
 | 0x0017 | `NtCreateFile` | Files and directories on drive C: (see Drive C:); share access and file attributes ignored |
 | 0x0018 | `NtOpenFile` | As `NtCreateFile` with `FILE_OPEN` |
-| 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only |
-| 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (times and attributes), `FileStandardInformation`, `FilePositionInformation` |
+| 0x0019 | `NtReadFile` | Files and standard input, synchronous; byte offsets on files only. Typed lines end in CR LF, and Ctrl+Z or the terminal's Ctrl+D ends the input |
+| 0x001A | `NtQueryInformationFile` | `FileBasicInformation` (times and attributes), `FileStandardInformation`, `FilePositionInformation`, `FileInternalInformation` (the host's inode number) |
 | 0x001B | `NtSetInformationFile` | `FilePositionInformation`, `FileEndOfFileInformation`, `FileRenameInformation` |
 | 0x001C | `NtQueryDirectoryFile` | `FileDirectoryInformation`, one entry per call, `*` and `?` wildcards |
 | 0x001D | `NtDeleteFile` | A file or an empty directory |
@@ -64,7 +64,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0021 | `NtFlushBuffersFile` | Files (written to disk) and standard streams (already written through) |
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
 | 0x0023 | `NtUnlockFile` | |
-| 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` only (what `GetFileType` needs) |
+| 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` (what `GetFileType` needs) and `FileFsVolumeInformation` (only the serial number, made from the host's device number) |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -106,7 +106,7 @@ Each guest thread runs on its own host thread, with its own Syscall User Dispatc
 
 NT state (handles, address space, threads, events, mutants, semaphores) sits behind one lock built on the platform's wait and wake. Waits and sleeps run outside it. A wait checks and acquires its objects under the lock, so waiting for all of several objects takes them at once or not at all; otherwise it queues on each object and blocks on a word of its own (a futex on Linux). Whoever signals an object satisfies the queued waits it allows, oldest first, takes the objects for them and wakes only those threads (`nt/src/waits.rs`, ADR-022). A mutant whose owner has ended is abandoned: the next wait takes it and reports `WAIT_ABANDONED`. `tests/programs/sync.c` covers events, mutexes and semaphores, `tests/programs/waiters.c` many threads waiting on one object. kernel32 critical sections block through `BathyalWaitOnAddress`, so they need no kernel object. `tests/programs/threads.c` covers what is implemented.
 
-Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
+Limits: no suspended creation, security attributes or `TerminateThread` of another thread; no named objects; DLL thread notifications are not serialized by a loader lock; `TlsAlloc` and `TlsFree` clear the slot only in the calling thread (Windows clears it in every thread) and there are no TLS expansion slots; `FlsFree` runs the callback for the calling thread's value only (Windows: for every thread's), and whether Windows runs those callbacks before or after the `DLL_THREAD_DETACH` calls is not checked; a thread's ending wakes waiters even when the exit code comes from the last thread ending the process.
 
 ## Clocks
 
@@ -120,7 +120,7 @@ Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not W
 
 Byte-range locks (`LockFileEx`, `UnlockFileEx`) live in nt and follow Windows' rules: an exclusive lock conflicts with any overlapping lock, a shared lock only with another handle's exclusive lock, and zero-length locks never conflict. Unlocking needs the exact range. Closing a handle releases its locks. Reads and writes are checked against them as on Windows (`tests/programs/locks.c`): a read fails with `ERROR_LOCK_VIOLATION` inside another handle's exclusive lock, a write also inside any shared lock, its own included, and a failed read leaves the file pointer alone. A lock request that may wait blocks until the next unlock or close of a locked file, then tries again. File times come from the host: creation (birth time where the host file system keeps one, otherwise modification), last access, last write; the change time reports the last write. `ReadFile` with an `OVERLAPPED` on a synchronous handle reads at its offset, and fails with `ERROR_HANDLE_EOF` at end of file, as documented.
 
-Limits: no share modes, read-only or hidden attributes, and times cannot be set; files report `FILE_ATTRIBUTE_ARCHIVE`, directories `FILE_ATTRIBUTE_DIRECTORY`; no overlapped handles or `OVERLAPPED` events; a waiting lock request cannot time out or be cancelled; "." and ".." in a listing both report the listed directory's times; no file mappings; no alternate data streams; a renamed handle keeps its old path for a later rename; case-insensitive lookup scans the directory on every miss.
+Limits: no share modes, read-only or hidden attributes, and times cannot be set; files report `FILE_ATTRIBUTE_ARCHIVE`, directories `FILE_ATTRIBUTE_DIRECTORY`; no overlapped handles or `OVERLAPPED` events; a waiting lock request cannot time out or be cancelled; "." and ".." in a listing both report the listed directory's times, and a listing of the root of C: includes them, which a Windows drive root is said not to (no Windows capture yet, [#11](https://github.com/AbyssinianSystems/bathyal/issues/11)); no file mappings; no alternate data streams; a renamed handle keeps its old path for a later rename; case-insensitive lookup scans the directory on every miss.
 
 ## Drive C:
 
@@ -140,7 +140,11 @@ msvcrt's stdio (`guest/msvcrt/src/stdio.rs`) has a file descriptor table over ke
 
 `_stat64` and `_wstat64` follow msvcrt (`tests/programs/crt_stat.c`): mode `0666` or `0444` with execute bits on directories and on `.exe`, `.com`, `.bat` and `.cmd` files, the drive number in `st_dev` and `st_rdev`, one link, and `ENOENT` for wildcards, an empty name, or a trailing separator other than a root.
 
-Limits: a descriptor used directly is not locked; the environment is empty; the ANSI and OEM code pages are ASCII only (UTF-8 conversions are complete); `strftime`, `_localtime64`, `_fstat64`, `system`, `_popen` and the `_find` family log `STATUS_NOT_IMPLEMENTED`; `printf` caps float precision at 512; console control events are never delivered.
+Limits ([#12](https://github.com/AbyssinianSystems/bathyal/issues/12)): a descriptor used directly is not locked; at most 17 streams can be open besides `stdin`, `stdout` and `stderr`, after which `fopen` fails with `EMFILE`; the environment can be read but not changed; the ANSI code page is 1252 in `kernel32`, where a character it lacks is logged and fails, but ASCII only in `msvcrt`, as is the OEM code page everywhere (UTF-8 conversions are complete); `strftime`, `_localtime64`, `_fstat64`, `system`, `_popen`, the `_find` family, `strerror`, `signal`, `_unlink`, `_wmkdir`, `_fullpath`, `fgetws`, `fputws`, `setlocale` for any locale but "C", and the Unicode modes of `_setmode` log `STATUS_NOT_IMPLEMENTED`; `printf` caps float precision at 512; console control events are never delivered.
+
+### Programs with their own C runtime
+
+The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `SystemTimeToTzSpecificLocalTime` is a logged stub too, because Bathyal has no time zone: the runtime then has no file times, which the session does not show. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
 
 ## Windows (M5)
 
@@ -161,5 +165,5 @@ Limits: the compositor places windows, so Bathyal's window coordinates are its o
 - `ntsync` is not used: neither WSL2's 6.6 kernel nor the CI runner has it, so it could not be tested. Waits use futexes (ADR-022).
 - Guest pointers passed to system calls are copied through the platform (ADR-020): a bad one returns `STATUS_ACCESS_VIOLATION`, on both bitnesses. The exception is the data buffer of `NtWriteFile` to a file, which returns `STATUS_INVALID_USER_BUFFER` (`ERROR_INVALID_USER_BUFFER`, 1784), as the Windows capture of `bad_pointers` shows; a bad buffer for a standard stream write has no capture and still returns `STATUS_ACCESS_VIOLATION`. Outputs are written after the call acts, so a bad output pointer can fail a call that already took effect.
 - Linux keeps 8 bits of an exit status, and so does WSL interop. The harness compares full 32-bit codes anyway: Windows codes come from `cmd.exe`'s `ERRORLEVEL`, Bathyal's from `bathyal --exit-code-file`. `tests/programs/exit_code.c` guards this.
-- `WriteConsoleW` succeeding on a real console has no Windows oracle yet: under WSL, Windows never sees a console. Bathyal's console path is covered by unit tests only. ConPTY capture is planned around M5.
+- The console is the terminal Bathyal runs in. `tests/programs/console.c` and `sqlite_official_typed.c` compare typed input with a Windows pseudo console (`scripts/console-host.c`); what the screen shows is not compared. The terminal edits and echoes lines, so a program cannot turn that off (`SetConsoleMode` on the input logs it). The screen mode is kept but changes nothing, the cursor is always reported at the top left, `ReadFile` gives `?` for typed characters beyond ASCII (`ReadConsoleW` does not), and `CONIN$` and `CONOUT$` open only a standard stream that is a terminal. While a program waits for typing, its other threads wait at their next system call.
 - `RtlNtStatusToDosError` is verified against Windows only for `ERROR_INVALID_HANDLE` (6) and `ERROR_INVALID_FUNCTION` (1), by `tests/programs/errors.c`.

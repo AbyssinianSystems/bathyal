@@ -5,9 +5,9 @@
 //! userspace backend implements it first; Bathyal's own kernel implements it later.
 //! This crate is `no_std` so the same trait compiles into that kernel.
 //!
-//! Milestone 1 needs: map memory with protections, change protections, run guest code
-//! with GS pointing at a TEB, deliver guest system calls to a handler, write to the
-//! standard streams, log, and exit.
+//! It covers memory and its protections, guest threads (their system calls and faults go
+//! to a [`GuestHandler`]), waits and wakes, clocks, the standard streams, files, windows
+//! and pointer input, logging, and exit.
 
 #![no_std]
 
@@ -71,6 +71,10 @@ pub struct FileInfo {
     pub directory: bool,
     pub size: u64,
     pub times: FileTimes,
+    /// Two paths or handles name the same file when `id` and `volume` both match. 0
+    /// in listings the backend does not fill them in for.
+    pub id: u64,
+    pub volume: u64,
 }
 
 /// A file's times in nanoseconds since 1970-01-01 UTC (before it, negative).
@@ -265,6 +269,10 @@ pub trait Platform: Sync {
     fn std_is_console(&self, stream: StdStream) -> bool {
         self.std_kind(stream) == StreamKind::Console
     }
+
+    /// Columns and rows of the terminal the standard streams are on, if there is one
+    /// and it knows.
+    fn console_size(&self) -> Option<(u16, u16)>;
 
     /// Write bytes to a standard stream. Returns the number of bytes written.
     fn write_std(&self, stream: StdStream, bytes: &[u8]) -> Result<usize>;

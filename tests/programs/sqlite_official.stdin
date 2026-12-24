@@ -1,0 +1,49 @@
+select 1+1, sqlite_version();
+.open shop.db
+.print -- schema and data
+CREATE TABLE customer(id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);
+CREATE TABLE item(id INTEGER PRIMARY KEY, title TEXT UNIQUE, price REAL);
+CREATE TABLE sale(id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customer, item INTEGER REFERENCES item, qty INTEGER);
+INSERT INTO customer(name, city) VALUES ('Ada', 'London'), ('Grace', 'New York'), ('Linus', 'Helsinki'), ('Radia', 'Portland');
+INSERT INTO item(title, price) VALUES ('kettle', 24.5), ('lamp', 13.25), ('chair', 89.0), ('rug', 120.75), ('mug', 4.5);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+INSERT INTO sale(customer, item, qty) SELECT 1 + i % 4, 1 + (i * 7) % 5, 1 + (i * 13) % 6 FROM n;
+CREATE INDEX sale_customer ON sale(customer);
+.print -- totals per customer
+.headers on
+.mode column
+SELECT c.name, count(*) AS sales, sum(s.qty) AS units, printf('%.2f', sum(s.qty * i.price)) AS revenue
+FROM sale s JOIN customer c ON c.id = s.customer JOIN item i ON i.id = s.item
+GROUP BY c.id ORDER BY sum(s.qty * i.price) DESC;
+.print -- a rolled-back transaction leaves no trace
+BEGIN;
+DELETE FROM sale WHERE qty > 2;
+SELECT count(*) AS during FROM sale;
+ROLLBACK;
+SELECT count(*) AS after FROM sale;
+.print -- updates in a committed transaction
+BEGIN;
+UPDATE item SET price = round(price * 1.1, 2) WHERE price < 50;
+DELETE FROM sale WHERE customer = 4 AND qty = 1;
+COMMIT;
+.mode list
+SELECT title, price FROM item ORDER BY id;
+SELECT count(*) FROM sale;
+.print -- export to CSV and import again
+.headers off
+.mode csv
+.output items.csv
+SELECT id, title, price FROM item ORDER BY id;
+.output stdout
+CREATE TABLE item_copy(id INTEGER, title TEXT, price REAL);
+.import items.csv item_copy
+.mode box
+SELECT * FROM item_copy WHERE price > 20 ORDER BY price;
+.print -- reopen the file and check it
+.open shop.db
+.mode line
+SELECT count(*) AS sales, sum(qty) AS units FROM sale;
+PRAGMA integrity_check;
+.mode list
+SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name;
+SELECT 'json: ' || json_object('customers', (SELECT json_group_array(name) FROM customer));

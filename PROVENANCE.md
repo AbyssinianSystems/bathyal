@@ -9,6 +9,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Code | Used in | Source |
 | --- | --- | --- |
 | SQLite amalgamation 3.55.0 (`sqlite3.c`, `shell.c`) | tests/programs/sqlite.c (the M3 workload), compiled into a test program only | Public domain, https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip, SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. Not stored in this repository: `scripts/fetch-sqlite.sh` downloads and verifies it into `build/sqlite` |
+| SQLite's command-line tools for Windows x64, 3.55.0 (`sqlite3.exe`) | tests/programs/sqlite_official.c, run as a test and never committed, linked or disassembled | SQLite is public domain; the build has Microsoft's C runtime linked in. https://www.sqlite.org/2026/sqlite-tools-win-x64-3550000.zip, SHA3-256 `44f171f4e6a60b71f07863c30047862cf0a0d0dc980e9db2c11bb14ed447d890`. Not stored in this repository: `scripts/fetch-sqlite-tools.sh` downloads and verifies it into `build/sqlite-tools` |
 | Rust standard library, `compiler_builtins`, `libc`, `windows-sys`, `windows-link` | `bathyal` and the guest DLLs | MIT OR Apache-2.0 (parts of `compiler_builtins` Apache-2.0 WITH LLVM-exception). Versions, copyright holders and notices: `THIRD-PARTY.md` |
 
 ## Third-party references (facts, not code)
@@ -55,6 +56,17 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `_stat64` mode bits, execute bits by extension, drive numbers, link count, failures | guest/msvcrt/src/misc.rs | Observed on Windows 11 via tests/programs/crt_stat.c; `struct _stat64` layout from MinGW-w64's `sys/stat.h` (public domain), checked with offsetof |
 | `STATUS_ACCESS_VIOLATION` from a system call given a bad buffer, and `ERROR_NOACCESS` (998) from kernel32 for it; `ERROR_INVALID_USER_BUFFER` (1784) for the data of a file write; the last error surviving printf | nt/src/guest.rs, nt/src/syscalls.rs, guest/ntdll, guest/msvcrt | Microsoft documentation ("Handling Exceptions" in kernel-mode driver documentation on probing user buffers; System Error Codes) and the Windows 11 capture of tests/programs/bad_pointers.c (64-bit and .32). `STATUS_INVALID_USER_BUFFER` as the NT status behind 1784 is inferred: kernel32 maps it to that code, and the capture shows only the Win32 code |
 | SQLite shell output for the M3 workload, including CRLF in text mode and LF in box mode | tests/expected/sqlite.stdout | Observed on Windows 11 via tests/programs/sqlite.c |
+| Code page 1252 from 0x80 to 0x9F, U+0191 converting to 0x83, `CT_CTYPE1` classes and `LCMapStringW` case mapping of its characters, `GetCPInfo` results, `MB_PRECOMPOSED` allowed with UTF-8 | guest/kernel32/src/text.rs, guest/kernel32/src/locale.rs | Observed on Windows 11 via tests/programs/codepage.c |
+| `GetModuleFileNameW` cutting a path that does not fit, `GetConsoleMode` and `SetConsoleMode` on a pipe (error 6), missing modules (error 126) | guest/kernel32/src/startup.rs, guest/kernel32/src/system.rs | Observed on Windows 11 via tests/programs/startup.c |
+| Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
+| `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
+| `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
+| Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
+| Console modes and which are refused, typed lines and the end of input through `ReadConsoleW` and `ReadFile`, errors for the wrong kind of handle, `CONIN$` and `CONOUT$` | nt/src/syscalls.rs, nt/src/files.rs, guest/kernel32/src/console.rs | Observed on Windows 11 via tests/programs/console.c |
+| `GetEnvironmentVariableW` results and errors, a too small buffer becoming empty, the order of the block, `GetTempPathW` following TMP | guest/kernel32/src/environment.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/environment.c |
+| Position of `Environment` in the process parameters (0x80 on x64, 0x48 on x86) | nt/src/abi.rs | Directly after the fields windows-sys declares; not verified against Windows, and only Bathyal's own DLLs use it |
+| `SLIST_HEADER` layouts | guest/kernel32/src/slist.rs | windows-rs metadata |
+| Output of the official `sqlite3.exe` | tests/expected/sqlite_official.stdout | Observed on Windows 11 via tests/programs/sqlite_official.stdin |
 
 ## Files
 
@@ -351,6 +363,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `scripts/check-licensing.sh` | Original |
 | `deny.toml` | Original |
 | `scripts/check-guest-links.sh` | Original |
+| `scripts/check-relocatable.sh` | Original |
 | `scripts/link-with-map.sh` | Original |
 | `THIRD-PARTY.md` | Original |
 | `scripts/check-third-party.sh` | Original |
@@ -396,3 +409,106 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/window_visible.32.exitcode` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
 | `tests/expected/window_visible.32.meta` | Written with the capture of tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
 | `tests/expected/window_visible.32.stdout` | Captured on Windows 11 from tests/programs/window_visible.c built for i686 (scripts/diff-run.sh --capture window_visible.32) |
+| `guest/kernel32/src/locale.rs` | Original |
+| `guest/kernel32/src/slist.rs` | Original |
+| `guest/kernel32/src/startup.rs` | Original |
+| `guest/kernel32/src/stubs.rs` | Original |
+| `guest/ntdll/src/fls.rs` | Original |
+| `scripts/fetch-sqlite-tools.sh` | Original |
+| `tests/programs/codepage.c` | Original |
+| `tests/programs/fls.c` | Original |
+| `tests/programs/startup.c` | Original |
+| `tests/programs/sqlite_official.c` | Original |
+| `tests/programs/sqlite_official.stdin` | Original |
+| `tests/expected/codepage.exitcode` | Captured on Windows 11 from tests/programs/codepage.c |
+| `tests/expected/codepage.meta` | Written with the capture of tests/programs/codepage.c |
+| `tests/expected/codepage.stdout` | Captured on Windows 11 from tests/programs/codepage.c |
+| `tests/expected/codepage.32.exitcode` | Captured on Windows 11 from tests/programs/codepage.c built for i686 |
+| `tests/expected/codepage.32.meta` | Written with the capture of tests/programs/codepage.c built for i686 |
+| `tests/expected/codepage.32.stdout` | Captured on Windows 11 from tests/programs/codepage.c built for i686 |
+| `tests/expected/fls.exitcode` | Captured on Windows 11 from tests/programs/fls.c |
+| `tests/expected/fls.meta` | Written with the capture of tests/programs/fls.c |
+| `tests/expected/fls.stdout` | Captured on Windows 11 from tests/programs/fls.c |
+| `tests/expected/fls.32.exitcode` | Captured on Windows 11 from tests/programs/fls.c built for i686 |
+| `tests/expected/fls.32.meta` | Written with the capture of tests/programs/fls.c built for i686 |
+| `tests/expected/fls.32.stdout` | Captured on Windows 11 from tests/programs/fls.c built for i686 |
+| `tests/expected/startup.exitcode` | Captured on Windows 11 from tests/programs/startup.c |
+| `tests/expected/startup.meta` | Written with the capture of tests/programs/startup.c |
+| `tests/expected/startup.stdout` | Captured on Windows 11 from tests/programs/startup.c |
+| `tests/expected/startup.32.exitcode` | Captured on Windows 11 from tests/programs/startup.c built for i686 |
+| `tests/expected/startup.32.meta` | Written with the capture of tests/programs/startup.c built for i686 |
+| `tests/expected/startup.32.stdout` | Captured on Windows 11 from tests/programs/startup.c built for i686 |
+| `tests/expected/sqlite_official.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/expected/sqlite_official.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/expected/sqlite_official.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official.stdin |
+| `tests/programs/file_info.c` | Original |
+| `tests/expected/file_info.exitcode` | Captured on Windows 11 from tests/programs/file_info.c |
+| `tests/expected/file_info.meta` | Written with the capture of tests/programs/file_info.c |
+| `tests/expected/file_info.stdout` | Captured on Windows 11 from tests/programs/file_info.c |
+| `tests/expected/file_info.32.exitcode` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/expected/file_info.32.meta` | Written with the capture of tests/programs/file_info.c built for i686 |
+| `tests/expected/file_info.32.stdout` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/programs/filetime.c` | Original |
+| `tests/expected/filetime.exitcode` | Captured on Windows 11 from tests/programs/filetime.c |
+| `tests/expected/filetime.meta` | Written with the capture of tests/programs/filetime.c |
+| `tests/expected/filetime.stdout` | Captured on Windows 11 from tests/programs/filetime.c |
+| `tests/expected/filetime.32.exitcode` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |
+| `tests/expected/filetime.32.meta` | Written with the capture of tests/programs/filetime.c built for i686 |
+| `tests/expected/filetime.32.stdout` | Captured on Windows 11 from tests/programs/filetime.c built for i686 |
+| `tests/programs/args.c` | Original |
+| `tests/programs/sqlite_official_args.c` | Original |
+| `tests/expected/args.exitcode` | Captured on Windows 11 from tests/programs/args.c |
+| `tests/expected/args.meta` | Written with the capture of tests/programs/args.c |
+| `tests/expected/args.stdout` | Captured on Windows 11 from tests/programs/args.c |
+| `tests/expected/args.32.exitcode` | Captured on Windows 11 from tests/programs/args.c built for i686 |
+| `tests/expected/args.32.meta` | Written with the capture of tests/programs/args.c built for i686 |
+| `tests/expected/args.32.stdout` | Captured on Windows 11 from tests/programs/args.c built for i686 |
+| `tests/expected/sqlite_official_args.exitcode` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |
+| `tests/expected/sqlite_official_args.meta` | Written with the capture of the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |
+| `tests/expected/sqlite_official_args.stdout` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_args.c |
+| `guest/kernel32/src/console.rs` | Original |
+| `scripts/console-host.c` | Original |
+| `scripts/run-typed.py` | Original |
+| `tests/programs/console.c` | Original |
+| `tests/programs/console.typed` | Original |
+| `tests/programs/sqlite_official_typed.c` | Original |
+| `tests/programs/sqlite_official_typed.typed` | Original |
+| `tests/expected/console.exitcode` | Captured on Windows 11 from tests/programs/console.c |
+| `tests/expected/console.meta` | Written with the capture of tests/programs/console.c |
+| `tests/expected/console.stdout` | Captured on Windows 11 from tests/programs/console.c |
+| `tests/expected/console.32.exitcode` | Captured on Windows 11 from tests/programs/console.c built for i686 |
+| `tests/expected/console.32.meta` | Written with the capture of tests/programs/console.c built for i686 |
+| `tests/expected/console.32.stdout` | Captured on Windows 11 from tests/programs/console.c built for i686 |
+| `tests/expected/sqlite_official_typed.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
+| `tests/expected/sqlite_official_typed.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
+| `tests/expected/sqlite_official_typed.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_typed.typed typed into it |
+| `guest/kernel32/src/environment.rs` | Original |
+| `tests/programs/environment.c` | Original |
+| `tests/expected/environment.exitcode` | Captured on Windows 11 from tests/programs/environment.c |
+| `tests/expected/environment.meta` | Written with the capture of tests/programs/environment.c |
+| `tests/expected/environment.stdout` | Captured on Windows 11 from tests/programs/environment.c |
+| `tests/expected/environment.32.exitcode` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
+| `tests/expected/environment.32.meta` | Written with the capture of tests/programs/environment.c built for i686 |
+| `tests/expected/environment.32.stdout` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
+| `.github/workflows/release.yml` | Adapted from `.github/workflows/semantic-release.yml`; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `.github/workflows/merge-up.yml` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `CHANGELOG.md` | Original |
+| `docs/releasing.md` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/package.sh` | Original |
+| `scripts/check-archive.sh` | Original |
+| `scripts/release/check-ci.mjs` | Original |
+| `scripts/release/check-ci.test.mjs` | Original |
+| `scripts/release/check-gate.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/cut-steps.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/cut-steps.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/cut.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/merge-up.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/merge-up.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/notes.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/package-lock.json` | Generated by npm from `scripts/release/package.json` |
+| `scripts/release/package.json` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/review.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/review.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/set-version.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/set-version.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `scripts/release/workflows.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |

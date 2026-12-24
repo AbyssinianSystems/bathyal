@@ -13,9 +13,18 @@
 # tests/expected/TEST.meta records what the capture came from: a hash of the test's
 # inputs (scripts/test-inputs.sh), its flags, compiler and Windows version. When the
 # inputs no longer match the hash, expected mode prints STALE and exits 1.
-# Stdout is captured through a pipe on both sides, so neither side has a console.
+# Stdout is captured through a pipe or file on both sides, so it is never a console.
 # If tests/programs/TEST.stdin exists, it is the program's standard input on both
 # sides (a file, as with `program < TEST.stdin`); otherwise stdin is inherited.
+# If tests/programs/TEST.typed exists, standard input and error are a console on both
+# sides, and its lines are typed there; "^Z" on a line of its own ends the input. What
+# the console shows is not compared. Windows uses a pseudo console
+# (scripts/console-host.c), Linux a terminal (scripts/run-typed.py).
+# A "// bathyal-args: ARGUMENTS" line gives the program arguments. cmd.exe and bash
+# both read it, so write what means the same to both: plain words, and "..." with
+# \" for a quote and \\ for a backslash before the closing quote. No $ ` % ! or ^.
+# "// bathyal-env: NAME=VALUE" lines set environment variables on both sides, on top of
+# whatever else each side has, so a test prints only those. No % ! or " in a value.
 # Exit codes are compared as full 32-bit unsigned decimals: Windows reports them
 # through cmd.exe's ERRORLEVEL, Bathyal through --exit-code-file.
 #
@@ -23,6 +32,9 @@
 # on Bathyal: in expected mode a failure prints PENDING and exits 0, and a pass
 # exits 1 so the marker gets removed. "// bathyal-pending-32: REASON" does the same
 # for the i686 build only, and "// bathyal-skip-32: REASON" prints SKIP for it.
+#
+# A test with a "// bathyal-prebuilt: PATH" line is a fetched x64 program
+# (scripts/build-tests.sh), so its NAME.32 always prints SKIP.
 #
 # Bathyal runs under a time limit: BATHYAL_TIMEOUT seconds (default 120). A run
 # that hits it prints TIMEOUT and fails (or is PENDING for a pending test).
@@ -58,6 +70,9 @@ pending_tag="bathyal-pending"
 if [ "$base" != "$name" ]; then
     pending_tag="bathyal-pending-32"
     skip=$(sed -n 's|^// bathyal-skip-32:[[:space:]]*||p' "$source" 2>/dev/null | head -n1)
+    if [ -z "$skip" ] && [ -f "$source" ] && [ -n "$(test_prebuilt "$name")" ]; then
+        skip="a prebuilt x64 program"
+    fi
     if [ -n "$skip" ]; then
         echo "SKIP $name: $skip"
         exit 0
@@ -71,6 +86,7 @@ expected="$root/tests/expected"
 [ -f "$exe" ] || { echo "missing $exe: run scripts/build-tests.sh" >&2; exit 2; }
 
 stdin="$root/tests/programs/$base.stdin"
+typed="$root/tests/programs/$base.typed"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -92,13 +108,29 @@ run_windows() {
     fi
     # WSL interop keeps only 8 bits of the exit code, so run through cmd.exe and
     # print ERRORLEVEL (signed 32-bit) to stderr; stdout stays a pipe.
-    local winexe
+    local winexe arguments variable settings=""
+    while IFS= read -r variable; do
+        if [ -n "$variable" ]; then settings+="@set \"$variable\""$'\r\n'; fi
+    done < <(test_env "$name")
+    arguments=$(test_args "$name")
     winexe=$(wslpath -w "$dir/$name.exe")
     case "$winexe" in
         *[!A-Za-z0-9_.:\\-]*) echo "unsupported characters in Windows path: $winexe" >&2; exit 2 ;;
     esac
     # Run from the exe's own fresh directory, so tests that create files do so there.
-    (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    if [ -f "$typed" ]; then
+        ${CC_MINGW:-x86_64-w64-mingw32-gcc} -O2 -Wall -Wextra -Werror -o "$dir/console-host.exe" "$root/scripts/console-host.c"
+        cp "$typed" "$dir/lines.typed"
+        printf '%s@.\\%s %s >stdout.txt\r\n' "$settings" "$name.exe" "$arguments" >"$dir/run.cmd"
+        (cd "$dir" && cmd.exe /v:on /c '.\console-host.exe lines.typed cmd.exe /c .\run.cmd & echo !ERRORLEVEL! 1>&2') 2>"$work/windows.stderr" >&2 || true
+        cp "$dir/stdout.txt" "$1"
+    elif [ -n "$arguments$settings" ]; then
+        # From a batch file: quotes do not survive as part of a /c argument.
+        printf '%s@.\\%s %s%s\r\n@echo %%ERRORLEVEL%% 1>&2\r\n' "$settings" "$name.exe" "$arguments" "$redirect" >"$dir/run.cmd"
+        (cd "$dir" && cmd.exe /c '.\run.cmd') >"$1" 2>"$work/windows.stderr" || true
+    else
+        (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
+    fi
     rm -rf "$dir"
     local code
     code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')
@@ -121,8 +153,18 @@ run_bathyal() {
     local status
     set +e
     # --foreground keeps an inherited terminal usable; Bathyal starts no children.
-    local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code" "$exe")
-    if [ -f "$stdin" ]; then
+    local run=(timeout --foreground --kill-after=5 "$limit" "$bathyal" --exit-code-file "$work/bathyal.code") variable
+    while IFS= read -r variable; do
+        if [ -n "$variable" ]; then run+=(--env "$variable"); fi
+    done < <(test_env "$name")
+    run+=("$exe")
+    # The arguments line is trusted repository content, quoted for a shell.
+    local arguments=()
+    eval "arguments=($(test_args "$name"))"
+    run+=(${arguments[@]+"${arguments[@]}"})
+    if [ -f "$typed" ]; then
+        (cd "$work/cwd" && "$root/scripts/run-typed.py" "$typed" "$work/bathyal.stderr" "${run[@]}") | cat >"$1"
+    elif [ -f "$stdin" ]; then
         (cd "$work/cwd" && "${run[@]}" <"$stdin" 2>"$work/bathyal.stderr") | cat >"$1"
     else
         (cd "$work/cwd" && "${run[@]}" 2>"$work/bathyal.stderr") | cat >"$1"

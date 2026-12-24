@@ -1,0 +1,40 @@
+2|3.55.0
+-- schema and data
+-- totals per customer
+name   sales  units   revenue
+-----  -----  -----  ---------
+Radia    500   1998  100727.50
+Grace    500   2000  100653.50
+Ada      500   1502  76010.50
+Linus    500   1498  75444.50
+-- a rolled-back transaction leaves no trace
+during
+------
+   667
+after
+-----
+ 2000
+-- updates in a committed transaction
+title|price
+kettle|26.95
+lamp|14.58
+chair|89.0
+rug|120.75
+mug|4.95
+count(*)
+2000
+-- export to CSV and import again
+╭───┬────────┬────────╮
+│ 1 │ kettle │  26.95 │
+│ 3 │ chair  │   89.0 │
+│ 4 │ rug    │ 120.75 │
+╰───┴────────┴────────╯
+-- reopen the file and check it
+sales: 2000
+units: 6998
+integrity_check: ok
+customer
+item
+item_copy
+sale
+json: {"customers":"[\"Ada\",\"Grace\",\"Linus\",\"Radia\"]"}

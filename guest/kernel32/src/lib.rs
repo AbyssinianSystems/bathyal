@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::SystemServices::{EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE};
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_RELEASE};
 use windows_sys::Win32::System::Threading::{
-    CRITICAL_SECTION, SRWLOCK, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES,
+    CRITICAL_SECTION, SRWLOCK, EVENT_ALL_ACCESS, INFINITE, MUTEX_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, LPTHREAD_START_ROUTINE, STACK_SIZE_PARAM_IS_A_RESERVATION, TEB, THREAD_CREATION_FLAGS, TLS_OUT_OF_INDEXES, FLS_OUT_OF_INDEXES, PFLS_CALLBACK_FUNCTION,
 };
 
 #[path = "../../rt.rs"]
@@ -34,9 +34,15 @@ mod rt;
 mod mem;
 mem_private!();
 
+mod console;
+mod environment;
 mod files;
 mod heap;
+mod locale;
 mod paths;
+mod slist;
+mod startup;
+mod stubs;
 mod system;
 mod text;
 mod time;
@@ -92,6 +98,10 @@ unsafe extern "system" {
     ) -> NTSTATUS;
     fn BathyalWaitOnAddress(address: *const u32, expected: u32, timeout: *const i64) -> NTSTATUS;
     fn BathyalWakeAddress(address: *const u32, count: u32) -> NTSTATUS;
+    fn BathyalFlsAlloc(callback: PFLS_CALLBACK_FUNCTION) -> u32;
+    fn BathyalFlsFree(index: u32) -> u32;
+    fn BathyalFlsValue(index: u32) -> *mut *mut c_void;
+    fn BathyalFlsExit();
     fn RtlExitUserThread(status: u32) -> !;
     fn NtWaitForSingleObject(handle: HANDLE, alertable: u8, timeout: *const i64) -> NTSTATUS;
     fn NtClose(handle: HANDLE) -> NTSTATUS;
@@ -208,6 +218,8 @@ pub unsafe extern "system" fn WriteFile(file: HANDLE, buffer: *const c_void, len
 #[unsafe(no_mangle)]
 pub extern "system" fn ExitProcess(code: u32) -> ! {
     // SAFETY: -1 is the current-process pseudo handle.
+    unsafe { BathyalFlsExit() };
+    // SAFETY: as above.
     unsafe { NtTerminateProcess(-1isize as HANDLE, code as NTSTATUS) };
     // NtTerminateProcess on the current process does not return.
     // SAFETY: ud2 only raises an invalid-opcode fault.
@@ -253,6 +265,18 @@ pub unsafe extern "system" fn InitializeCriticalSection(section: *mut CRITICAL_S
         ptr::write_bytes(section, 0, 1);
         (*section).LockCount = -1;
     }
+}
+
+/// The spin count is ignored, and so are the flags: Bathyal keeps no debug
+/// information about a section, which is what they are about.
+///
+/// # Safety
+/// `section` must point to writable memory for a CRITICAL_SECTION.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn InitializeCriticalSectionEx(section: *mut CRITICAL_SECTION, _spin_count: u32, _flags: u32) -> BOOL {
+    // SAFETY: caller contract.
+    unsafe { InitializeCriticalSection(section) };
+    TRUE
 }
 
 /// # Safety
@@ -649,6 +673,59 @@ pub extern "system" fn TlsSetValue(index: u32, value: *const c_void) -> BOOL {
         Some(slot) => {
             // SAFETY: this thread's TEB slot.
             unsafe { *slot = value.cast_mut() };
+            TRUE
+        }
+        None => {
+            set_last_error(ERROR_INVALID_PARAMETER);
+            FALSE
+        }
+    }
+}
+
+// Fiber-local storage, kept in ntdll (its fls.rs).
+
+#[unsafe(no_mangle)]
+pub extern "system" fn FlsAlloc(callback: PFLS_CALLBACK_FUNCTION) -> u32 {
+    // SAFETY: plain ntdll call.
+    let index = unsafe { BathyalFlsAlloc(callback) };
+    if index == FLS_OUT_OF_INDEXES {
+        set_last_error(ERROR_NO_MORE_ITEMS);
+    }
+    index
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn FlsFree(index: u32) -> BOOL {
+    // SAFETY: plain ntdll call.
+    if unsafe { BathyalFlsFree(index) } == 0 {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    TRUE
+}
+
+/// Clears the last error on success, as Windows does.
+#[unsafe(no_mangle)]
+pub extern "system" fn FlsGetValue(index: u32) -> *mut c_void {
+    // SAFETY: ntdll returns null or this thread's value.
+    match unsafe { BathyalFlsValue(index).as_ref() } {
+        Some(value) => {
+            set_last_error(ERROR_SUCCESS);
+            *value
+        }
+        None => {
+            set_last_error(ERROR_INVALID_PARAMETER);
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn FlsSetValue(index: u32, value: *const c_void) -> BOOL {
+    // SAFETY: ntdll returns null or this thread's value.
+    match unsafe { BathyalFlsValue(index).as_mut() } {
+        Some(slot) => {
+            *slot = value.cast_mut();
             TRUE
         }
         None => {

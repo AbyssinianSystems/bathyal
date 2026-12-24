@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_END_OF_FILE,
     STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, TRUE, UNICODE_STRING,
 };
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, DELETE, FILE_BEGIN, FILE_CURRENT, FILE_END, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
@@ -31,16 +32,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::WindowsProgramming::{FILE_OPENED, FILE_OVERWRITTEN};
-use windows_sys::Wdk::Storage::FileSystem::FileFsDeviceInformation;
-use windows_sys::Wdk::System::SystemServices::FILE_FS_DEVICE_INFORMATION;
+use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolumeInformation, FileInternalInformation, FILE_INTERNAL_INFORMATION};
+use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileExInfoStandard, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
+    GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 
-use crate::paths::{nt_name, units, MAX_NAME};
+use crate::paths::{console_name, nt_name, units, MAX_NAME};
 use crate::{not_implemented, set_last_error, succeeded};
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
@@ -149,21 +150,26 @@ fn close(handle: HANDLE) {
     unsafe { NtClose(handle) };
 }
 
+/// Security attributes may only say whether a child process inherits the handle, which
+/// changes nothing: Bathyal starts no child processes.
+///
 /// # Safety
-/// `name` must be a NUL-terminated UTF-16 string.
+/// `name` must be a NUL-terminated UTF-16 string; `security` null or valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn CreateFileW(
     name: *const u16,
     access: u32,
     _share: u32,
-    security: *const c_void,
+    security: *const SECURITY_ATTRIBUTES,
     creation: u32,
     flags: u32,
     template: HANDLE,
 ) -> HANDLE {
     let unsupported = FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_POSIX_SEMANTICS;
-    if !security.is_null() || !template.is_null() || flags & unsupported != 0 {
-        not_implemented("kernel32.CreateFileW with security attributes, a template, or overlapped, delete-on-close, reparse or POSIX flags");
+    // SAFETY: caller contract.
+    let descriptor = unsafe { security.as_ref() }.is_some_and(|s| !s.lpSecurityDescriptor.is_null());
+    if descriptor || !template.is_null() || flags & unsupported != 0 {
+        not_implemented("kernel32.CreateFileW with a security descriptor, a template, or overlapped, delete-on-close, reparse or POSIX flags");
         return INVALID_HANDLE_VALUE;
     }
     let disposition = match creation {
@@ -183,7 +189,7 @@ pub unsafe extern "system" fn CreateFileW(
         options |= FILE_NON_DIRECTORY_FILE;
     }
     // SAFETY: caller contract.
-    let Some(nt) = (unsafe { nt_name(name) }) else { return INVALID_HANDLE_VALUE };
+    let Some(nt) = (unsafe { console_name(name).or_else(|| nt_name(name)) }) else { return INVALID_HANDLE_VALUE };
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
@@ -571,6 +577,50 @@ pub unsafe extern "system" fn GetFileAttributesExW(name: *const u16, level: i32,
             ftLastWriteTime: time(basic.LastWriteTime),
             nFileSizeHigh: (standard.EndOfFile as u64 >> 32) as u32,
             nFileSizeLow: standard.EndOfFile as u32,
+        };
+    }
+    TRUE
+}
+
+/// The attributes, times, size and identity of an open file or directory. A pipe
+/// has none of them but FILE_ATTRIBUTE_NORMAL, as on Windows.
+///
+/// # Safety
+/// `info` must be writable.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetFileInformationByHandle(file: HANDLE, info: *mut BY_HANDLE_FILE_INFORMATION) -> BOOL {
+    if GetFileType(file) == FILE_TYPE_PIPE {
+        // SAFETY: caller contract.
+        unsafe { *info = BY_HANDLE_FILE_INFORMATION { dwFileAttributes: FILE_ATTRIBUTE_NORMAL, nNumberOfLinks: 1, ..zeroed() } };
+        return TRUE;
+    }
+    // One after the other: the last error is the first failure's.
+    let Ok(basic) = query::<FILE_BASIC_INFORMATION>(file, FileBasicInformation) else { return FALSE };
+    let Ok(standard) = query::<FILE_STANDARD_INFORMATION>(file, FileStandardInformation) else { return FALSE };
+    let Ok(internal) = query::<FILE_INTERNAL_INFORMATION>(file, FileInternalInformation) else { return FALSE };
+    // SAFETY: all-zero is valid.
+    let mut volume: FILE_FS_VOLUME_INFORMATION = unsafe { zeroed() };
+    let mut io = iosb();
+    // SAFETY: valid buffer of the size given.
+    let status = unsafe { NtQueryVolumeInformationFile(file, &mut io, (&raw mut volume).cast(), size_of::<FILE_FS_VOLUME_INFORMATION>() as u32, FileFsVolumeInformation) };
+    if !succeeded(status) {
+        return FALSE;
+    }
+    let time = |t: i64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    // SAFETY: caller contract.
+    unsafe {
+        *info = BY_HANDLE_FILE_INFORMATION {
+            dwFileAttributes: basic.FileAttributes,
+            ftCreationTime: time(basic.CreationTime),
+            ftLastAccessTime: time(basic.LastAccessTime),
+            ftLastWriteTime: time(basic.LastWriteTime),
+            dwVolumeSerialNumber: volume.VolumeSerialNumber,
+            nFileSizeHigh: (standard.EndOfFile as u64 >> 32) as u32,
+            nFileSizeLow: standard.EndOfFile as u32,
+            nNumberOfLinks: standard.NumberOfLinks,
+            nFileIndexHigh: (internal.IndexNumber as u64 >> 32) as u32,
+            nFileIndexLow: internal.IndexNumber as u32,
         };
     }
     TRUE

@@ -2,12 +2,12 @@
 //! errno, the runtime's internal locks, locale queries, environment, time, threads,
 //! assertions, and the functions programs import that Bathyal does not support yet.
 //!
-//! Original, from Microsoft's C runtime documentation. The environment is empty
-//! until environment variables exist. Locale is always "C".
+//! Original, from Microsoft's C runtime documentation. The environment
+//! can be read but not changed. Locale is always "C".
 
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::CRITICAL_SECTION;
@@ -29,6 +29,8 @@ unsafe extern "system" {
     fn LeaveCriticalSection(section: *mut CRITICAL_SECTION);
     fn CreateThread(security: *const c_void, stack: usize, start: usize, argument: *mut c_void, flags: u32, id: *mut u32) -> HANDLE;
     fn ExitThread(code: u32) -> !;
+    fn GetEnvironmentStringsW() -> *mut u16;
+    fn FreeEnvironmentStringsW(block: *const u16) -> i32;
     fn GetFileAttributesW(name: *const u16) -> u32;
     fn GetFileAttributesExW(name: *const u16, level: i32, info: *mut c_void) -> i32;
     fn GetFullPathNameW(name: *const u16, length: u32, buffer: *mut u16, file_part: *mut *mut u16) -> u32;
@@ -231,9 +233,76 @@ pub unsafe extern "C" fn setlocale(_category: i32, locale: *const u8) -> *const 
 
 // ---- environment, process, time ----
 
-/// The environment is empty until environment variables exist.
+static ENVIRONMENT: AtomicPtr<*mut u8> = AtomicPtr::new(ptr::null_mut());
+
+/// The environment as `NAME=VALUE` strings and a null, made once and kept. Null if
+/// there is no memory. Like arguments, characters beyond ASCII become '?'.
+pub fn environment() -> *mut *mut u8 {
+    let kept = ENVIRONMENT.load(Ordering::Acquire);
+    if !kept.is_null() {
+        return kept;
+    }
+    // SAFETY: the block is a list of NUL-terminated strings that ends in an empty one.
+    // The strings and the array are new and sized for it.
+    unsafe {
+        let block = GetEnvironmentStringsW();
+        if block.is_null() {
+            return ptr::null_mut();
+        }
+        let (mut length, mut count) = (0, 0);
+        while *block.add(length) != 0 {
+            while *block.add(length) != 0 {
+                length += 1;
+            }
+            length += 1;
+            count += 1;
+        }
+        let strings = crate::heap::alloc(length + 1, false).cast::<u8>();
+        let list = crate::heap::alloc((count + 1) * size_of::<*mut u8>(), false).cast::<*mut u8>();
+        if strings.is_null() || list.is_null() {
+            return ptr::null_mut();
+        }
+        let mut n = 0;
+        for i in 0..length {
+            let unit = *block.add(i);
+            if i == 0 || *block.add(i - 1) == 0 {
+                *list.add(n) = strings.add(i);
+                n += 1;
+            }
+            *strings.add(i) = if unit < 0x80 { unit as u8 } else { b'?' };
+        }
+        *list.add(count) = ptr::null_mut();
+        FreeEnvironmentStringsW(block);
+        // A thread that made one at the same time wins; this copy is then unused.
+        match ENVIRONMENT.compare_exchange(ptr::null_mut(), list, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => list,
+            Err(first) => first,
+        }
+    }
+}
+
+/// # Safety
+/// `name` must be a NUL-terminated string.
 #[unsafe(no_mangle)]
-pub extern "C" fn getenv(_name: *const u8) -> *mut u8 {
+pub unsafe extern "C" fn getenv(name: *const u8) -> *mut u8 {
+    let list = environment();
+    if list.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: caller contract; the list ends in a null and holds NUL-terminated strings.
+    unsafe {
+        let mut entry = list;
+        while !(*entry).is_null() {
+            let mut i = 0;
+            while *name.add(i) != 0 && (*name.add(i)).eq_ignore_ascii_case(&*(*entry).add(i)) {
+                i += 1;
+            }
+            if i != 0 && *name.add(i) == 0 && *(*entry).add(i) == b'=' {
+                return (*entry).add(i + 1);
+            }
+            entry = entry.add(1);
+        }
+    }
     ptr::null_mut()
 }
 

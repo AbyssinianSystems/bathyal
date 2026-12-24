@@ -1,30 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! Code page conversion: MultiByteToWideChar and WideCharToMultiByte.
 //!
-//! Original, from the Win32 documentation. UTF-8 (CP_UTF8) is complete. The ANSI and
-//! OEM code pages are ASCII only until a program needs more: other bytes and
-//! characters are logged and fail with ERROR_NO_UNICODE_TRANSLATION. Invalid UTF-8
-//! becomes U+FFFD and unpaired surrogates become U+FFFD, unless the caller asks for
-//! an error instead.
+//! Original, from the Win32 documentation. UTF-8 (CP_UTF8) is complete. The ANSI code
+//! page is 1252, without Windows' best-fit characters (but for U+0191) or default
+//! character: one the page lacks is logged and fails. The OEM code page is ASCII only
+//! until a program needs more: other bytes and characters are logged. Both fail with
+//! ERROR_NO_UNICODE_TRANSLATION. Invalid UTF-8 and unpaired surrogates become U+FFFD,
+//! unless the caller asks for an error instead.
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FLAGS, ERROR_INVALID_PARAMETER, ERROR_NO_UNICODE_TRANSLATION, FALSE, TRUE};
-use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, CP_THREAD_ACP, CP_UTF8, MB_ERR_INVALID_CHARS, WC_ERR_INVALID_CHARS};
+use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, CP_THREAD_ACP, CP_UTF8, MB_ERR_INVALID_CHARS, MB_PRECOMPOSED, WC_ERR_INVALID_CHARS};
 
+use crate::locale::ANSI;
 use crate::{not_implemented, set_last_error};
 
 const REPLACEMENT: u32 = 0xFFFD;
 
 enum Page {
     Utf8,
+    Ansi,
     Ascii,
 }
 
 fn page(code_page: u32) -> Option<Page> {
     match code_page {
         CP_UTF8 => Some(Page::Utf8),
-        CP_ACP | CP_OEMCP | CP_THREAD_ACP => Some(Page::Ascii),
+        CP_ACP | CP_THREAD_ACP | ANSI => Some(Page::Ansi),
+        CP_OEMCP => Some(Page::Ascii),
         _ => None,
+    }
+}
+
+/// Code page 1252 from 0x80 to 0x9F, the only part that differs from Latin-1. Windows
+/// maps the five bytes the code page leaves undefined to the control characters of
+/// the same value.
+const CP1252: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F, //
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+fn ansi_char(b: u8) -> u32 {
+    if (0x80..0xA0).contains(&b) { u32::from(CP1252[usize::from(b) - 0x80]) } else { u32::from(b) }
+}
+
+/// The ANSI code page's byte for a character, or None if it has none.
+pub fn ansi_byte(c: u32) -> Option<u8> {
+    match c {
+        0x00..=0x7F | 0xA0..=0xFF => Some(c as u8),
+        _ => CP1252.iter().position(|&u| u32::from(u) == c).map(|i| 0x80 + i as u8),
     }
 }
 
@@ -66,9 +90,10 @@ fn convert_to_wide(page: Page, strict: bool, input: &[u8], mut out: Option<&mut 
     while i < input.len() {
         let (c, used) = match page {
             Page::Utf8 => decode_utf8(&input[i..]),
+            Page::Ansi => (Some(ansi_char(input[i])), 1),
             Page::Ascii if input[i] < 0x80 => (Some(u32::from(input[i])), 1),
             Page::Ascii => {
-                not_implemented("kernel32.MultiByteToWideChar: ANSI code page beyond ASCII");
+                not_implemented("kernel32.MultiByteToWideChar: OEM code page beyond ASCII");
                 return Err(ERROR_NO_UNICODE_TRANSLATION);
             }
         };
@@ -111,12 +136,28 @@ fn convert_to_multibyte(page: Page, strict: bool, input: &[u16], mut out: Option
         let mut bytes = [0u8; 4];
         let encoded: &[u8] = match page {
             Page::Utf8 => char::from_u32(c).unwrap_or('\u{FFFD}').encode_utf8(&mut bytes).as_bytes(),
+            // Observed on Windows: U+0191 becomes its lowercase, which the page has. C
+            // runtimes convert it when they build their uppercase table.
+            Page::Ansi if c == 0x0191 => {
+                bytes[0] = 0x83;
+                &bytes[..1]
+            }
+            Page::Ansi => match ansi_byte(c) {
+                Some(b) => {
+                    bytes[0] = b;
+                    &bytes[..1]
+                }
+                None => {
+                    not_implemented("kernel32.WideCharToMultiByte: characters the ANSI code page lacks");
+                    return Err(ERROR_NO_UNICODE_TRANSLATION);
+                }
+            },
             Page::Ascii if c < 0x80 => {
                 bytes[0] = c as u8;
                 &bytes[..1]
             }
             Page::Ascii => {
-                not_implemented("kernel32.WideCharToMultiByte: ANSI code page beyond ASCII");
+                not_implemented("kernel32.WideCharToMultiByte: OEM code page beyond ASCII");
                 return Err(ERROR_NO_UNICODE_TRANSLATION);
             }
         };
@@ -138,7 +179,8 @@ pub unsafe extern "system" fn MultiByteToWideChar(code_page: u32, flags: u32, in
         not_implemented("kernel32.MultiByteToWideChar: code page");
         return 0;
     };
-    if flags & !MB_ERR_INVALID_CHARS != 0 {
+    // MB_PRECOMPOSED is the default. Observed on Windows: allowed with UTF-8 too.
+    if flags & !(MB_ERR_INVALID_CHARS | MB_PRECOMPOSED) != 0 {
         set_last_error(ERROR_INVALID_FLAGS);
         return 0;
     }
@@ -190,7 +232,8 @@ pub unsafe extern "system" fn WideCharToMultiByte(
         return 0;
     }
     if !used_default.is_null() {
-        // SAFETY: caller-provided out pointer. ASCII never needs the default.
+        // SAFETY: caller-provided out pointer. A character that would need the default
+        // fails below.
         unsafe { *used_default = FALSE };
     }
     // SAFETY: caller contract.

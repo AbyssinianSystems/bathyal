@@ -1,0 +1,10 @@
+for CONIN$
+héllo €
+abcdef
+
+^Z
+some bytes
+more bytes
+^Z
+a line for fgets
+^Z

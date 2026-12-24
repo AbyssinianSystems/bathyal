@@ -167,9 +167,6 @@ fn split_args(line: &[u16], out: &mut [u8]) -> Option<(usize, usize)> {
     Some((argc, len))
 }
 
-/// An empty environment block until environment variables exist.
-static mut EMPTY_ENV: [*mut u8; 1] = [ptr::null_mut()];
-
 /// Fill argc, argv and envp for main. Wildcard expansion is not supported.
 ///
 /// # Safety
@@ -207,7 +204,10 @@ pub unsafe extern "C" fn __getmainargs(argc: *mut i32, argv: *mut *mut *mut u8, 
         *vector.add(count) = ptr::null_mut();
         *argc = count as i32;
         *argv = vector;
-        let envp = ptr::addr_of_mut!(EMPTY_ENV) as *mut *mut u8;
+        let envp = misc::environment();
+        if envp.is_null() {
+            return -1;
+        }
         *env = envp;
         __initenv = envp;
     }

@@ -10,7 +10,7 @@
 //! Guest pointers are read and written through [`crate::guest`], so a bad one
 //! returns `STATUS_ACCESS_VIOLATION` instead of faulting in Bathyal (ADR-020).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -66,6 +66,7 @@ pub struct Nt<P: Platform + 'static> {
     unlocks: Arc<AtomicU32>,
     /// Byte-range locks held through file objects.
     pub(crate) locks: Vec<crate::files::ByteLock>,
+    console: Console,
 }
 
 impl<P: Platform> Nt<P> {
@@ -81,6 +82,7 @@ impl<P: Platform> Nt<P> {
             waits: WaitQueues::default(),
             unlocks: Arc::new(AtomicU32::new(0)),
             locks: Vec::new(),
+            console: Console::default(),
         }
     }
 
@@ -560,6 +562,16 @@ impl<P: Platform> Nt<P> {
                 if offset != 0 {
                     return self.not_implemented(format_args!("NtReadFile from a standard stream with a byte offset"));
                 }
+                if stream == StdStream::Input && self.platform.std_is_console(stream) {
+                    let bytes = match self.console_read_bytes(length as usize) {
+                        Ok(bytes) => bytes,
+                        Err(status) => return status,
+                    };
+                    if let Err(status) = guest::write_bytes(self.platform, buffer, &bytes) {
+                        return status;
+                    }
+                    return complete(self.platform, iosb, STATUS_SUCCESS, bytes.len());
+                }
                 let mut buf = alloc::vec![0; length as usize];
                 let (status, read) = match self.platform.read_std(stream, &mut buf) {
                     Ok(0) if length != 0 => (windows_sys::Win32::Foundation::STATUS_END_OF_FILE, 0),
@@ -594,13 +606,21 @@ impl<P: Platform> Nt<P> {
         let Some(Object::Std(stream)) = self.handles.get(handle) else {
             return STATUS_INVALID_HANDLE;
         };
+        let console = self.platform.std_is_console(stream);
         if code != abi::IOCTL_BATHYAL_CONSOLE_WRITE {
-            return self.not_implemented(format_args!("NtDeviceIoControlFile code {code:#x}"));
+            return match self.console_control(stream, console, code, f) {
+                Ok(written) => complete(self.platform, iosb, STATUS_SUCCESS, written),
+                Err(status) => status,
+            };
         }
         // Observed on Windows: console writes to a file or pipe fail with
-        // ERROR_INVALID_FUNCTION, which is STATUS_INVALID_DEVICE_REQUEST.
-        if stream == StdStream::Input || !self.platform.std_is_console(stream) {
+        // ERROR_INVALID_FUNCTION, which is STATUS_INVALID_DEVICE_REQUEST, and writes
+        // to a console's input with ERROR_INVALID_HANDLE.
+        if !console {
             return STATUS_INVALID_DEVICE_REQUEST;
+        }
+        if stream == StdStream::Input {
+            return STATUS_INVALID_HANDLE;
         }
         if iosb == 0 || input_len % 2 != 0 || (input == 0 && input_len != 0) {
             return STATUS_INVALID_PARAMETER;
@@ -620,6 +640,142 @@ impl<P: Platform> Nt<P> {
         };
         let consumed = if status == STATUS_SUCCESS { input_len as usize } else { 0 };
         complete(self.platform, iosb, status, consumed)
+    }
+}
+
+/// The one console a process has, when its standard streams are on a terminal.
+struct Console {
+    input_mode: u32,
+    /// Output and error are the same screen, so they share a mode.
+    screen_mode: u32,
+    /// Typed text that no read has taken yet.
+    typed: VecDeque<u16>,
+}
+
+impl Default for Console {
+    /// The modes a console starts with on Windows 11 (observed, tests/programs/console.c).
+    fn default() -> Self {
+        Self { input_mode: 0x1f7, screen_mode: 7, typed: VecDeque::new() }
+    }
+}
+
+/// What ends the input when it is typed at the start of a line (Ctrl+Z).
+const END_OF_INPUT: u16 = 0x1a;
+
+impl<P: Platform> Nt<P> {
+    /// The console requests other than writing. Returns the output's size in bytes.
+    /// The wrong kind of handle fails as observed on Windows.
+    fn console_control(&mut self, stream: StdStream, console: bool, code: u32, f: &dyn SyscallFrame) -> Result<usize, NTSTATUS> {
+        let (input, input_len, output, output_len) = (f.arg(6), f.arg(7) as u32, f.arg(8), f.arg(9) as u32);
+        let is_input = stream == StdStream::Input;
+        match code {
+            abi::IOCTL_BATHYAL_CONSOLE_GET_MODE if output_len == 4 => {
+                if !console {
+                    return Err(STATUS_INVALID_HANDLE);
+                }
+                let mode = if is_input { self.console.input_mode } else { self.console.screen_mode };
+                guest::write(self.platform, output, mode)?;
+                Ok(4)
+            }
+            abi::IOCTL_BATHYAL_CONSOLE_SET_MODE if input_len == 4 => {
+                if !console {
+                    return Err(STATUS_INVALID_HANDLE);
+                }
+                let mode: u32 = guest::read(self.platform, input)?;
+                if is_input { self.set_input_mode(mode)? } else { self.set_screen_mode(mode)? }
+                Ok(0)
+            }
+            abi::IOCTL_BATHYAL_CONSOLE_READ if output_len % 2 == 0 => {
+                if !console {
+                    return Err(STATUS_INVALID_PARAMETER);
+                }
+                if !is_input {
+                    return Err(STATUS_INVALID_HANDLE);
+                }
+                let text = self.console_read(output_len as usize / 2)?;
+                let bytes: Vec<u8> = text.iter().flat_map(|u| u.to_le_bytes()).collect();
+                // A read of nothing may come without a buffer.
+                if !bytes.is_empty() {
+                    guest::write_bytes(self.platform, output, &bytes)?;
+                }
+                Ok(bytes.len())
+            }
+            abi::IOCTL_BATHYAL_CONSOLE_SIZE if output_len == 4 => {
+                if !console || is_input {
+                    return Err(STATUS_INVALID_HANDLE);
+                }
+                let (columns, rows) = self.platform.console_size().unwrap_or((80, 25));
+                guest::write(self.platform, output, [columns, rows])?;
+                Ok(4)
+            }
+            _ => Err(self.not_implemented(format_args!("NtDeviceIoControlFile code {code:#x}"))),
+        }
+    }
+
+    fn set_input_mode(&mut self, mode: u32) -> Result<(), NTSTATUS> {
+        use windows_sys::Win32::System::Console::{ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT};
+        // The terminal edits, echoes and ends lines, so they cannot be turned off yet.
+        let line = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+        if mode & line != line {
+            return Err(self.not_implemented(format_args!("console input mode {mode:#x}")));
+        }
+        // ENABLE_VIRTUAL_TERMINAL_INPUT is the highest documented bit.
+        if mode & !0x3ff != 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        self.console.input_mode = mode;
+        Ok(())
+    }
+
+    /// Kept and reported. The terminal wraps lines and follows escape sequences
+    /// whatever the mode.
+    fn set_screen_mode(&mut self, mode: u32) -> Result<(), NTSTATUS> {
+        // Observed on Windows: bits above DISABLE_NEWLINE_AUTO_RETURN and
+        // ENABLE_LVB_GRID_WORLDWIDE are refused.
+        if mode & !0x1f != 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        self.console.screen_mode = mode;
+        Ok(())
+    }
+
+    /// Up to `max` units of typed text, from one line at most. A line ends in CR LF.
+    /// The terminal's end of input (Ctrl+D) reads as a typed Ctrl+Z.
+    fn console_read(&mut self, max: usize) -> Result<Vec<u16>, NTSTATUS> {
+        if max != 0 && self.console.typed.is_empty() {
+            // Longer than any line a Linux terminal hands over (4096 bytes).
+            let mut line = [0; 4097];
+            let n = self.platform.read_std(StdStream::Input, &mut line).map_err(|e| {
+                self.platform.log(format_args!("console read: {e}"));
+                windows_sys::Win32::Foundation::STATUS_UNEXPECTED_IO_ERROR
+            })?;
+            let typed = &mut self.console.typed;
+            if n == 0 {
+                typed.extend([END_OF_INPUT, 0x0d, 0x0a]);
+            }
+            for unit in alloc::string::String::from_utf8_lossy(&line[..n]).encode_utf16() {
+                if unit == 0x0a {
+                    typed.push_back(0x0d);
+                }
+                typed.push_back(unit);
+            }
+        }
+        let n = max.min(self.console.typed.len());
+        Ok(self.console.typed.drain(..n).collect())
+    }
+
+    /// Typed text as NtReadFile gives it: bytes, and none for a line that starts with
+    /// Ctrl+Z.
+    fn console_read_bytes(&mut self, max: usize) -> Result<Vec<u8>, NTSTATUS> {
+        let text = self.console_read(max)?;
+        if text.first() == Some(&END_OF_INPUT) {
+            self.console.typed.clear();
+            return Ok(Vec::new());
+        }
+        if text.iter().any(|&u| u >= 0x80) {
+            self.not_implemented(format_args!("NtReadFile of non-ASCII text from a console"));
+        }
+        Ok(text.iter().map(|&u| if u < 0x80 { u as u8 } else { b'?' }).collect())
     }
 }
 
@@ -953,6 +1109,7 @@ pub fn thread_entry(thread: &Thread, entry: u64, sp: u64, arg0: u64, arg1: u64) 
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::String;
     use alloc::boxed::Box;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -1060,9 +1217,27 @@ mod tests {
     }
 
     #[test]
-    fn console_write_to_standard_input_is_invalid_device_request() {
+    fn console_write_to_the_console_input_is_invalid_handle() {
         let (mut nt, _) = nt(true);
-        assert_eq!(console_write(&mut nt, 4, &mut iosb(), &[b'a' as u16]), STATUS_INVALID_DEVICE_REQUEST);
+        assert_eq!(console_write(&mut nt, 4, &mut iosb(), &[b'a' as u16]), STATUS_INVALID_HANDLE);
+    }
+
+    fn console_read(nt: &mut Nt<MockPlatform>, units: usize) -> String {
+        let mut io = iosb();
+        let mut text = vec![0u16; units];
+        let args = vec![4, 0, 0, 0, &mut *io as *mut _ as u64, abi::IOCTL_BATHYAL_CONSOLE_READ as u64, 0, 0, text.as_mut_ptr() as u64, 2 * units as u64];
+        assert_eq!(call(nt, abi::NT_DEVICE_IO_CONTROL_FILE, args), STATUS_SUCCESS);
+        String::from_utf16(&text[..io.Information / 2]).unwrap()
+    }
+
+    #[test]
+    fn typed_lines_end_in_cr_lf_and_keep_what_does_not_fit() {
+        let (mut nt, platform) = nt(true);
+        platform.stdin.borrow_mut().extend_from_slice("h\u{e9}\u{20ac}\n".as_bytes());
+        assert_eq!(console_read(&mut nt, 0), "");
+        assert_eq!(console_read(&mut nt, 2), "h\u{e9}");
+        assert_eq!(console_read(&mut nt, 64), "\u{20ac}\r\n");
+        assert_eq!(console_read(&mut nt, 64), "\u{1a}\r\n", "the end of input is a typed Ctrl+Z");
     }
 
     #[test]

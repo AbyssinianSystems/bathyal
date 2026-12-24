@@ -124,6 +124,7 @@ pub const TEB_ALLOCATION: usize = 0x2000;
 
 /// Offset from the TEB of Bathyal's per-thread data, past the end of Windows' TEB.
 /// u64 0: guest ntdll's CONTEXT of the exception being dispatched, or 0.
+/// u64 1: the thread's fiber-local values (guest ntdll's fls.rs), or 0.
 pub const TEB_BATHYAL_PRIVATE: usize = 0x1F00;
 
 /// `NtCurrentThread()`: the pseudo handle -2.
@@ -139,7 +140,21 @@ const METHOD_NEITHER: u32 = 3;
 /// Input buffer: the UTF-16 code units; input length in bytes. On success the
 /// I/O status block's `Information` holds the bytes consumed.
 /// A handle that is not a console fails with `STATUS_INVALID_DEVICE_REQUEST`.
-pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = (FILE_DEVICE_CONSOLE << 16) | (0x800 << 2) | METHOD_NEITHER;
+pub const IOCTL_BATHYAL_CONSOLE_WRITE: u32 = console_code(0x800);
+
+/// Bathyal-private: the console mode, a u32 in the output buffer.
+pub const IOCTL_BATHYAL_CONSOLE_GET_MODE: u32 = console_code(0x801);
+/// Bathyal-private: set the console mode to the u32 in the input buffer.
+pub const IOCTL_BATHYAL_CONSOLE_SET_MODE: u32 = console_code(0x802);
+/// Bathyal-private: read typed UTF-16 text into the output buffer, blocking until a
+/// line is typed. `Information` holds the bytes read.
+pub const IOCTL_BATHYAL_CONSOLE_READ: u32 = console_code(0x803);
+/// Bathyal-private: the screen's size, two u16 (columns, rows) in the output buffer.
+pub const IOCTL_BATHYAL_CONSOLE_SIZE: u32 = console_code(0x804);
+
+const fn console_code(function: u32) -> u32 {
+    (FILE_DEVICE_CONSOLE << 16) | (function << 2) | METHOD_NEITHER
+}
 
 /// Index into `RTL_USER_PROCESS_PARAMETERS.Reserved2` of the standard input handle;
 /// output and error follow. Bathyal's choice for these reserved slots; believed to
@@ -199,6 +214,16 @@ pub struct StartBlock {
 /// (offset 0x38), a UNICODE_STRING over two slots. Its handle at 0x48 is unused.
 pub const PARAMS_CURRENT_DIRECTORY_SLOT: usize = 5;
 
+/// Process parameters with the field that follows windows-sys' declaration, whose
+/// position (offset 0x80 on x64, 0x48 on x86) follows from that struct's size.
+/// Bathyal's own components are all that relies on it.
+#[repr(C)]
+pub struct ProcessParameters<P> {
+    pub documented: P,
+    /// `NAME=VALUE` strings in UTF-16, each NUL-terminated, then one more NUL.
+    pub environment: *mut u16,
+}
+
 /// The drive whose root is the host working directory, until the C: drive prefix
 /// (M7) gives each drive a directory of its own. It is the initial current directory.
 pub const DRIVE_ROOT: &str = "C:\\";
@@ -225,6 +250,8 @@ pub struct ProcessInfo {
     pub image_path: [u64; 2],
     pub command_line: [u64; 2],
     pub current_directory: [u64; 2],
+    /// The environment block: a pointer to it, below 4 GB (see `ProcessParameters`).
+    pub environment: u64,
     /// The 64-bit system call stub the ntdll far-calls through CS 0x33, below 4 GB
     /// (nt/src/wow64_stub.rs).
     pub syscall_stub: u64,

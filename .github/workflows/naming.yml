@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Pull request titles and branch names (scripts/check-naming.sh). Kept out of
 # ci.yml because it also runs when a title or base branch is edited, which must
-# not rebuild everything. It also refuses pull requests into main from any branch
-# but hotfix/ and release/vX.Y.Z.
+# not rebuild everything.
 name: naming
 
 on:
