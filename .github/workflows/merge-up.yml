@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: merge-up
+
+# Brings what lands on a release branch, and every released tag, to main with a
+# pull request from merge-up/<version>. A release never waits for it: while it
+# conflicts or is red, an issue labeled `merge-up` says so.
+#
+# `workflow_run` always uses main's copy of this file, which is the one the
+# release app trusts. A push event would use the release branch's copy.
+#
+# It never runs code from the branches. They are only merged and pushed, and
+# their names are not used from the event: scripts/release/merge-up.mjs lists
+# the release branches itself.
+
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+  workflow_dispatch:
+
+# One at a time. A run that waits is replaced by a newer one, which sees the same.
+concurrency:
+  group: merge-up
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge-up:
+    # CI on a fork's branch counts for nothing here, whatever its name is.
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.head_repository.full_name == github.repository && (
+          github.event.workflow_run.name == 'release' ||
+          (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'release/')) ||
+          (github.event.workflow_run.event == 'pull_request' && startsWith(github.event.workflow_run.head_branch, 'merge-up/')))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      issues: write # the issue that says what is stuck
+      id-token: write # the release app's token
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}"
+          git fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # A pull request opened, or a branch pushed, with the workflow's own token
+      # gets no CI run.
+      - name: Release app token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+          # Without it, issues named by `Closes` in a pull request the app merged
+          # stayed open in RustyTavern (the likely cause, not proven).
+          permission-issues: write
+      - name: Merge up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PUSH_URL: https://x-access-token:${{ steps.app.outputs.token }}@github.com/${{ github.repository }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node scripts/release/merge-up.mjs

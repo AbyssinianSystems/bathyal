@@ -31,3 +31,18 @@ updates:
     commit-message:
       prefix: build
       include: scope
+  - package-ecosystem: npm
+    directory: /scripts/release
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      release:
+        patterns: ["*"]
+    ignore:
+      # CI tests these tools without installing them, so a major update that breaks
+      # them would look green. Do those by hand (docs/releasing.md).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
