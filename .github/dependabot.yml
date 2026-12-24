@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Weekly update PRs for the SHA-pinned CI actions and both Cargo workspaces.
 # Each PR still has to pass CI, cargo-deny and the THIRD-PARTY.md check.
-# GitHub reads this file from main only. Version updates go to the open release
-# branch, so change every target-branch, on main, when a new one is cut.
-# Security updates ignore target-branch and open against main: redo them on the
-# release branch.
+# GitHub reads this file from main only, and updates go to main, like all work.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    target-branch: release/0.1
     schedule:
       interval: weekly
     commit-message:
@@ -17,7 +13,6 @@ updates:
       include: scope
   - package-ecosystem: cargo
     directory: /
-    target-branch: release/0.1
     schedule:
       interval: weekly
     commit-message:
@@ -25,7 +20,6 @@ updates:
       include: scope
   - package-ecosystem: cargo
     directory: /guest
-    target-branch: release/0.1
     schedule:
       interval: weekly
     commit-message:

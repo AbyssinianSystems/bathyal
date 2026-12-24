@@ -6,8 +6,8 @@
 #   scripts/check.sh [--list] [--base REF] [TEST...]
 #
 # Changed means different from the merge base with REF, uncommitted and untracked
-# files included. REF defaults to the newest origin/release/X.Y, or origin/main
-# when there is none. Each TEST (hello, files) also runs; name the ones your
+# files included. REF defaults to origin/main; pass --base origin/release/X.Y for
+# a fix that goes there. Each TEST (hello, files) also runs; name the ones your
 # change is about. --list prints the steps without running them.
 #
 #   always                       licensing (SPDX lines, PROVENANCE.md)
@@ -41,11 +41,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ -z "$base" ]; then
-    # [0-9]* leaves out the release workflow's own release/vX.Y.Z branches.
-    base=$(git for-each-ref --format='%(refname:short)' --sort=-version:refname 'refs/remotes/origin/release/[0-9]*' | sed -n 1p)
-    base=${base:-origin/main}
-fi
+base=${base:-origin/main}
 from=$(git merge-base "$base" HEAD) || { echo "no merge base with $base: run git fetch, or pass --base" >&2; exit 2; }
 # --no-renames, so moving a file counts for the place it left too.
 changed=$({ git diff --name-only --no-renames "$from"; git ls-files --others --exclude-standard; } | sort -u)

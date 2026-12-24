@@ -1,9 +1,9 @@
 <!--
-Target the open release/X.Y branch, not main. Title: type(scope): description.
+Target main, or release/X.Y for a fix that version needs. Title: type(scope): description.
 It becomes the commit and the release note, so write it for users.
 -->
 
-Part of #
+Closes #
 
 ## Why
 
