@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Pull request titles and branch names (scripts/check-naming.sh). Kept out of
+# ci.yml because it also runs when a title is edited, which must not rebuild
+# everything.
+name: naming
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  naming:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-test
+        run: scripts/check-naming.sh --self-test
+      - name: Branch name and title
+        # Through the environment: both are text a contributor controls.
+        env:
+          BRANCH: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: scripts/check-naming.sh "$BRANCH" "$TITLE" "$AUTHOR"
