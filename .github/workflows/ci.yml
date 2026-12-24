@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: ci
 
-# Pull requests, and pushes to the branches they merge into. The release
-# workflow's own release/vX.Y.Z branches do not match.
+# Pull requests, and pushes to the branches they merge into: main, the next
+# version, and release/X.Y, a version being finished.
 on:
   push:
     branches: [main, "release/[0-9]*"]

@@ -7,33 +7,25 @@
 #   scripts/check-naming.sh BRANCH TITLE [AUTHOR [BASE]]
 #   scripts/check-naming.sh --self-test
 #
-# claude/ is allowed for cloud threads, hotfix/ is for fixes that go straight to
-# main, and release/vX.Y.Z is the release workflow's own branch. Dependabot's
-# branches are skipped when AUTHOR is dependabot[bot].
-#
-# When BASE is main, only hotfix/ and release/vX.Y.Z branches pass, whoever the
-# author is: everything else belongs on the open release/X.Y branch, Dependabot's
-# security updates included.
+# claude/ is allowed for cloud threads. merge-up/X.Y is the branch that brings
+# release/X.Y up, and passes only when BASE, the branch it goes into, is main or a
+# release branch. Dependabot's branches are skipped when AUTHOR is dependabot[bot].
 set -euo pipefail
 
 types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
 prefixes='feat|feature|fix|bugfix|hotfix|chore|claude'
 title_re="^(${types})(\([^()]+\))?!?: [^[:space:]]"
 branch_re="^(${prefixes})/[a-z0-9]+([.-][a-z0-9]+)*\$"
-release_re='^release/v[0-9]+\.[0-9]+\.[0-9]+$'
+merge_up_re='^merge-up/[0-9]+\.[0-9]+$'
+merge_up_base_re='^(main|release/[0-9]+\.[0-9]+)$'
 
 check() {
     local branch=$1 title=$2 author=${3:-} base=${4:-} status=0
-    if [[ $base == main && $branch != hotfix/* && ! $branch =~ $release_re ]]; then
-        echo "pull request into main from $branch" >&2
-        echo "  main takes only hotfix/ and release/vX.Y.Z branches; change the base to the open release/X.Y branch" >&2
-        return 1
-    fi
     if [[ $branch == dependabot/* && $author == 'dependabot[bot]' ]]; then
         echo "naming: skipped for Dependabot"
         return 0
     fi
-    if ! [[ $branch =~ $branch_re || $branch =~ $release_re ]]; then
+    if ! [[ $branch =~ $branch_re || ( $branch =~ $merge_up_re && $base =~ $merge_up_base_re ) ]]; then
         echo "branch name: $branch" >&2
         echo "  use PREFIX/lowercase-words-with-hyphens, PREFIX one of: ${prefixes//|/, }" >&2
         status=1
@@ -61,10 +53,10 @@ pass;feat/open-window;feat: open a window;Rihoj
 pass;claude/project-thread-5ofyuz;feat(user32)!: change the window queue;Rihoj
 pass;claude/meta-followup-179800889332290;fix: match Windows on wrapped ranges (#93);Rihoj
 pass;hotfix/release-workflow;ci: fix the release workflow;Rihoj
-pass;release/v0.1.0;chore(release): 0.1.0;app[bot]
 pass;dependabot/cargo/libc-0.2.200;Bump libc from 0.2.199 to 0.2.200;dependabot[bot]
 fail;dependabot/cargo/libc-0.2.200;Bump libc from 0.2.199 to 0.2.200;someone
-fail;release/0.1;chore(release): 0.1.0;Rihoj
+fail;release/0.1;chore: merge 0.1 into main;Rihoj
+fail;release/v0.1.0;chore(release): 0.1.0;app[bot]
 fail;main;fix: something;Rihoj
 fail;feat/Open_Window;feat: open a window;Rihoj
 fail;feat/open-;feat: open a window;Rihoj
@@ -72,15 +64,17 @@ fail;feat/open-window;M5: open a window;Rihoj
 fail;feat/open-window;feat:open a window;Rihoj
 fail;feat/open-window;feat: ;Rihoj
 fail;feat/open-window;feature: open a window;Rihoj
-pass;feat/open-window;feat: open a window;Rihoj;release/0.1
-pass;dependabot/cargo/libc-0.2.200;Bump libc from 0.2.199 to 0.2.200;dependabot[bot];release/0.1
-pass;hotfix/release-workflow;ci: fix the release workflow;Rihoj;main
-pass;release/v0.1.0;chore(release): 0.1.0;app[bot];main
-fail;hotfix/Release_Workflow;ci: fix the release workflow;Rihoj;main
-fail;claude/project-thread-5ofyuz;fix: something;Rihoj;main
-fail;feat/open-window;feat: open a window;Rihoj;main
-fail;release/0.1;chore(release): 0.1.0;Rihoj;main
-fail;dependabot/cargo/libc-0.2.200;Bump libc from 0.2.199 to 0.2.200;dependabot[bot];main
+pass;feat/open-window;feat: open a window;Rihoj;main
+pass;fix/open-window;fix: open a window;Rihoj;release/0.1
+pass;dependabot/cargo/libc-0.2.200;Bump libc from 0.2.199 to 0.2.200;dependabot[bot];main
+pass;merge-up/0.1;chore: merge 0.1 into main;app[bot];main
+pass;merge-up/0.1;chore: merge 0.1 into release/0.2;app[bot];release/0.2
+fail;merge-up/0.1;Merge 0.1;app[bot];main
+fail;merge-up/0.1;chore: merge 0.1 into main;app[bot]
+fail;merge-up/0.1;chore: merge 0.1 into main;app[bot];feat/other
+fail;merge-up/0.1.0;chore: merge 0.1 into main;app[bot];main
+fail;release/0.1;chore: merge 0.1 into main;Rihoj;main
+fail;feat/Open_Window;feat: open a window;Rihoj;main
 CASES
     [ $failed -eq 0 ] && echo "naming: self-test passed"
     return $failed

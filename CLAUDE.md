@@ -67,21 +67,25 @@ cargo clippy --workspace -- -D warnings
 
 ## Working on an issue
 
-- Branch from the open `release/X.Y` branch and open the pull request against it.
-- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
-- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`. Until the release app exists, do not open one unless Rihoj also allows a one-time merge of `main` into the release branch.
-- Before pushing, run `scripts/check.sh`, and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
-- Pull request titles follow Conventional Commits and branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
+- `main` is the next version and always takes work. Everything on it when a release branch is cut ships, so merge only finished changes, or keep them switched off.
+- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` and targets that instead.
+- Before pushing, run `scripts/check.sh` (with `--base origin/release/X.Y` for a fix that goes there), and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
+- Pull request titles follow Conventional Commits, because the title decides the version and becomes the release note. Branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
 - Turn on auto-merge when the pull request opens. From a cloud session:
   `gh api -X PUT repos/AbyssinianSystems/bathyal/pulls/N/ccr/auto_merge -f merge_method=squash`
-- Leave auto-merge off on a draft pull request.
-- Never force-push.
-- A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
-- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Only a merge up (`merge-up/X.Y`) uses `merge_method=merge`.
+- Leave auto-merge off on a draft, and on any pull request Rihoj has to read.
+- Open a change to a release workflow (`release.yml`, `merge-up.yml`), a release script (`scripts/release/`, `scripts/package.sh`) or a new decision record as a draft and wait for Rihoj.
+- Never force-push. Never rebase `main` or a release branch.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
+- A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.
+- After the merge, check CI on that branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- After a fix on `release/X.Y`, follow the pull request that merges it up into `main` until it has merged.
 - Do not stack pull requests.
-- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
+- Put "Closes #N" in the pull request text, or "Part of #N" if it doesn't finish the issue.
 - CI runs on Linux only, and Windows results come from committed captures. Do not add macOS or Windows jobs.
-- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word. The workflow does not exist yet, and until it does there are no releases.
+- Never use `pull_request_target`.
+- Only Rihoj starts the release workflow. Never run it, cut a release branch, tag or create a release without their word. How it works: `docs/releasing.md`.
 
 ## Rules
 
