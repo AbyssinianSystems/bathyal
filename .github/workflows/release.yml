@@ -285,10 +285,10 @@ jobs:
           gh release edit "$TAG" --draft=false --latest
           echo "Published: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
 
-  # Kept after a failure, because re-running the failed jobs needs the commit.
+  # Not after a failure, in a dry run either: re-running the failed jobs needs
+  # the commit.
   cleanup:
-    needs: [cut, publish]
-    if: always() && needs.cut.outputs.sha != '' && (needs.publish.result == 'success' || inputs.mode == 'dry-run')
+    needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
