@@ -88,7 +88,7 @@ cargo clippy --workspace -- -D warnings
 - **One test suite, two backends.** Tests must not depend on Linux details, so they pass unchanged on Bathyal's own kernel later.
 - **Stay in scope.** Implement only what the current milestone's test programs call. Stub everything else with a logged `STATUS_NOT_IMPLEMENTED`.
 - **Ask before widening scope** or changing any decision in this file.
-- **Record decisions.** Architecture decisions are ADRs in `docs/adr/` (rules in its README). A decision made in an issue gets its ADR in the PR that implements it. Product-level decisions are BDRs in AbyssinianSystems/AbyssinianSystems; Bathyal has no cross-system contract in AbyssinianSystems/Contracts.
+- **Record decisions.** A decision that would be expensive to undo gets an ADR in `docs/adr/` (rules in its README, threshold in ADR-024), in the PR that implements it. Otherwise say in the PR that nothing new was settled. Product-level decisions are BDRs in AbyssinianSystems/AbyssinianSystems; Bathyal has no cross-system contract in AbyssinianSystems/Contracts.
 - **Commits:** small, one concern each.
 
 ## Known hard problems

@@ -61,6 +61,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | File | Origin |
 | --- | --- |
 | `.github/workflows/ci.yml` | Original |
+| `.github/workflows/naming.yml` | Original |
 | `rust-toolchain.toml` | Original |
 | `.gitignore` | Original |
 | `CLAUDE.md` | Original |
@@ -107,6 +108,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `scripts/build-tests.sh` | Original |
 | `scripts/diff-run.sh` | Original |
 | `scripts/test-inputs.sh` | Original |
+| `scripts/check.sh` | Original |
+| `scripts/check-naming.sh` | Original |
 | `tests/expected/hello.exitcode` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello.meta` | Written with the capture of tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello.stdout` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
@@ -313,6 +316,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `docs/adr/ADR-018-gpl3-compatible-sources-and-checked-provenance.md` | Original |
 | `docs/adr/ADR-022-waits-queue-on-their-objects.md` | Original |
 | `docs/adr/ADR-023-wayland-display-wire-protocol.md` | Original |
+| `docs/adr/ADR-024-record-decisions-that-are-expensive-to-undo.md` | Original |
 | `LICENSES/AdditionRef-Bathyal-guest-exception.txt` | Original (a GPL-3.0 section 7 additional permission written for Bathyal) |
 | `guest/user32/Cargo.toml` | Original |
 | `guest/user32/src/lib.rs` | Original |

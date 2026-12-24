@@ -1,9 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: ci
 
+# Pull requests, and pushes to the branches they merge into. The release
+# workflow's own release/vX.Y.Z branches do not match.
 on:
   push:
+    branches: [main, "release/[0-9]*"]
   pull_request:
+
+# A newer push replaces a pull request's run. Runs on main and release branches
+# never cancel each other, so every merged commit gets a result.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read-only token: CI never writes to the repository.
 permissions:
