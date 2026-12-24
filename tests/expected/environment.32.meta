@@ -1,0 +1,4 @@
+hash: a2aaf0a4e963a319a2b1a86c36705632a41ef26b701399aa3efd4a7842955205
+flags: -O2 -Wall -Wextra -Werror
+gcc: i686-w64-mingw32-gcc (GCC) 13-win32
+windows: Microsoft Windows [Version 10.0.26300.10251]

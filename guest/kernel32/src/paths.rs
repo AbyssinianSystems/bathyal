@@ -252,23 +252,36 @@ pub unsafe extern "system" fn GetFullPathNameW(name: *const u16, length: u32, bu
     full.len() as u32
 }
 
-/// Windows looks at TMP, TEMP and USERPROFILE; Bathyal has no environment yet, so
-/// temporary files go in the root of drive C:.
+/// The first of TMP, TEMP and USERPROFILE that is set, as documented, with a trailing
+/// backslash; else the root of the current drive.
 ///
 /// # Safety
 /// `buffer` must be writable for `length` units.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn GetTempPathW(length: u32, buffer: *mut u16) -> u32 {
-    let root = &current_directory()[..3];
-    if root.len() + 1 > length as usize {
-        return root.len() as u32 + 1;
+    let named = ["TMP", "TEMP", "USERPROFILE"].into_iter().find_map(|name| {
+        let mut wide = [0u16; 11];
+        for (unit, byte) in wide.iter_mut().zip(name.bytes()) {
+            *unit = u16::from(byte);
+        }
+        crate::environment::variable(&wide[..name.len()]).filter(|value| !value.is_empty())
+    });
+    let Some(full) = full_path(named.unwrap_or(&current_directory()[..3])) else { return 0 };
+    let path = full.as_slice();
+    let backslash = path.last() != Some(&BACKSLASH);
+    let total = path.len() + usize::from(backslash);
+    if total + 1 > length as usize {
+        return total as u32 + 1;
     }
     // SAFETY: caller contract; room checked above.
     unsafe {
-        ptr::copy_nonoverlapping(root.as_ptr(), buffer, root.len());
-        *buffer.add(root.len()) = 0;
+        ptr::copy_nonoverlapping(path.as_ptr(), buffer, path.len());
+        if backslash {
+            *buffer.add(path.len()) = BACKSLASH;
+        }
+        *buffer.add(total) = 0;
     }
-    root.len() as u32
+    total as u32
 }
 
 /// Without the trailing backslash, unless it is a drive's root. When the buffer is

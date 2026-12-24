@@ -35,6 +35,7 @@ mod mem;
 mem_private!();
 
 mod console;
+mod environment;
 mod files;
 mod heap;
 mod locale;

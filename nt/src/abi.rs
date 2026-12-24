@@ -214,6 +214,16 @@ pub struct StartBlock {
 /// (offset 0x38), a UNICODE_STRING over two slots. Its handle at 0x48 is unused.
 pub const PARAMS_CURRENT_DIRECTORY_SLOT: usize = 5;
 
+/// Process parameters with the field that follows windows-sys' declaration, whose
+/// position (offset 0x80 on x64, 0x48 on x86) follows from that struct's size.
+/// Bathyal's own components are all that relies on it.
+#[repr(C)]
+pub struct ProcessParameters<P> {
+    pub documented: P,
+    /// `NAME=VALUE` strings in UTF-16, each NUL-terminated, then one more NUL.
+    pub environment: *mut u16,
+}
+
 /// The drive whose root is the host working directory, until the C: drive prefix
 /// (M7) gives each drive a directory of its own. It is the initial current directory.
 pub const DRIVE_ROOT: &str = "C:\\";
@@ -240,6 +250,8 @@ pub struct ProcessInfo {
     pub image_path: [u64; 2],
     pub command_line: [u64; 2],
     pub current_directory: [u64; 2],
+    /// The environment block: a pointer to it, below 4 GB (see `ProcessParameters`).
+    pub environment: u64,
     /// The 64-bit system call stub the ntdll far-calls through CS 0x33, below 4 GB
     /// (nt/src/wow64_stub.rs).
     pub syscall_stub: u64,

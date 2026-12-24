@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
 //! What a C runtime asks about the process as it starts: startup information, the
-//! command line, the environment and the executable's path.
+//! command line and the executable's path. The environment is in environment.rs.
 //!
-//! Original, from the Win32 documentation. Bathyal passes no environment to the
-//! program yet, so its environment block is empty, which Windows allows too.
+//! Original, from the Win32 documentation.
 
-use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MOD_NOT_FOUND, ERROR_SUCCESS, HMODULE, UNICODE_STRING};
 use windows_sys::Win32::System::Threading::{RTL_USER_PROCESS_PARAMETERS, STARTUPINFOW};
 
@@ -82,25 +79,6 @@ pub extern "system" fn GetCommandLineA() -> *const u8 {
             first
         }
     }
-}
-
-/// A new block the caller frees with FreeEnvironmentStringsW. Empty: two NULs.
-#[unsafe(no_mangle)]
-pub extern "system" fn GetEnvironmentStringsW() -> *mut u16 {
-    let block = HeapAlloc(GetProcessHeap(), 0, 4).cast::<u16>();
-    if !block.is_null() {
-        // SAFETY: a new block of two units.
-        unsafe { ptr::write_bytes(block, 0, 2) };
-    }
-    block
-}
-
-/// # Safety
-/// `block` must come from GetEnvironmentStringsW.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn FreeEnvironmentStringsW(block: *const u16) -> BOOL {
-    // SAFETY: caller contract.
-    unsafe { HeapFree(GetProcessHeap(), 0, block.cast::<c_void>().cast_mut()) }
 }
 
 /// The executable's path. Bathyal knows only its file name, so the path is in the

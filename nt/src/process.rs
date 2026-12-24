@@ -114,9 +114,21 @@ fn command_line(exe_name: &str, arguments: &[String]) -> Result<Vec<u16>, StartE
     if line.len() > MAX_COMMAND_LINE { Err(StartError::CommandLineTooLong) } else { Ok(line) }
 }
 
-/// Load `exe` and run it on the current thread with `arguments`. Returns only on
-/// failure, before any guest code has run.
-pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[String], exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
+/// The environment block for `NAME=VALUE` strings, in their order.
+fn environment_block(environment: &[String]) -> Vec<u16> {
+    let mut block: Vec<u16> = environment.iter().flat_map(|v| v.encode_utf16().chain([0])).collect();
+    // An empty block is two NULs, as Windows makes it.
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// Load `exe` and run it on the current thread with `arguments` and the
+/// `environment`, `NAME=VALUE` strings sorted by name. Returns only on failure, before
+/// any guest code has run.
+pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[String], environment: &[String], exe: &[u8], source: &dyn ImageSource) -> Result<Infallible, StartError> {
     let command_line = command_line(exe_name, arguments)?;
     let mut loader = Loader::new(platform, source);
     // The executable decides the process's machine, and so which ntdll loads.
@@ -153,11 +165,12 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[Str
     // executable's file name, which also starts the command line, and the current directory is the root of drive C:, the host working directory.
     let image_path: alloc::vec::Vec<u16> = exe_name.encode_utf16().collect();
     let current_directory: alloc::vec::Vec<u16> = abi::DRIVE_ROOT.encode_utf16().collect();
-    let params_size = size_of::<RTL_USER_PROCESS_PARAMETERS>();
-    let strings_size = 2 * (image_path.len() + command_line.len() + current_directory.len() + 3);
+    let environment = environment_block(environment);
+    let params_size = size_of::<abi::ProcessParameters<RTL_USER_PROCESS_PARAMETERS>>();
+    let strings_size = 2 * (image_path.len() + command_line.len() + current_directory.len() + 3 + environment.len());
     let params = map(&mut vm, params_size + strings_size)?.cast::<RTL_USER_PROCESS_PARAMETERS>();
-    // SAFETY: fresh zeroed mapping with room for the struct and both strings, each
-    // followed by a NUL (already zero).
+    // SAFETY: fresh zeroed mapping with room for the struct, the strings, each followed
+    // by a NUL (already zero), and the environment.
     unsafe {
         for (i, h) in std_handles.iter().enumerate() {
             (*params).Reserved2[abi::PARAMS_STD_HANDLE_SLOT + i] = *h as *mut _;
@@ -175,6 +188,9 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[Str
         core::ptr::copy_nonoverlapping(current_directory.as_ptr(), cursor, current_directory.len());
         let length = (2 * current_directory.len()) as u16;
         dos_path.write(UNICODE_STRING { Length: length, MaximumLength: length + 2, Buffer: cursor });
+        cursor = cursor.add(current_directory.len() + 1);
+        core::ptr::copy_nonoverlapping(environment.as_ptr(), cursor, environment.len());
+        (*params.cast::<abi::ProcessParameters<RTL_USER_PROCESS_PARAMETERS>>()).environment = cursor;
     }
 
     let peb = map(&mut vm, size_of::<PEB>())?.cast::<PEB>();
@@ -220,6 +236,7 @@ pub fn start<P: Platform>(platform: &'static P, exe_name: &str, arguments: &[Str
             info.image_path = string(&(*params).ImagePathName);
             info.command_line = string(&(*params).CommandLine);
             info.current_directory = string(&*(&raw const (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>());
+            info.environment = (*params.cast::<abi::ProcessParameters<RTL_USER_PROCESS_PARAMETERS>>()).environment as u64;
         }
         let stubs = crate::wow64_stub::map(platform, WOW64_LIMIT).map_err(|e| {
             platform.log(format_args!("cannot map the WoW64 system call stub: {e}"));
@@ -271,6 +288,13 @@ mod tests {
     fn line(name: &str, arguments: &[&str]) -> String {
         let arguments: Vec<String> = arguments.iter().map(|&a| a.into()).collect();
         String::from_utf16(&command_line(name, &arguments).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_environment_block_ends_in_an_extra_nul() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(environment_block(&["A=1".into(), "B=".into()]), wide("A=1\0B=\0\0"));
+        assert_eq!(environment_block(&[]), [0, 0]);
     }
 
     #[test]
