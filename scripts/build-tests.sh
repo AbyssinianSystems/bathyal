@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Build every tests/programs/*.c with MinGW-w64 twice: build/tests/NAME.exe for
-# x86_64 and build/tests/NAME.32.exe for i686.
+# x86_64 and build/tests/NAME.32.exe for i686. With arguments, build only those
+# tests: scripts/build-tests.sh hello files
 # Per-test compiler flags come from a "// bathyal-cflags: ..." line in the source,
 # relative to the repository root; for i686, "-e entry" becomes "-e _entry",
 # because 32-bit symbols carry a leading underscore. A "// bathyal-setup: SCRIPT"
@@ -51,7 +52,17 @@ build() {
     echo "built build/tests/$2.exe"
 }
 
-for src in "$root"/tests/programs/*.c; do
+sources=("$root"/tests/programs/*.c)
+if [ $# -gt 0 ]; then
+    sources=()
+    for arg in "$@"; do
+        src="$root/tests/programs/$arg.c"
+        [ -f "$src" ] || { echo "no such test: tests/programs/$arg.c" >&2; exit 2; }
+        sources+=("$src")
+    done
+fi
+
+for src in "${sources[@]}"; do
     name=$(basename "$src" .c)
     setup=$(sed -n 's|^// bathyal-setup:[[:space:]]*||p' "$src" | head -n1)
     if [ -n "$setup" ]; then

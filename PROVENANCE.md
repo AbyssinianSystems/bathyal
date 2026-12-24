@@ -108,6 +108,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `scripts/build-tests.sh` | Original |
 | `scripts/diff-run.sh` | Original |
 | `scripts/test-inputs.sh` | Original |
+| `scripts/check.sh` | Original |
 | `scripts/check-naming.sh` | Original |
 | `tests/expected/hello.exitcode` | Captured on Windows 11 from tests/programs/hello.c (scripts/diff-run.sh --capture) |
 | `tests/expected/hello.meta` | Written with the capture of tests/programs/hello.c (scripts/diff-run.sh --capture) |
