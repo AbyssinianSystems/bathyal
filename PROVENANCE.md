@@ -364,6 +364,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `scripts/check-licensing.sh` | Original |
 | `deny.toml` | Original |
 | `scripts/check-guest-links.sh` | Original |
+| `scripts/check-relocatable.sh` | Original |
 | `scripts/link-with-map.sh` | Original |
 | `THIRD-PARTY.md` | Original |
 | `scripts/check-third-party.sh` | Original |

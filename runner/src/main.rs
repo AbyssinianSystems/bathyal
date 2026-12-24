@@ -9,10 +9,11 @@
 //! Linux keeps. `--exit-code-file` also writes the full 32-bit code to FILE in decimal.
 //!
 //! Bathyal's own DLLs (ntdll.dll, kernel32.dll, ...) are read from `--guest-dir`, else
-//! `$BATHYAL_GUEST_DIR`, else the guest workspace's release build directory for the
-//! program's machine (x86_64 for a 64-bit program, i686 for a 32-bit one), found
-//! from where this binary is: `target/<profile>/bathyal` beside `guest/target`. A
-//! guest directory every user can write to is refused: its DLLs run in every program.
+//! `$BATHYAL_GUEST_DIR`, else a directory for the program's machine (x86_64 for a
+//! 64-bit program, i686 for a 32-bit one) found from where this binary is:
+//! `guest/<target>` beside it, so the two can move together, else the build tree's
+//! `guest/target/<target>/release`. A guest directory every user can write to is
+//! refused: its DLLs run in every program.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,16 +33,29 @@ impl nt::ImageSource for GuestDir {
     }
 }
 
-/// The guest build directory for `exe`'s machine, beside this binary's build tree.
-fn default_guest_dir(exe: &[u8]) -> Result<PathBuf, String> {
+/// The directory of guest DLLs for `exe`'s machine, for the bathyal binary at `me`.
+fn default_guest_dir(me: &Path, exe: &[u8]) -> Result<PathBuf, String> {
     let target = match nt::machine(exe) {
         Ok(nt::Machine::I386) => "i686-pc-windows-gnu",
         _ => "x86_64-pc-windows-gnu",
     };
-    let me = std::env::current_exe().map_err(|e| format!("cannot find the bathyal binary: {e}"))?;
+    let beside = me.parent().ok_or("cannot find the directory of the bathyal binary")?.join("guest").join(target);
+    if beside.is_dir() {
+        return Ok(beside);
+    }
     // target/<profile>/bathyal -> the workspace root.
-    let root = me.parent().and_then(Path::parent).and_then(Path::parent).ok_or("cannot find the workspace from the bathyal binary")?;
-    Ok(root.join("guest/target").join(target).join("release"))
+    let build = me.ancestors().nth(3).map(|root| root.join("guest/target").join(target).join("release"));
+    if let Some(build) = build.filter(|dir| dir.is_dir()) {
+        return Ok(build);
+    }
+    Err(format!("cannot find Bathyal's DLLs: no directory {}. Keep guest/ beside the bathyal binary, or pass --guest-dir", beside.display()))
+}
+
+/// [`default_guest_dir`] for this binary, wherever it is now. Symbolic links to it are
+/// followed, so a link on PATH works.
+fn find_guest_dir(exe: &[u8]) -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| format!("cannot find the bathyal binary: {e}"))?;
+    default_guest_dir(&me, exe)
 }
 
 /// Refuse a guest directory, or an ancestor up to the root, that every user can
@@ -66,7 +80,7 @@ const USAGE: &str = "usage: bathyal [--guest-dir DIR] [--exit-code-file FILE] [-
 const HELP: &str = "
 Run a Windows program. Arguments after it are passed to it.
 
-  --guest-dir DIR        read Bathyal's DLLs from DIR
+  --guest-dir DIR        read Bathyal's DLLs from DIR, not from guest/ beside bathyal
   --exit-code-file FILE  write the program's full 32-bit exit code to FILE
   --env NAME=VALUE       set an environment variable; Linux's own are not passed on
   --help                 print this help
@@ -167,7 +181,7 @@ fn main() -> ExitCode {
         }
     };
     let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let guest_dir = match guest_dir.map_or_else(|| default_guest_dir(&exe), Ok) {
+    let guest_dir = match guest_dir.map_or_else(|| find_guest_dir(&exe), Ok) {
         Ok(dir) => dir,
         Err(e) => {
             eprintln!("bathyal: {}", escape_controls(&e));
@@ -210,5 +224,45 @@ mod tests {
     fn settings_replace_defaults_whatever_their_case_and_sort_by_name() {
         let got = environment(&[set("temp", "C:\\t"), set("b", "1"), set("A", "x=y"), set("B", "2")]);
         assert_eq!(got, ["A=x=y", "B=2", "PATH=C:\\Windows\\System32;C:\\Windows", "SystemRoot=C:\\Windows", "temp=C:\\t"]);
+    }
+
+    /// An empty directory of this test's own, removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("bathyal-runner-{name}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn dir(&self, path: &str) -> PathBuf {
+            let dir = self.0.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn dlls_beside_the_binary_come_before_the_build_tree() {
+        let t = TempDir::new("beside");
+        let me = t.dir("target/debug").join("bathyal");
+        let build = t.dir("guest/target/x86_64-pc-windows-gnu/release");
+        assert_eq!(default_guest_dir(&me, b""), Ok(build));
+        let beside = t.dir("target/debug/guest/x86_64-pc-windows-gnu");
+        assert_eq!(default_guest_dir(&me, b""), Ok(beside));
+    }
+
+    #[test]
+    fn missing_dlls_are_reported_with_where_they_belong() {
+        let t = TempDir::new("missing");
+        let e = default_guest_dir(&t.0.join("bathyal"), b"").unwrap_err();
+        assert!(e.contains(&t.0.join("guest/x86_64-pc-windows-gnu").display().to_string()), "{e}");
     }
 }
