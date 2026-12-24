@@ -64,6 +64,7 @@ cargo clippy --workspace -- -D warnings
 ## Working on an issue
 
 - Branch from the open `release/X.Y` branch and open the pull request against it.
+- Use a new branch for every pull request. Never reuse a branch name after its squash merge.
 - Only a fix to a file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand (`toolchain-age.yml`). Use a `hotfix/` branch, open it as a draft, wait for Rihoj, and use `merge_method=merge`.
 - Before pushing, run `scripts/check.sh`, and name the tests your change is about: `scripts/check.sh files sync`. Do not repeat the full suite locally.
 - Pull request titles follow Conventional Commits and branch names follow Conventional Branch, with `claude/` also allowed. `scripts/check-naming.sh` checks both in CI.
@@ -76,7 +77,7 @@ cargo clippy --workspace -- -D warnings
 - Do not stack pull requests.
 - Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
 - CI runs on Linux only, and Windows results come from committed captures. Do not add macOS or Windows jobs.
-- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word.
+- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word. The workflow does not exist yet, and until it does there are no releases.
 
 ## Rules
 
