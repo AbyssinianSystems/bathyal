@@ -75,7 +75,7 @@ cargo clippy --workspace -- -D warnings
   `gh api -X PUT repos/AbyssinianSystems/bathyal/pulls/N/ccr/auto_merge -f merge_method=squash`
 - Only a merge up (`merge-up/X.Y`) uses `merge_method=merge`.
 - Leave auto-merge off on a draft, and on any pull request Rihoj has to read.
-- Open a change to a release workflow (`release.yml`, `merge-up.yml`), a release script (`scripts/release/`, `scripts/package.sh`) or a new decision record as a draft and wait for Rihoj.
+- Open a change to a release workflow (`release.yml`, `merge-up.yml`), what they use (`.github/release.json`, `scripts/setup-build.sh`, `scripts/package.sh`, `scripts/check-archive.sh`) or a new decision record as a draft and wait for Rihoj.
 - Never force-push. Never rebase `main` or a release branch.
 - Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
 - A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.

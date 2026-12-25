@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Unpack a release archive as a user would and compare every test with Windows
-# output, using only the binary and the guest DLLs from the archive.
+# Compare every test with Windows output, using only the binary and the guest DLLs
+# from a release archive, unpacked as a user would.
 #
-#   scripts/check-archive.sh ARCHIVE.tar.gz [VERSION]
+#   scripts/check-archive.sh ARCHIVE.tar.gz [VERSION [FOLDER]]
 #
-# With VERSION, the binary also has to report that version. Needs the test
-# programs from scripts/build-tests.sh.
+# With VERSION, the binary also has to report that version. With FOLDER, the archive
+# is already unpacked there, as the release workflow does. Builds the test programs
+# first.
 set -euo pipefail
 
 archive=$(realpath "$1")
 version=${2:-}
+folder=${3:+$(realpath "$3")}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -19,8 +21,11 @@ trap 'rm -rf "$work"' EXIT
 unset BATHYAL_GUEST_DIR
 
 (cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
-tar -C "$work" -xzf "$archive"
-BATHYAL_BIN="$work/$(basename "$archive" .tar.gz)/bathyal"
+if [ -z "$folder" ]; then
+    folder=$work
+    tar -C "$folder" -xzf "$archive"
+fi
+BATHYAL_BIN="$folder/$(basename "$archive" .tar.gz)/bathyal"
 export BATHYAL_BIN
 
 says=$("$BATHYAL_BIN" --version)
@@ -30,6 +35,7 @@ if [ -n "$version" ] && [ "${says##* }" != "$version" ]; then
     exit 1
 fi
 
+scripts/build-tests.sh
 status=0
 for src in tests/programs/*.c; do
     name=$(basename "$src" .c)
