@@ -18,14 +18,16 @@ const DAY: i64 = 86_400;
 pub fn host_zone(tz: Option<&str>, year: i32) -> Option<TimeZone> {
     let Some(tz) = tz else {
         // Without the file the zone is UTC, as for glibc.
-        return if Path::new("/etc/localtime").exists() { from_file(Path::new("/etc/localtime"), year) } else { Some(TimeZone::default()) };
+        // A link to nowhere is a mistake to report.
+        let file = Path::new("/etc/localtime");
+        return if file.symlink_metadata().is_ok() { from_file(file, year) } else { Some(TimeZone::default()) };
     };
     let name = tz.strip_prefix(':').unwrap_or(tz);
     if name.is_empty() {
         return Some(TimeZone::default());
     }
     // An absolute name replaces the directory.
-    from_file(&Path::new(ZONE_FILES).join(name), year).or_else(|| parse(tz, year))
+    from_file(&Path::new(ZONE_FILES).join(name), year).or_else(|| parse(name, year))
 }
 
 fn from_file(path: &Path, year: i32) -> Option<TimeZone> {
@@ -162,6 +164,16 @@ fn parse(text: &str, year: i32) -> Option<TimeZone> {
         // What glibc assumes without a rule.
         p.0 = ",M3.2.0,M11.1.0";
     }
+    // RFC 9636's way to write daylight time all year: it ends as it starts again.
+    let all_year = ["0/0", "J1/0"].iter().any(|start| {
+        p.0.strip_prefix(',').and_then(|rule| rule.strip_prefix(start)?.strip_prefix(",J365/")).is_some_and(|end| {
+            let mut end = Parser(end);
+            end.time() == Some(24 * 3600 + (bias - other_bias) * 60) && end.0.is_empty()
+        })
+    });
+    if all_year {
+        return Some(TimeZone { name: other, bias: other_bias, daylight: None });
+    }
     let (starts, ends) = (p.change(year)?, p.change(year)?);
     if !p.0.is_empty() {
         return None;
@@ -209,6 +221,13 @@ mod tests {
     }
 
     #[test]
+    fn daylight_time_all_year_has_no_changes() {
+        for (text, name, bias) in [("EST5EDT,0/0,J365/25", "EDT", 240), ("XXX3EDT4,0/0,J365/23", "EDT", 240), ("EST5EDT,J1/0,J365/25", "EDT", 240)] {
+            assert_eq!(parse(text, 2026), Some(TimeZone { name: name.into(), bias, daylight: None }), "{text}");
+        }
+    }
+
+    #[test]
     fn changes_outside_their_day_move_to_the_day_they_fall_on() {
         // Friday after the fourth Thursday of March at 2:00: March 27, 2026, the last
         // Friday, and March 24, 2028, the fourth.
@@ -249,6 +268,7 @@ mod tests {
     fn tz_comes_first_and_utc_is_the_empty_zone() {
         assert_eq!(host_zone(Some(""), 2026), Some(TimeZone::default()));
         assert_eq!(host_zone(Some("ABC-3"), 2026).map(|z| z.bias), Some(-180));
+        assert_eq!(host_zone(Some(":MST7"), 2026).map(|z| z.bias), Some(420));
         assert_eq!(host_zone(Some("No/Such_Zone"), 2026), None);
     }
 }
