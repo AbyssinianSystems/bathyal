@@ -45,3 +45,30 @@ RtlUnwindEx from plain code again
   middle handler: code 0xc0000027, flags 0x2, target is guarded 1
   guarded handler: code 0xc0000027, flags 0x22, target is guarded 1
   resumed: rax 0x55, rbx 0x6b6b, rsp 1
+RtlUnwindEx from the top-level filter
+  middle handler: code 0xe0000010, flags 0x80, target is guarded 0
+  guarded handler: code 0xe0000010, flags 0x80, target is guarded 0
+  top-level filter
+  middle handler: code 0xe0000010, flags 0x2, target is guarded 1
+  guarded handler: code 0xe0000010, flags 0x22, target is guarded 1
+  resumed: rax 0x44, rbx 0x6b6b, rsp 1
+a vectored handler restores registers itself
+  left
+RtlUnwindEx from plain code after that
+  middle handler: code 0xc0000027, flags 0x2, target is guarded 1
+  guarded handler: code 0xc0000027, flags 0x22, target is guarded 1
+  resumed: rax 0x55, rbx 0x6b6b, rsp 1
+a vectored handler restores registers itself
+  left
+RtlUnwindEx from an exception handler after that
+  middle handler: code 0xe0000010, flags 0x80, target is guarded 0
+  guarded handler: code 0xe0000010, flags 0x80, target is guarded 0
+  middle handler: code 0xe0000010, flags 0x2, target is guarded 1
+  guarded handler: code 0xe0000010, flags 0x22, target is guarded 1
+  resumed: rax 0x77, rbx 0x6b6b, rsp 1
+a vectored handler restores registers itself
+  left
+RtlUnwindEx from plain code on a reused stack
+  middle handler: code 0xc0000027, flags 0x2, target is guarded 1
+  guarded handler: code 0xc0000027, flags 0x22, target is guarded 1
+  resumed: rax 0x55, rbx 0x6b6b, rsp 1
