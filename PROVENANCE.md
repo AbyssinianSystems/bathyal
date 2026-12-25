@@ -61,6 +61,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
 | `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
+| Which time zones `SystemTimeToTzSpecificLocalTime` refuses, and changes given as dates | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/timezone.c |
 | Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
 | Console modes and which are refused, typed lines and the end of input through `ReadConsoleW` and `ReadFile`, errors for the wrong kind of handle, `CONIN$` and `CONOUT$` | nt/src/syscalls.rs, nt/src/files.rs, guest/kernel32/src/console.rs | Observed on Windows 11 via tests/programs/console.c |
 | `GetEnvironmentVariableW` results and errors, a too small buffer becoming empty, the order of the block, `GetTempPathW` following TMP | guest/kernel32/src/environment.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/environment.c |
@@ -522,3 +523,12 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `runner/tests/find_times.c` | Original |
 | `runner/tests/find_times.rs` | Original |
 | `docs/adr/ADR-025-guest-programs-use-the-host-time-zone.md` | Original |
+| `tests/expected/sqlite_official_time.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
+| `tests/expected/sqlite_official_time.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
+| `tests/expected/sqlite_official_time.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
+| `tests/expected/timezone.exitcode` | Captured on Windows 11 from tests/programs/timezone.c |
+| `tests/expected/timezone.meta` | Written with the capture of tests/programs/timezone.c |
+| `tests/expected/timezone.stdout` | Captured on Windows 11 from tests/programs/timezone.c |
+| `tests/expected/timezone.32.exitcode` | Captured on Windows 11 from tests/programs/timezone.c built for i686 |
+| `tests/expected/timezone.32.meta` | Written with the capture of tests/programs/timezone.c built for i686 |
+| `tests/expected/timezone.32.stdout` | Captured on Windows 11 from tests/programs/timezone.c built for i686 |
