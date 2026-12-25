@@ -61,6 +61,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
 | `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
 | `FindFirstFileExW` listings and errors: 2 (no match), 3 (a missing directory or an empty name), 87 (a trailing separator), 267 (inside a file) | guest/kernel32/src/files.rs | Observed on Windows 11 via tests/programs/find_ex.c |
+| What the read-only attribute refuses and the errors it gives, and `SetFileTime` leaving null and zero times alone and needing `FILE_WRITE_ATTRIBUTES` | nt/src/files.rs, guest/kernel32/src/files.rs | Microsoft documentation (`SetFileAttributesW`, `SetFileTime`, `FILE_BASIC_INFORMATION`), Observed on Windows 11 via tests/programs/file_attributes.c |
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
 | Which time zones `SystemTimeToTzSpecificLocalTime` refuses, and changes given as dates | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/timezone.c |
 | Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
@@ -451,6 +452,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/file_info.32.exitcode` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
 | `tests/expected/file_info.32.meta` | Written with the capture of tests/programs/file_info.c built for i686 |
 | `tests/expected/file_info.32.stdout` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/programs/file_attributes.c` | Original |
+| `tests/expected/file_attributes.exitcode` | Captured on Windows 11 from tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.meta` | Written with the capture of tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.stdout` | Captured on Windows 11 from tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.exitcode` | Captured on Windows 11 from tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.meta` | Written with the capture of tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.stdout` | Captured on Windows 11 from tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/programs/filetime.c` | Original |
 | `tests/expected/filetime.exitcode` | Captured on Windows 11 from tests/programs/filetime.c |
 | `tests/expected/filetime.meta` | Written with the capture of tests/programs/filetime.c |
@@ -500,37 +508,29 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/heap_locks.32.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
-| `.github/workflows/release.yml` | Adapted from `.github/workflows/semantic-release.yml`; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there); keeping the commit after a failed dry run from `0f1561ca8a08b7a4dc3b1a1c069784b392185cf9bbbd42cda43347ca2898a1bb` (pull request 811), relicensed by Rihoj for Bathyal |
-| `.github/workflows/merge-up.yml` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
+| `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |
 | `docs/releasing.md` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
+| `.github/release.json` | Original |
+| `scripts/setup-build.sh` | Original |
 | `scripts/package.sh` | Original |
 | `scripts/check-archive.sh` | Original |
-| `scripts/release/check-ci.mjs` | Original |
-| `scripts/release/check-ci.test.mjs` | Original |
-| `scripts/release/check-gate.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/cut-steps.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/cut-steps.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/cut.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/merge-up.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/merge-up.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/notes.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/package-lock.json` | Generated by npm from `scripts/release/package.json` |
-| `scripts/release/package.json` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/review.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/review.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/set-version.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/set-version.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
-| `scripts/release/workflows.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there); keeping the commit after a failed dry run from `0f1561ca8a08b7a4dc3b1a1c069784b392185cf9bbbd42cda43347ca2898a1bb` (pull request 811), relicensed by Rihoj for Bathyal |
 | `tests/programs/timezone.c` | Original |
 | `tests/programs/sqlite_official_time.c` | Original |
 | `tests/programs/sqlite_official_time.stdin` | Original |
+| `tests/programs/sqlite_official_write.c` | Original |
+| `tests/programs/sqlite_official_write.stdin` | Original |
+| `tests/expected/sqlite_official_write.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_write.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_write.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `runner/tests/host_zone.c` | Original |
 | `runner/tests/host_zone.rs` | Original |
 | `runner/tests/common/mod.rs` | Original |
 | `runner/tests/find_times.c` | Original |
 | `runner/tests/find_times.rs` | Original |
 | `docs/adr/ADR-025-guest-programs-use-the-host-time-zone.md` | Original |
+| `docs/adr/ADR-026-read-only-on-the-host.md` | Original |
 | `tests/expected/sqlite_official_time.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_time.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_time.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
