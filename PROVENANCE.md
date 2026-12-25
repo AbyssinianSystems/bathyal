@@ -60,6 +60,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `GetModuleFileNameW` cutting a path that does not fit, `GetConsoleMode` and `SetConsoleMode` on a pipe (error 6), missing modules (error 126) | guest/kernel32/src/startup.rs, guest/kernel32/src/system.rs | Observed on Windows 11 via tests/programs/startup.c |
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
 | `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
+| `FindFirstFileExW` listings and errors: 2 (no match), 3 (a missing directory or an empty name), 87 (a trailing separator), 267 (inside a file) | guest/kernel32/src/files.rs | Observed on Windows 11 via tests/programs/find_ex.c |
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
 | Which time zones `SystemTimeToTzSpecificLocalTime` refuses, and changes given as dates | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/timezone.c |
 | Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
@@ -539,3 +540,15 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/timezone.32.exitcode` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/timezone.32.meta` | Written with the capture of tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/timezone.32.stdout` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/programs/find_ex.c` | Original |
+| `tests/expected/find_ex.exitcode` | Captured on Windows 11 from tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.meta` | Written with the capture of tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.stdout` | Captured on Windows 11 from tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.exitcode` | Captured on Windows 11 from tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.meta` | Written with the capture of tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.stdout` | Captured on Windows 11 from tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/programs/sqlite_official_fsdir.c` | Original |
+| `tests/programs/sqlite_official_fsdir.stdin` | Original |
+| `tests/expected/sqlite_official_fsdir.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_fsdir.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_fsdir.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |

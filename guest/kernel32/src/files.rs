@@ -2,7 +2,7 @@
 //! Files and directories, on top of ntdll's NT file calls.
 //!
 //! Original, from the Win32 documentation of each function and behavior observed on
-//! Windows (tests/programs/files.c). Names pass to ntdll as given, relative to the
+//! Windows (tests/programs/files.c, find_ex.c). Names pass to ntdll as given, relative to the
 //! current directory; Windows would first make them full NT paths. Find handles are
 //! directory handles. Share modes are not enforced.
 
@@ -36,7 +36,7 @@ use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolum
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
+    FindExInfoStandard, FindExSearchNameMatch, GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
@@ -498,6 +498,18 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
 pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE {
     // SAFETY: caller contract.
     let Some(units) = (unsafe { units(pattern) }) else { return INVALID_HANDLE_VALUE };
+    // Observed on Windows: no name at all, and a directory with no name after it.
+    match units.last() {
+        None => {
+            set_last_error(ERROR_PATH_NOT_FOUND);
+            return INVALID_HANDLE_VALUE;
+        }
+        Some(&c) if c == u16::from(b'\\') || c == u16::from(b'/') => {
+            set_last_error(ERROR_INVALID_PARAMETER);
+            return INVALID_HANDLE_VALUE;
+        }
+        Some(_) => {}
+    }
     let split = units.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'));
     // The directory part, NUL-terminated, and the name pattern after it.
     let mut dir = [0u16; 1024];
@@ -538,6 +550,21 @@ pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN
             INVALID_HANDLE_VALUE
         }
     }
+}
+
+/// Lists as FindFirstFileW does; any other level, search, filter or flag is a stub.
+///
+/// # Safety
+/// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable for a
+/// WIN32_FIND_DATAW.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn FindFirstFileExW(pattern: *const u16, level: i32, data: *mut c_void, search: i32, filter: *const c_void, flags: u32) -> HANDLE {
+    if level != FindExInfoStandard || search != FindExSearchNameMatch || !filter.is_null() || flags != 0 {
+        not_implemented("kernel32.FindFirstFileExW other than a standard search by name");
+        return INVALID_HANDLE_VALUE;
+    }
+    // SAFETY: caller contract.
+    unsafe { FindFirstFileW(pattern, data.cast()) }
 }
 
 /// # Safety
