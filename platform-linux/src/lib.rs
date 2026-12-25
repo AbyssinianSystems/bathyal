@@ -1082,8 +1082,8 @@ impl Platform for LinuxPlatform {
             let tz = std::env::var_os("TZ").map(|tz| tz.to_string_lossy().into_owned());
             // Close enough to pick the year whose rule is written down.
             let year = 1970 + (self.realtime_ns() / 1_000_000_000 / 31_556_952) as i32;
-            time_zone::host_zone(tz.as_deref(), year).unwrap_or_else(|| {
-                self.log(format_args!("cannot read the time zone {}; using UTC", tz.as_deref().unwrap_or("/etc/localtime")));
+            time_zone::host_zone(tz.as_deref(), time_zone::LOCALTIME.as_ref(), year).unwrap_or_else(|| {
+                self.log(format_args!("cannot read the time zone {}; using UTC", tz.as_deref().unwrap_or(time_zone::LOCALTIME)));
                 TimeZone::default()
             })
         };

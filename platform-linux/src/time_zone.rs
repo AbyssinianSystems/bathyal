@@ -10,17 +10,18 @@ use std::path::Path;
 
 use platform::{TimeZone, ZoneChange, ZoneDaylight};
 
+/// The zone file of the whole system.
+pub const LOCALTIME: &str = "/etc/localtime";
 const ZONE_FILES: &str = "/usr/share/zoneinfo";
 const DAY: i64 = 86_400;
 
-/// The zone `tz` (the value of `TZ`) or `/etc/localtime` gives, with changes that hold
-/// for `year`. `None` if it cannot be read or understood.
-pub fn host_zone(tz: Option<&str>, year: i32) -> Option<TimeZone> {
+/// The zone `tz` (the value of `TZ`) or `localtime` (`LOCALTIME`) gives, with changes
+/// that hold for `year`. `None` if it cannot be read or understood.
+pub fn host_zone(tz: Option<&str>, localtime: &Path, year: i32) -> Option<TimeZone> {
     let Some(tz) = tz else {
         // Without the file the zone is UTC, as for glibc.
         // A link to nowhere is a mistake to report.
-        let file = Path::new("/etc/localtime");
-        return if file.symlink_metadata().is_ok() { from_file(file, year) } else { Some(TimeZone::default()) };
+        return if localtime.symlink_metadata().is_ok() { from_file(localtime, year) } else { Some(TimeZone::default()) };
     };
     let name = tz.strip_prefix(':').unwrap_or(tz);
     if name.is_empty() {
@@ -266,9 +267,24 @@ mod tests {
 
     #[test]
     fn tz_comes_first_and_utc_is_the_empty_zone() {
-        assert_eq!(host_zone(Some(""), 2026), Some(TimeZone::default()));
-        assert_eq!(host_zone(Some("ABC-3"), 2026).map(|z| z.bias), Some(-180));
-        assert_eq!(host_zone(Some(":MST7"), 2026).map(|z| z.bias), Some(420));
-        assert_eq!(host_zone(Some("No/Such_Zone"), 2026), None);
+        assert_eq!(host_zone(Some(""), Path::new(LOCALTIME), 2026), Some(TimeZone::default()));
+        assert_eq!(host_zone(Some("ABC-3"), Path::new(LOCALTIME), 2026).map(|z| z.bias), Some(-180));
+        assert_eq!(host_zone(Some(":MST7"), Path::new(LOCALTIME), 2026).map(|z| z.bias), Some(420));
+        assert_eq!(host_zone(Some("No/Such_Zone"), Path::new(LOCALTIME), 2026), None);
+    }
+
+    #[test]
+    fn without_tz_the_zone_is_the_systems_file() {
+        let dir = std::env::temp_dir().join(format!("bathyal-zone-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("localtime");
+        let missing = host_zone(None, &file, 2026);
+        std::os::unix::fs::symlink(dir.join("zone"), &file).unwrap();
+        let dangling = host_zone(None, &file, 2026);
+        std::fs::write(dir.join("zone"), b"TZif2\0\0data\nMST7MDT,M3.2.0,M11.1.0\n").unwrap();
+        let linked = host_zone(None, &file, 2026);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((missing, dangling), (Some(TimeZone::default()), None));
+        assert_eq!(linked, parse("MST7MDT", 2026));
     }
 }
