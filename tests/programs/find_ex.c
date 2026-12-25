@@ -43,6 +43,21 @@ static void list(const char *label, const WCHAR *pattern)
     printf("  FindClose: %d\n", FindClose(find));
 }
 
+// A name with nothing to search for. A search that starts is only reported, because
+// what it finds can differ on each side.
+static void nameless(const char *label, const WCHAR *name)
+{
+    WIN32_FIND_DATAW data;
+    for (int ex = 0; ex < 2; ex++) {
+        SetLastError(0);
+        HANDLE find = ex ? FindFirstFileExW(name, FindExInfoStandard, &data, FindExSearchNameMatch, NULL, 0) : FindFirstFileW(name, &data);
+        DWORD error = GetLastError();
+        printf("%s, %s: found %d, error %lu\n", label, ex ? "FindFirstFileExW" : "FindFirstFileW", find != INVALID_HANDLE_VALUE, error);
+        if (find != INVALID_HANDLE_VALUE)
+            FindClose(find);
+    }
+}
+
 static void create(const WCHAR *name, const char *text)
 {
     DWORD n;
@@ -72,8 +87,16 @@ int main(void)
     list("a missing name", L"tree\\missing");
     list("a missing directory", L"missing\\*");
     list("inside a file", L"tree\\b.txt\\*");
-    list("a trailing separator", L"tree\\");
-    list("an empty name", L"");
+
+    nameless("an empty name", L"");
+    nameless("a directory and a separator", L"tree\\");
+    nameless("a directory and a slash", L"tree/");
+    nameless("a directory and two separators", L"tree\\\\");
+    nameless("a missing directory and a separator", L"missing\\");
+    nameless("a directory in a missing one and a separator", L"missing\\sub\\");
+    nameless("a file and a separator", L"tree\\b.txt\\");
+    nameless("the root", L"C:\\");
+    nameless("the root without a drive", L"\\");
 
     // Two searches at once, one inside the other, as fsdir does.
     WIN32_FIND_DATAW outer, inner;
