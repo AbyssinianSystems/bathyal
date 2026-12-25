@@ -523,12 +523,12 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `runner/tests/find_times.c` | Original |
 | `runner/tests/find_times.rs` | Original |
 | `docs/adr/ADR-025-guest-programs-use-the-host-time-zone.md` | Original |
-| `tests/expected/sqlite_official_time.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
-| `tests/expected/sqlite_official_time.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
-| `tests/expected/sqlite_official_time.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin |
-| `tests/expected/timezone.exitcode` | Captured on Windows 11 from tests/programs/timezone.c |
-| `tests/expected/timezone.meta` | Written with the capture of tests/programs/timezone.c |
-| `tests/expected/timezone.stdout` | Captured on Windows 11 from tests/programs/timezone.c |
-| `tests/expected/timezone.32.exitcode` | Captured on Windows 11 from tests/programs/timezone.c built for i686 |
-| `tests/expected/timezone.32.meta` | Written with the capture of tests/programs/timezone.c built for i686 |
-| `tests/expected/timezone.32.stdout` | Captured on Windows 11 from tests/programs/timezone.c built for i686 |
+| `tests/expected/sqlite_official_time.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_time.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_time.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.exitcode` | Captured on Windows 11 from tests/programs/timezone.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.meta` | Written with the capture of tests/programs/timezone.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.stdout` | Captured on Windows 11 from tests/programs/timezone.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.32.exitcode` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.32.meta` | Written with the capture of tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/timezone.32.stdout` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
