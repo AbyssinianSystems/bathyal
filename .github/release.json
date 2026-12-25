@@ -1,0 +1,6 @@
+{
+  "title": "Bathyal",
+  "checks": ["linux"],
+  "cargo": [".", "guest"],
+  "files": ["bathyal-{tag}-x86_64-unknown-linux-gnu.tar.gz"]
+}

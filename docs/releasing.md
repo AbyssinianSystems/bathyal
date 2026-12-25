@@ -1,6 +1,6 @@
 # Releasing
 
-One run of the **release** workflow makes a release. It builds and tests one commit of a release branch, waits for Rihoj's approval, then tags that commit and publishes the file that was tested. Nothing is built twice. Only Rihoj starts it and only Rihoj approves it. Never change versions or push tags by hand.
+One run of the **release** workflow makes a release. It builds and tests one commit of a release branch, waits for Rihoj's approval, then tags that commit and publishes the file that was tested. Nothing is built twice. The steps are shared with the other projects, in [release-workflows](https://github.com/AbyssinianSystems/release-workflows); `release.yml` and `merge-up.yml` here only call them. Only Rihoj starts it and only Rihoj approves it. Never change versions or push tags by hand.
 
 `main` is the next version and is never part of this. It can be ahead, conflicting or red while a release goes out.
 
@@ -18,13 +18,14 @@ Two more modes change nothing that lasts:
 
 | Job | |
 |---|---|
-| `cut` | [semantic-release](https://semantic-release.org/) reads the commits since the last tag: `feat` or a breaking change raises the minor (before 1.0), `fix`, `perf` and `revert` the patch. The version (`Cargo.toml`, `Cargo.lock` and the same two in `guest/`) and `CHANGELOG.md` are committed on top of the branch and pushed as `refs/cut/<run id>`, which is not a branch. Anything written under `Unreleased` goes first in the new section, then one line per pull request and per breaking change. |
-| `build` | Unit tests on that commit, then `scripts/package.sh` and `scripts/check-archive.sh`: the archive is unpacked and every test is compared with Windows output, 64-bit and 32-bit, using only the files that ship. Clippy, licenses and advisories are CI's, on the branch. |
-| `approve` | Waits for the reviewer of the `release` environment. |
-| `publish` | Tags the tested commit and publishes the GitHub release with the archive and its SHA-256 file. |
-| `cleanup` | Deletes `refs/cut/<run id>`. After a failure it stays, because a re-run needs it. |
+| `start` | [semantic-release](https://semantic-release.org/) reads the commits since the last tag: `feat` or a breaking change raises the minor (before 1.0), `fix`, `perf` and `revert` the patch. The version (`Cargo.toml`, `Cargo.lock` and the same two in `guest/`) and `CHANGELOG.md` are committed on top of the branch and pushed as `refs/cut/<run id>`, which is not a branch. Anything written under `Unreleased` goes first in the new section, then one line per pull request and per breaking change. |
+| `build` | `scripts/setup-build.sh`, unit tests on that commit, then `scripts/package.sh` and `scripts/check-archive.sh`: the archive is unpacked and every test is compared with Windows output, 64-bit and 32-bit, using only the files that ship. Clippy, licenses and advisories are CI's, on the branch. A dry run saves the compiled dependencies and a release reads them; Bathyal's own crates are always built again. |
+| `finish` / `ready` | Every job passed, and the files are the ones `.github/release.json` lists. |
+| `finish` / `approve` | Waits for the reviewer of the `release` environment. |
+| `finish` / `publish` | Tags the tested commit and publishes the GitHub release with the archive and its SHA-256 file. |
+| `finish` / `cleanup` | Deletes `refs/cut/<run id>`. After a failure it stays, because a re-run needs it. |
 
-The archive is `bathyal-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`: the `bathyal` binary, `guest/` with the DLLs for 64-bit and 32-bit programs, the README, the changelog and the license texts (`THIRD-PARTY.md`). It needs glibc 2.34 or newer. To build one locally: `scripts/package.sh`, then `scripts/check-archive.sh target/dist/bathyal-dev-x86_64-unknown-linux-gnu.tar.gz`.
+The archive is `bathyal-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`: the `bathyal` binary, `guest/` with the DLLs for 64-bit and 32-bit programs, the README, the changelog and the license texts (`THIRD-PARTY.md`). It needs glibc 2.34 or newer, which `build` checks. To build one locally: `scripts/package.sh`, then `scripts/check-archive.sh target/dist/bathyal-dev-x86_64-unknown-linux-gnu.tar.gz`.
 
 ## Patches
 
@@ -53,7 +54,11 @@ The version comes from the commits, and the workflow stops if it does not belong
 - **The code is broken:** nothing was tagged. Fix it on the release branch and run the workflow again.
 - **`publish` failed:** re-run the failed jobs. Every step can run twice. Tags cannot be moved or deleted.
 
-Major updates of the release tools (`scripts/release/package.json`) are done by hand, followed by a `version-only` run. Nothing is published to npm, so `overrides` there swaps semantic-release's npm plugin for a small package it already uses, which keeps the whole npm CLI out of the job.
+## Updating the shared workflows
+
+`release.yml` and `merge-up.yml` name one full commit of release-workflows, and CI fails if they differ. Dependabot updates both in one pull request. Read what changed there before merging it, then do a `dry-run`.
+
+What is Bathyal's own is in `.github/release.json` (the title, the CI check, the version files and the archive's name; always read from `main`), `scripts/setup-build.sh`, `scripts/package.sh` and `scripts/check-archive.sh` (read from the branch being released).
 
 ## Setup
 
@@ -63,7 +68,7 @@ The tag `v0.0.0` marks where the first release's changes start. Without a tag se
 
 ### Approval
 
-The run stops at once until this is set up, because GitHub creates a missing environment without a reviewer.
+The run stops at once until this is set up exactly so, because GitHub creates a missing environment without a reviewer.
 
 1. Repository settings, Environments, New environment, named `release`.
 2. Tick **Required reviewers** and add Rihoj. Leave **Prevent self-review** off: Rihoj starts the run too, and could not approve it.
