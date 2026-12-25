@@ -1,0 +1,8 @@
+select 'winter', datetime('2024-01-15 12:00:00', 'localtime');
+select 'summer', datetime('2024-07-15 12:00:00', 'localtime');
+select 'before the change', datetime('2024-03-10 08:59:59', 'localtime');
+select 'after the change', datetime('2024-03-10 09:00:00', 'localtime');
+select 'to utc', datetime('2024-01-15 05:00:00', 'utc'), datetime('2024-07-15 06:00:00', 'utc');
+select 'epoch', datetime(0, 'unixepoch', 'localtime');
+select 'write', writefile('note.txt', 'hello');
+select 'file', name, data, abs(mtime - unixepoch('now')) < 90000 from fsdir('note.txt');

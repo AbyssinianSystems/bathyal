@@ -512,3 +512,6 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `scripts/release/set-version.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
 | `scripts/release/set-version.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
 | `scripts/release/workflows.test.mjs` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there); keeping the commit after a failed dry run from `0f1561ca8a08b7a4dc3b1a1c069784b392185cf9bbbd42cda43347ca2898a1bb` (pull request 811), relicensed by Rihoj for Bathyal |
+| `tests/programs/timezone.c` | Original |
+| `tests/programs/sqlite_official_time.c` | Original |
+| `tests/programs/sqlite_official_time.stdin` | Original |
