@@ -77,7 +77,7 @@ pub enum FileTarget<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileInfo {
     pub directory: bool,
-    /// Whether nobody may write to a file. Always false for a directory.
+    /// Nobody may write to a file. On a directory only a mark: its entries can change.
     pub read_only: bool,
     pub size: u64,
     pub times: FileTimes,
@@ -413,13 +413,14 @@ pub trait Platform: Sync {
     fn set_file_size(&self, file: HostFile, size: u64) -> Result<()>;
 
     /// Set the last access and last write times, in nanoseconds since 1970-01-01 UTC.
-    /// `None` leaves a time as it is. Needs no write access to the data.
+    /// `None` leaves a time as it is. Needs no write access to the data. Fails, with
+    /// the times as they were, if the file system cannot hold one.
     fn set_file_times(&self, target: FileTarget<'_>, accessed: Option<i64>, modified: Option<i64>) -> Result<()>;
 
-    /// Make an open file read-only, or writable again. Handles already open keep
-    /// their access. The NT personality refuses writers, so this only has to be kept
-    /// and reported in [`FileInfo::read_only`].
-    fn set_read_only(&self, file: HostFile, read_only: bool) -> Result<()>;
+    /// Make a file or directory read-only, or a file writable again to its owner.
+    /// Handles already open keep their access. The NT personality refuses writers, so
+    /// this only has to be kept and reported in [`FileInfo::read_only`].
+    fn set_read_only(&self, target: FileTarget<'_>, read_only: bool) -> Result<()>;
 
     /// What is at `path`, following symbolic links.
     fn file_info(&self, path: &str) -> Result<FileInfo>;

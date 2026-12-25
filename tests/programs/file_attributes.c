@@ -75,6 +75,12 @@ static void read_only(void)
     try_open("overwrite, asking to read", L"a.txt", GENERIC_READ, CREATE_ALWAYS);
     try_open("open to write attributes", L"a.txt", FILE_WRITE_ATTRIBUTES, OPEN_EXISTING);
     try_open("open to delete", L"a.txt", DELETE, OPEN_EXISTING);
+    DWORD n;
+    HANDLE most = CreateFileW(L"a.txt", MAXIMUM_ALLOWED, SHARE, NULL, OPEN_EXISTING, 0, NULL);
+    result("open for the most allowed", most != INVALID_HANDLE_VALUE);
+    result("write through it", WriteFile(most, "x", 1, &n, NULL));
+    if (most != INVALID_HANDLE_VALUE)
+        CloseHandle(most);
     result("delete", DeleteFileW(L"a.txt"));
     result("replace it", MoveFileExW(L"b.txt", L"a.txt", MOVEFILE_REPLACE_EXISTING));
     result("rename it", MoveFileExW(L"a.txt", L"c.txt", 0));
@@ -86,7 +92,6 @@ static void read_only(void)
 
     // A handle opened before keeps its access.
     HANDLE file = CreateFileW(L"c.txt", GENERIC_WRITE, SHARE, NULL, OPEN_EXISTING, 0, NULL);
-    DWORD n = 0;
     result("set read-only while open", SetFileAttributesW(L"c.txt", FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_READONLY));
     result("write through the open handle", WriteFile(file, "x", 1, &n, NULL));
     CloseHandle(file);
@@ -102,6 +107,37 @@ static void read_only(void)
     CreateDirectoryW(L"dir", NULL);
     result("directory", SetFileAttributesW(L"dir", FILE_ATTRIBUTE_DIRECTORY));
     attributes("directory", L"dir");
+    // Read-only on a directory does not protect what is in it.
+    result("read-only directory", SetFileAttributesW(L"dir", FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+    attributes("read-only directory", L"dir");
+    try_open("create in it", L"dir\\a.txt", GENERIC_WRITE, CREATE_NEW);
+    result("delete in it", DeleteFileW(L"dir\\a.txt"));
+    result("remove it", RemoveDirectoryW(L"dir"));
+    result("clear it", SetFileAttributesW(L"dir", FILE_ATTRIBUTE_NORMAL));
+    attributes("cleared directory", L"dir");
+}
+
+// CreateFileW with the read-only attribute.
+static void create_read_only(void)
+{
+    DWORD n;
+    HANDLE file = CreateFileW(L"n.txt", GENERIC_WRITE, SHARE, NULL, CREATE_NEW, FILE_ATTRIBUTE_READONLY, NULL);
+    result("create read-only", file != INVALID_HANDLE_VALUE);
+    result("write to it", WriteFile(file, "hello", 5, &n, NULL));
+    CloseHandle(file);
+    printf("read-only: %lx\n", GetFileAttributesW(L"n.txt") & FILE_ATTRIBUTE_READONLY);
+    try_open("open to write", L"n.txt", GENERIC_WRITE, OPEN_EXISTING);
+    result("clear", SetFileAttributesW(L"n.txt", FILE_ATTRIBUTE_NORMAL));
+
+    // Only a file created or overwritten takes the attribute.
+    file = CreateFileW(L"n.txt", GENERIC_WRITE, SHARE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_READONLY, NULL);
+    CloseHandle(file);
+    printf("read-only after opening: %lx\n", GetFileAttributesW(L"n.txt") & FILE_ATTRIBUTE_READONLY);
+    file = CreateFileW(L"n.txt", GENERIC_WRITE, SHARE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_READONLY, NULL);
+    CloseHandle(file);
+    printf("read-only after overwriting: %lx\n", GetFileAttributesW(L"n.txt") & FILE_ATTRIBUTE_READONLY);
+    SetFileAttributesW(L"n.txt", FILE_ATTRIBUTE_NORMAL);
+    result("delete", DeleteFileW(L"n.txt"));
 }
 
 static void file_times(void)
@@ -156,6 +192,7 @@ static void file_times(void)
 int main(void)
 {
     read_only();
+    create_read_only();
     file_times();
     return 0;
 }

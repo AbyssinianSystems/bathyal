@@ -110,6 +110,13 @@ impl MockPlatform {
         self.open.borrow()[file.0 as usize].clone().expect("an open file")
     }
 
+    fn target_path(&self, target: FileTarget<'_>) -> String {
+        match target {
+            FileTarget::Open(file) => self.path_of(file),
+            FileTarget::Directory(path) => normalize(path),
+        }
+    }
+
     pub fn add(&self, path: &str, node: Node) {
         self.fs.lock().unwrap().insert(String::from(path), node);
     }
@@ -318,10 +325,7 @@ impl Platform for MockPlatform {
     }
 
     fn set_file_times(&self, target: FileTarget<'_>, accessed: Option<i64>, modified: Option<i64>) -> platform::Result<()> {
-        let path = match target {
-            FileTarget::Open(file) => self.path_of(file),
-            FileTarget::Directory(path) => normalize(path),
-        };
+        let path = self.target_path(target);
         let mut meta = self.meta.lock().unwrap();
         let times = &mut meta.entry(path).or_default().1;
         times.accessed = accessed.unwrap_or(times.accessed);
@@ -329,8 +333,8 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
-    fn set_read_only(&self, file: HostFile, read_only: bool) -> platform::Result<()> {
-        self.meta.lock().unwrap().entry(self.path_of(file)).or_default().0 = read_only;
+    fn set_read_only(&self, target: FileTarget<'_>, read_only: bool) -> platform::Result<()> {
+        self.meta.lock().unwrap().entry(self.target_path(target)).or_default().0 = read_only;
         Ok(())
     }
 
@@ -341,7 +345,7 @@ impl Platform for MockPlatform {
     fn file_info(&self, path: &str) -> platform::Result<FileInfo> {
         let (read_only, times) = self.meta.lock().unwrap().get(&normalize(path)).copied().unwrap_or_default();
         Ok(match self.node(path)? {
-            Node::Dir => FileInfo { directory: true, times, ..FileInfo::default() },
+            Node::Dir => FileInfo { directory: true, read_only, times, ..FileInfo::default() },
             Node::File(data) => FileInfo { directory: false, read_only, size: data.len() as u64, times, ..FileInfo::default() },
         })
     }

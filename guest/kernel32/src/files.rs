@@ -193,7 +193,7 @@ pub unsafe extern "system" fn CreateFileW(
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
-    // SAFETY: valid pointers for the call. Attribute bits pass through and are ignored.
+    // SAFETY: valid pointers for the call. The low 16 bits are the attributes.
     let status = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE, &oa, &mut io, ptr::null(), flags & 0xffff, SHARE_ALL, disposition, options, ptr::null(), 0) };
     if status < 0 {
         // Observed on Windows: an existing file fails CREATE_NEW with ERROR_FILE_EXISTS,
