@@ -1,0 +1,18 @@
+create table t as with recursive c(x) as (select 1 union all select x+1 from c where x<100000) select x, hex(randomblob(50)) y from c;
+select count(*) from (select y from t order by y limit -1 offset 1);
+create index i on t(y);
+select count(*) from t indexed by i where y >= '';
+create table u as select x, printf('%06d', x * 7919 % 100003) || hex(zeroblob(47)) y from t;
+select x, substr(y, 1, 6) from u order by y limit 3 offset 50000;
+select count(*), sum(n) from (select y, count(*) n from u group by y);
+create unique index j on u(y);
+select x from u where y = printf('%06d', 7919) || hex(zeroblob(47));
+create temp table v as select * from u order by y desc;
+select x, substr(y, 1, 6) from v limit 2;
+begin;
+update u set y = y || 'z' where x % 2 = 0;
+rollback;
+select count(*) from u where y like '%z';
+delete from t where x > 1000;
+vacuum;
+pragma integrity_check;

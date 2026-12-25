@@ -1,0 +1,54 @@
+-- a new file, opened as SQLite opens its temporary files
+create: ok
+write: ok
+read: ok
+  "hello"
+while open: exists
+close: ok
+after closing: error 2
+-- an existing file, opened only to read
+open: ok
+read: ok
+  "old"
+close: ok
+after closing: error 2
+-- an open that fails deletes nothing
+create new: error 80
+after failing: exists
+missing: error 2
+-- a read-only file
+open: error 5
+afterwards: exists
+create: error 5
+afterwards: error 2
+-- the other handle closes first
+create: ok
+open again: ok
+close: ok
+after closing the other: exists
+close: ok
+after closing both: error 2
+-- the delete-on-close handle closes first
+open: ok
+open again: ok
+close: ok
+after closing it: error 5
+open a third time: error 5
+read through the other: ok
+  "hello"
+close: ok
+after closing both: error 2
+-- renamed while open, and another file takes the name
+open: ok
+rename: ok
+close: ok
+the new name: error 2
+the other file: exists
+-- deleted while open, and another file takes the name
+create: ok
+delete: ok
+deleted: error 2
+create again: ok
+close: ok
+close: ok
+the other file: exists

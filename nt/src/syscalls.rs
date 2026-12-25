@@ -66,6 +66,8 @@ pub struct Nt<P: Platform + 'static> {
     unlocks: Arc<AtomicU32>,
     /// Byte-range locks held through file objects.
     pub(crate) locks: Vec<crate::files::ByteLock>,
+    /// Files to delete when their last handle closes.
+    pub(crate) delete_on_close: Vec<crate::files::DeleteOnClose>,
     console: Console,
 }
 
@@ -82,6 +84,7 @@ impl<P: Platform> Nt<P> {
             waits: WaitQueues::default(),
             unlocks: Arc::new(AtomicU32::new(0)),
             locks: Vec::new(),
+            delete_on_close: Vec::new(),
             console: Console::default(),
         }
     }
@@ -298,7 +301,7 @@ impl<P: Platform> Nt<P> {
             return STATUS_INVALID_HANDLE;
         };
         if self.threads.is_empty() {
-            self.platform.exit(status);
+            self.exit(status);
         }
         thread.end(self.platform, &mut self.vm, status);
         let id = thread.id;
@@ -320,6 +323,7 @@ impl<P: Platform> Nt<P> {
             Some(Object::File(file)) => {
                 // The last reference: waits never hold files, so no other clone outlives this.
                 self.release_locks(&file);
+                self.delete_closed(&file);
                 if let Some(file) = Arc::into_inner(file) {
                     self.platform.close_file(file.host);
                 }
@@ -328,6 +332,12 @@ impl<P: Platform> Nt<P> {
             Some(_) => STATUS_SUCCESS,
             None => STATUS_INVALID_HANDLE,
         }
+    }
+
+    /// End the process.
+    fn exit(&self, status: u32) -> ! {
+        self.delete_at_exit();
+        self.platform.exit(status)
     }
 
     /// NtQueryInformationThread(ThreadHandle, Class, Information, Length, *ReturnLength):
@@ -349,7 +359,7 @@ impl<P: Platform> Nt<P> {
     /// exception code as the exit code.
     fn unhandled(&self, code: NTSTATUS, address: u64, why: &str) -> ! {
         self.platform.log(format_args!("unhandled exception {:#x} at {address:#x}: {why}", code as u32));
-        self.platform.exit(code as u32)
+        self.exit(code as u32)
     }
 
     /// NtContinue(Context, TestAlert)
@@ -497,7 +507,7 @@ impl<P: Platform> Nt<P> {
     /// NtTerminateProcess(ProcessHandle, ExitStatus)
     fn terminate_process(&mut self, process: u64, status: u32) -> NTSTATUS {
         match process {
-            CURRENT_PROCESS => self.platform.exit(status),
+            CURRENT_PROCESS => self.exit(status),
             // A null handle ends every other thread of the current process. Bathyal
             // leaves them running: ending the process next ends them all.
             0 => STATUS_SUCCESS,

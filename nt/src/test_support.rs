@@ -53,6 +53,8 @@ pub struct MockPlatform {
     pub fs: Mutex<std::collections::BTreeMap<String, Node>>,
     /// Read-only state and times set on a path, if any were.
     pub meta: Mutex<std::collections::BTreeMap<String, (bool, FileTimes)>>,
+    /// File numbers, given to a path when it is first opened.
+    pub ids: Mutex<std::collections::BTreeMap<String, u64>>,
     /// Open files: index is the HostFile number, value its path.
     pub open: Record<Option<String>>,
     /// What standard input will read.
@@ -281,8 +283,10 @@ impl Platform for MockPlatform {
             Err(e) => return Err(e),
         }
         let mut open = self.open.borrow_mut();
+        let file = HostFile(open.len() as u64);
+        self.ids.lock().unwrap().entry(path.clone()).or_insert(file.0 + 1);
         open.push(Some(path));
-        Ok(HostFile(open.len() as u64 - 1))
+        Ok(file)
     }
 
     fn close_file(&self, file: HostFile) {
@@ -344,9 +348,10 @@ impl Platform for MockPlatform {
 
     fn file_info(&self, path: &str) -> platform::Result<FileInfo> {
         let (read_only, times) = self.meta.lock().unwrap().get(&normalize(path)).copied().unwrap_or_default();
+        let id = self.ids.lock().unwrap().get(&normalize(path)).copied().unwrap_or_default();
         Ok(match self.node(path)? {
             Node::Dir => FileInfo { directory: true, read_only, times, ..FileInfo::default() },
-            Node::File(data) => FileInfo { directory: false, read_only, size: data.len() as u64, times, ..FileInfo::default() },
+            Node::File(data) => FileInfo { directory: false, id, read_only, size: data.len() as u64, times, ..FileInfo::default() },
         })
     }
 
@@ -374,6 +379,7 @@ impl Platform for MockPlatform {
         match self.node(&path)? {
             Node::Dir => fail(ErrorKind::IsADirectory),
             Node::File(_) => {
+                self.ids.lock().unwrap().remove(&path);
                 self.fs.lock().unwrap().remove(&path);
                 Ok(())
             }
@@ -398,6 +404,14 @@ impl Platform for MockPlatform {
         self.parent_exists(&to)?;
         if !replace && self.node(&to).is_ok() {
             return fail(ErrorKind::AlreadyExists);
+        }
+        let mut ids = self.ids.lock().unwrap();
+        ids.remove(&to);
+        if let Some(id) = ids.remove(&from) {
+            ids.insert(to.clone(), id);
+        }
+        for open in self.open.borrow_mut().iter_mut().flatten().filter(|p| **p == from) {
+            open.clone_from(&to);
         }
         let mut fs = self.fs.lock().unwrap();
         fs.remove(&from);
