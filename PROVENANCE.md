@@ -104,6 +104,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `platform-linux/src/lib.rs` | Original |
 | `platform-linux/src/wayland.rs` | Original, written from the Wayland protocol specifications (see the references table) |
 | `platform-linux/src/clock.rs` | Original |
+| `platform-linux/src/time_zone.rs` | Original, from RFC 9636 and POSIX |
 | `guest/ntdll/src/clock.rs` | Original |
 | `docs/adr/ADR-021-guest-clock-function.md` | Original |
 | `tests/programs/clock.c` | Original |
