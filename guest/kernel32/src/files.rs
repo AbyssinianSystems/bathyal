@@ -20,7 +20,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
+    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_END_OF_FILE,
     STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, TRUE, UNICODE_STRING,
 };
@@ -514,21 +514,24 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
 /// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE {
+    const COLON: u16 = b':' as u16;
     // SAFETY: caller contract.
     let Some(units) = (unsafe { units(pattern) }) else { return INVALID_HANDLE_VALUE };
-    // Observed on Windows: no name at all, and a directory with no name after it.
-    match units.last() {
-        None => {
-            set_last_error(ERROR_PATH_NOT_FOUND);
-            return INVALID_HANDLE_VALUE;
-        }
-        Some(&c) if c == u16::from(b'\\') || c == u16::from(b'/') => {
-            set_last_error(ERROR_INVALID_PARAMETER);
-            return INVALID_HANDLE_VALUE;
-        }
-        Some(_) => {}
+    // Observed on Windows: a name with nothing to search for fails before anything is
+    // opened, so a missing directory is not reported as one.
+    let separator = |c: u16| c == u16::from(b'\\') || c == u16::from(b'/');
+    let refused = match *units {
+        [] => Some(ERROR_PATH_NOT_FOUND),
+        // The root of a drive, named or not.
+        [c] | [_, COLON, c] if separator(c) => Some(ERROR_FILE_NOT_FOUND),
+        [.., c] if separator(c) => Some(ERROR_INVALID_PARAMETER),
+        _ => None,
+    };
+    if let Some(error) = refused {
+        set_last_error(error);
+        return INVALID_HANDLE_VALUE;
     }
-    let split = units.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'));
+    let split = units.iter().rposition(|&c| separator(c));
     // The directory part, NUL-terminated, and the name pattern after it.
     let mut dir = [0u16; 1024];
     let (dir_len, rest) = match split {
