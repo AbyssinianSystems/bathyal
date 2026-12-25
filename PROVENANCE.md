@@ -490,6 +490,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/environment.32.exitcode` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
 | `tests/expected/environment.32.meta` | Written with the capture of tests/programs/environment.c built for i686 |
 | `tests/expected/environment.32.stdout` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
+| `tests/programs/heap_locks.c` | Original |
+| `tests/expected/heap_locks.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.meta` | Written with the capture of tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.32.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
+| `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
+| `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `9d762b7ed6b3a2795b496714263facc11749ff0b` (GPL-3.0-or-later) |
 | `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `9d762b7ed6b3a2795b496714263facc11749ff0b` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |
