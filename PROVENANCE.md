@@ -525,3 +525,6 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/timezone.32.exitcode` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/timezone.32.meta` | Written with the capture of tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/timezone.32.stdout` | Captured on Windows 11 from tests/programs/timezone.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/programs/delete_on_close.c` | Original |
+| `tests/programs/sqlite_official_sort.c` | Original |
+| `tests/programs/sqlite_official_sort.stdin` | Original |
