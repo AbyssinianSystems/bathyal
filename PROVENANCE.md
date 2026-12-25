@@ -510,7 +510,19 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/programs/kernel32_misc.c` | Original |
+| `tests/expected/kernel32_misc.exitcode` | Captured on Windows 11 from tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.stdout` | Captured on Windows 11 from tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.meta` | Written with the capture of tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.32.exitcode` | Captured on Windows 11 from tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
+| `tests/expected/kernel32_misc.32.stdout` | Captured on Windows 11 from tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
+| `tests/expected/kernel32_misc.32.meta` | Written with the capture of tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
 | `tests/programs/unwind.c` | Original |
+| `tests/expected/unwind.exitcode` | Captured on Windows 11 from tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.stdout` | Captured on Windows 11 from tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.meta` | Written with the capture of tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.32.exitcode` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
+| `tests/expected/unwind.32.stdout` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
+| `tests/expected/unwind.32.meta` | Written with the capture of tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
 | `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |
