@@ -6,7 +6,6 @@ mod common;
 
 use std::fs::{File, FileTimes};
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
@@ -19,14 +18,13 @@ fn a_listing_has_each_files_times() {
         let times = FileTimes::new().set_modified(modified).set_accessed(modified + Duration::from_secs(1));
         File::create(dir.join(name)).unwrap().set_times(times).unwrap();
     }
-    for gcc in [common::GCC, "i686-w64-mingw32-gcc"] {
-        let exe = common::build("find_times", gcc);
-        let (stdout, _) = common::run(Command::new(env!("CARGO_BIN_EXE_bathyal")).arg(exe).current_dir(&dir));
+    for (bits, kind) in [(64, common::X64), (32, common::X86)] {
+        let (stdout, _) = common::run(common::program("find_times", &kind)().current_dir(&dir));
         assert_eq!(
             stdout,
             "a 126444736000000000 126444736010000000, created 1, same 1 1 1\n\
              b 131444736000000000 131444736010000000, created 1, same 1 1 1\n",
-            "{gcc}"
+            "{bits}-bit"
         );
     }
 }

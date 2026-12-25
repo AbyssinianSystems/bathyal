@@ -5,12 +5,10 @@
 
 mod common;
 
-use std::process::Command;
-
 #[test]
 fn a_program_sees_the_hosts_zone_and_its_daylight_time() {
-    let exe = common::build("host_zone", common::GCC);
-    let run = |tz: &str| common::run(Command::new(env!("CARGO_BIN_EXE_bathyal")).arg(&exe).env("TZ", tz));
+    let program = common::program("host_zone", &common::X64);
+    let run = |tz: &str| common::run(program().env("TZ", tz));
 
     for (tz, want) in [
         ("America/Denver", "1 420 -60\n05:00\n06:00\n"),
