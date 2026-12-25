@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MOD_NOT_FO
 use windows_sys::Win32::System::Threading::{RTL_USER_PROCESS_PARAMETERS, STARTUPINFOW};
 
 use crate::heap::{GetProcessHeap, HeapAlloc, HeapFree};
-use crate::paths::full_path;
+use crate::paths::full_path_from_start;
 use crate::system::image_base;
 use crate::text::ansi_byte;
 use crate::{not_implemented, set_last_error, teb};
@@ -93,7 +93,7 @@ pub unsafe extern "system" fn GetModuleFileNameW(module: HMODULE, buffer: *mut u
         set_last_error(ERROR_MOD_NOT_FOUND);
         return 0;
     }
-    let Some(path) = full_path(text(&parameters().ImagePathName)) else { return 0 };
+    let Some(path) = full_path_from_start(text(&parameters().ImagePathName)) else { return 0 };
     let path = path.as_slice();
     if size == 0 {
         set_last_error(ERROR_INSUFFICIENT_BUFFER);

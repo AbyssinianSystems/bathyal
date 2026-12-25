@@ -1,0 +1,31 @@
+.print directories
+select writefile('sub', null, 16877), writefile('sub/inner', null, 16877), writefile('top.txt', 'top');
+.cd sub
+select writefile('here.txt', 'in sub'), readfile('here.txt'), readfile('top.txt') is null, readfile('../top.txt');
+.cd inner
+select readfile('../here.txt'), readfile('../../top.txt');
+.cd ../..
+select readfile('here.txt') is null, readfile('sub/here.txt'), readfile('top.txt');
+.cd missing
+select 'after a missing directory', readfile('top.txt');
+.cd top.txt
+select 'after a file', readfile('top.txt');
+.cd sub
+.open t.db
+create table t(x);
+insert into t values (1), (2);
+.cd ..
+select 'the open database stays', sum(x) from t;
+.open sub/t.db
+select 'by its path from here', sum(x) from t;
+.print failed opens
+attach 'nodir/x.db' as e;
+select 'still open', count(*) from t;
+.print timer
+.output times.txt
+.timer on
+select count(*) from t;
+.timer off
+select 'untimed';
+.output
+select replace(readfile('times.txt'), char(13), '') glob '2' || char(10) || 'Run Time: real [0-9]*.[0-9]* user [0-9]*.[0-9]* sys [0-9]*.[0-9]*' || char(10) || 'untimed' || char(10);

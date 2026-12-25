@@ -65,6 +65,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x0022 | `NtLockFile` | Byte-range locks; without FailImmediately it waits for an unlock or close; see Files |
 | 0x0023 | `NtUnlockFile` | |
 | 0x0024 | `NtQueryVolumeInformationFile` | `FileFsDeviceInformation` (what `GetFileType` needs) and `FileFsVolumeInformation` (only the serial number, made from the host's device number) |
+| 0x0025 | `NtQueryInformationProcess` | `ProcessTimes` of the current process only (`GetProcessTimes`, see Clocks) |
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
@@ -115,6 +116,10 @@ kernel32's clock functions make no system call (ADR-021). The start block carrie
 
 Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not Windows' clock tick; nothing is mapped at `KUSER_SHARED_DATA`'s address.
 
+### Process times
+
+`GetProcessTimes` reports when the process started and the processor time its threads have used (`Platform::cpu_times`, `getrusage` on Linux), for the current process only (`tests/programs/process_times.c`). Limits: the times include what Bathyal itself uses to load the program and answer its system calls, mostly as user time.
+
 ### Time zone
 
 A program gets the host's time zone (`Platform::time_zone`, ADR-025). On Linux that is `TZ` if set, else `/etc/localtime`, read once per process: `TZ=Europe/Berlin bathyal program.exe` picks another. The `TZ` variable itself does not reach the program (ADR-013); `--env TZ=...` sets the one its C runtime reads. A zone that cannot be read is logged and counts as UTC. `platform-linux/src/time_zone.rs` takes the rule at the end of the zone's file, the one in force from now on, because Windows' `TIME_ZONE_INFORMATION` holds one rule and applies it to every year. A rule Windows cannot write exactly, such as the Friday after the fourth Thursday, is right for the current year.
@@ -137,7 +142,9 @@ Limits: a file opened with delete-on-close stays if Ctrl+C, a closed terminal or
 
 ## Drive C:
 
-Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names, device names and `SetCurrentDirectoryW` are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
+Until M7 brings a real C: prefix, the host working directory stands in for the root of drive C:, and the process starts with `C:\` as its current directory (in the process parameters, where kernel32 reads it). kernel32 turns every Win32 name into a full path, following Microsoft's documentation of path normalization, and then into an NT name, `\??\C:\...`. nt accepts only names on C:; `..` stops at the root. `GetTempPathW` returns `C:\`. Other drives, UNC names and device names are not implemented. A component that starts with `:` (SQLite's `:memory:` name, made full) is rejected as an invalid name, as on Windows.
+
+`SetCurrentDirectoryW` checks that the directory exists and changes the path in the process parameters (`tests/programs/current_directory.c`). The host's working directory never moves, so drive C: stays where it is. Limits: Windows keeps the current directory open, so it cannot be removed or renamed there; Bathyal does not. A `\\?\` path is a logged stub.
 
 On Linux every path resolves inside the working directory with `openat2(RESOLVE_IN_ROOT)` (ADR-019): a symbolic link whose target is absolute or climbs past the root stays on drive C:, as if the directory were `/`.
 
@@ -157,7 +164,11 @@ Limits ([#12](https://github.com/AbyssinianSystems/bathyal/issues/12)): a descri
 
 ### Programs with their own C runtime
 
-The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `tests/programs/sqlite_official_time.c` shows local time and file times (see Time zone). `tests/programs/sqlite_official_write.c` writes files with a mode and a time. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them date formats, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
+The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `tests/programs/sqlite_official_time.c` shows local time and file times (see Time zone). `tests/programs/sqlite_official_write.c` writes files with a mode and a time. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `tests/programs/sqlite_official_shell.c` uses `.cd` and `.timer`, and `tests/programs/sqlite_official_missing.c` opens a database that does not exist. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them date formats, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
+
+`LoadLibraryA` finds only `kernel32.dll` itself, and `GetProcAddress` only the functions it exports, by name, which is how SQLite's `.timer` finds `GetProcessTimes` (`tests/programs/process_times.c`). `FormatMessageW` answers only the call SQLite makes: a system error's text in a buffer it allocates (`tests/programs/format_message.c`). The texts (`guest/kernel32/src/messages.rs`) are Bathyal's own wording, not Windows', so a program that prints one shows a different sentence; an error without a text is logged and fails with `ERROR_MR_MID_NOT_FOUND`.
+
+Limits of `sqlite3.exe` in 0.1, each a logged stub: loading extensions with `.load` or `load_extension()` (`LoadLibraryW`); sending output to or reading from another program, as in `.once |more` (`CreatePipe`); and WAL journals and `PRAGMA mmap_size` (`CreateFileMappingW`).
 
 ## Windows (M5)
 

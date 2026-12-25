@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
-//! Path names: GetFullPathNameW, and full paths turned into the NT names ntdll takes.
+//! Path names: GetFullPathNameW, the current directory, and full paths turned into the NT names ntdll takes.
 //!
 //! Original. Normalization follows Microsoft's documentation of Windows path formats
 //! ("File path formats on Windows systems"): separators are `\` or `/` and runs of
@@ -7,16 +7,18 @@
 //! root, and unless the path ends in a separator, trailing periods and spaces leave
 //! its last segment. `\\?\` paths are taken as they are. The current directory is
 //! `RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath`, always a full path ending
-//! in `\`. UNC and device paths are not implemented.
+//! in `\`; SetCurrentDirectoryW changes it there, and nt never learns of it. UNC and device paths are not implemented.
 
 use core::ffi::c_void;
 use core::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, ERROR_NOT_ENOUGH_MEMORY, HANDLE, UNICODE_STRING};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, ERROR_NOT_ENOUGH_MEMORY, FALSE, HANDLE, MAX_PATH, TRUE, UNICODE_STRING};
+use windows_sys::Win32::System::Threading::SRWLOCK;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_NO_ROOT_DIR};
 
 use crate::heap::GetProcessHeap;
-use crate::{abi, not_implemented, set_last_error, teb};
+use crate::{abi, not_implemented, set_last_error, teb, AcquireSRWLockExclusive, ReleaseSRWLockExclusive};
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
 #[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
@@ -78,14 +80,34 @@ impl Drop for Wide {
     }
 }
 
-/// The current directory, a full path ending in `\`.
-fn current_directory() -> &'static [u16] {
-    // SAFETY: the process parameters live for the process; nt fills DosPath.
+/// The longest current directory, its last `\` included, as documented.
+const MAX_DIRECTORY: usize = MAX_PATH as usize - 1;
+
+/// Held while the current directory is read or changed.
+static mut DIRECTORY_LOCK: SRWLOCK = SRWLOCK { Ptr: ptr::null_mut() };
+/// What DosPath points at once SetCurrentDirectoryW has changed it.
+static mut DIRECTORY: [u16; MAX_DIRECTORY + 1] = [0; MAX_DIRECTORY + 1];
+
+/// Run `f` with the current directory's string, which no other thread uses meanwhile.
+fn with_directory<R>(f: impl FnOnce(&mut UNICODE_STRING) -> R) -> R {
+    // SAFETY: the process parameters live for the process and nt fills DosPath. The
+    // lock makes this the only reference to it; no `f` here takes the lock again.
     unsafe {
         let params = (*(*teb()).ProcessEnvironmentBlock).ProcessParameters;
-        let dos = &*(&raw const (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>();
-        core::slice::from_raw_parts(dos.Buffer, usize::from(dos.Length) / 2)
+        AcquireSRWLockExclusive(&raw mut DIRECTORY_LOCK);
+        let result = f(&mut *(&raw mut (*params).Reserved2[abi::PARAMS_CURRENT_DIRECTORY_SLOT]).cast::<UNICODE_STRING>());
+        ReleaseSRWLockExclusive(&raw mut DIRECTORY_LOCK);
+        result
     }
+}
+
+/// A copy of the current directory, a full path ending in `\`. None (error set)
+/// without memory for it.
+fn current_directory() -> Option<Wide> {
+    let mut copy = Wide::with_capacity(MAX_DIRECTORY)?;
+    // SAFETY: DosPath describes initialized units.
+    with_directory(|dos| copy.push(unsafe { core::slice::from_raw_parts(dos.Buffer, usize::from(dos.Length) / 2) }));
+    Some(copy)
 }
 
 /// A NUL-terminated string's units, without the NUL, or None (error set) if too long.
@@ -108,6 +130,21 @@ pub unsafe fn units<'a>(name: *const u16) -> Option<&'a [u16]> {
 
 /// `name` as a full path, normalized. None with the last error set on failure.
 pub fn full_path(name: &[u16]) -> Option<Wide> {
+    full_path_from(current_directory()?.as_slice(), name)
+}
+
+/// `name` as a full path from the directory the process started in, wherever the
+/// current one is now.
+pub fn full_path_from_start(name: &[u16]) -> Option<Wide> {
+    let mut root = [0; abi::DRIVE_ROOT.len()];
+    for (unit, byte) in root.iter_mut().zip(abi::DRIVE_ROOT.bytes()) {
+        *unit = u16::from(byte);
+    }
+    full_path_from(&root, name)
+}
+
+/// `name` as a full path from `cwd`, a full path ending in `\`.
+fn full_path_from(cwd: &[u16], name: &[u16]) -> Option<Wide> {
     if name.starts_with(&[BACKSLASH, BACKSLASH, u16::from(b'?'), BACKSLASH]) {
         let mut out = Wide::with_capacity(name.len())?;
         out.push(name);
@@ -121,7 +158,6 @@ pub fn full_path(name: &[u16]) -> Option<Wide> {
         set_last_error(ERROR_INVALID_NAME);
         return None;
     }
-    let cwd = current_directory();
     let drive_letter = |c: u16| c < 0x80 && (c as u8).is_ascii_alphabetic();
     // The base it is relative to (a full path ending in `\`) and the rest.
     let root_buf = [name[0], u16::from(b':'), BACKSLASH];
@@ -266,7 +302,8 @@ pub unsafe extern "system" fn GetTempPathW(length: u32, buffer: *mut u16) -> u32
         }
         crate::environment::variable(&wide[..name.len()]).filter(|value| !value.is_empty())
     });
-    let Some(full) = full_path(named.unwrap_or(&current_directory()[..3])) else { return 0 };
+    let Some(cwd) = current_directory() else { return 0 };
+    let Some(full) = full_path(named.unwrap_or(&cwd.as_slice()[..3])) else { return 0 };
     let path = full.as_slice();
     let backslash = path.last() != Some(&BACKSLASH);
     let total = path.len() + usize::from(backslash);
@@ -291,7 +328,8 @@ pub unsafe extern "system" fn GetTempPathW(length: u32, buffer: *mut u16) -> u32
 /// `buffer` must be writable for `length` units.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn GetCurrentDirectoryW(length: u32, buffer: *mut u16) -> u32 {
-    let mut directory = current_directory();
+    let Some(cwd) = current_directory() else { return 0 };
+    let mut directory = cwd.as_slice();
     if directory.len() > 3 {
         directory = &directory[..directory.len() - 1];
     }
@@ -306,10 +344,45 @@ pub unsafe extern "system" fn GetCurrentDirectoryW(length: u32, buffer: *mut u16
     directory.len() as u32
 }
 
+/// The directory must exist. It is kept as a path, not held open as on Windows, so it
+/// can be renamed or removed while it is current.
+///
+/// # Safety
+/// `name` must be a NUL-terminated UTF-16 string.
 #[unsafe(no_mangle)]
-pub extern "system" fn SetCurrentDirectoryW(_name: *const u16) -> windows_sys::core::BOOL {
-    not_implemented("kernel32.SetCurrentDirectoryW");
-    windows_sys::Win32::Foundation::FALSE
+pub unsafe extern "system" fn SetCurrentDirectoryW(name: *const u16) -> BOOL {
+    // SAFETY: caller contract.
+    let Some(name) = (unsafe { units(name) }) else { return FALSE };
+    let Some(full) = full_path(name) else { return FALSE };
+    let path = full.as_slice();
+    if path.starts_with(&[BACKSLASH, BACKSLASH]) {
+        not_implemented("kernel32.SetCurrentDirectoryW with a \\\\?\\ path");
+        return FALSE;
+    }
+    let backslash = path.last() != Some(&BACKSLASH);
+    let length = path.len() + usize::from(backslash);
+    if length > MAX_DIRECTORY {
+        set_last_error(ERROR_FILENAME_EXCED_RANGE);
+        return FALSE;
+    }
+    let Some(nt) = nt_name_of(path) else { return FALSE };
+    if !crate::files::is_directory(&nt) {
+        return FALSE;
+    }
+    with_directory(|dos| {
+        // SAFETY: with_directory gives this thread DIRECTORY too; `length` units and a
+        // NUL fit, checked above. `path` is a block of its own.
+        unsafe {
+            let buffer = (&raw mut DIRECTORY).cast::<u16>();
+            ptr::copy_nonoverlapping(path.as_ptr(), buffer, path.len());
+            if backslash {
+                *buffer.add(path.len()) = BACKSLASH;
+            }
+            *buffer.add(length) = 0;
+            *dos = UNICODE_STRING { Length: (2 * length) as u16, MaximumLength: (2 * (MAX_DIRECTORY + 1)) as u16, Buffer: buffer };
+        }
+    });
+    TRUE
 }
 
 /// Drive C: is fixed; no other drive exists.
@@ -318,7 +391,8 @@ pub extern "system" fn SetCurrentDirectoryW(_name: *const u16) -> windows_sys::c
 /// `root` must be null or a NUL-terminated UTF-16 string.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn GetDriveTypeW(root: *const u16) -> u32 {
-    let cwd = current_directory();
+    let Some(cwd) = current_directory() else { return DRIVE_NO_ROOT_DIR };
+    let cwd = cwd.as_slice();
     // SAFETY: caller contract.
     let name = if root.is_null() { &cwd[..3] } else { unsafe { units(root) }.unwrap_or(&[]) };
     let is_c = matches!(name, [d, c] | [d, c, _] if *c == u16::from(b':') && (*d as u8).eq_ignore_ascii_case(&(cwd[0] as u8)))

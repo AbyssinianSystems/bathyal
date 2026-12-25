@@ -27,7 +27,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, DELETE, FILE_BEGIN, FILE_CURRENT, FILE_END, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
     INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, TRUNCATE_EXISTING, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
@@ -41,7 +41,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
 
-use crate::paths::{console_name, nt_name, units, MAX_NAME};
+use crate::paths::{console_name, nt_name, units, Wide, MAX_NAME};
 use crate::{not_implemented, set_last_error, succeeded};
 
 #[cfg_attr(target_arch = "x86", link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated"))]
@@ -122,6 +122,20 @@ fn attributes(name: &UNICODE_STRING) -> OBJECT_ATTRIBUTES {
     oa
 }
 
+/// Whether the NT name `nt` leads to a directory; if not, the last error says why.
+pub fn is_directory(nt: &Wide) -> bool {
+    match open_nt(nt, FILE_TRAVERSE, FILE_DIRECTORY_FILE) {
+        Ok(handle) => {
+            close(handle);
+            true
+        }
+        Err(status) => {
+            failed(status);
+            false
+        }
+    }
+}
+
 /// Open `name` with NtOpenFile.
 ///
 /// # Safety
@@ -129,6 +143,10 @@ fn attributes(name: &UNICODE_STRING) -> OBJECT_ATTRIBUTES {
 unsafe fn open(name: *const u16, access: u32, options: u32) -> Result<HANDLE, NTSTATUS> {
     // SAFETY: caller contract.
     let Some(nt) = (unsafe { nt_name(name) }) else { return Err(-1) };
+    open_nt(&nt, access, options)
+}
+
+fn open_nt(nt: &Wide, access: u32, options: u32) -> Result<HANDLE, NTSTATUS> {
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
