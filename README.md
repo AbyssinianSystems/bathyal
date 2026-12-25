@@ -21,9 +21,9 @@ scripts/         build and diff harness
 
 ## Download and run sqlite3.exe
 
-You need x86_64 Linux with kernel 5.11 or newer and glibc 2.34 or newer (Ubuntu 22.04, Debian 12). You do not need Wine, Windows or a compiler.
+You need x86_64 Linux with kernel 5.11 or newer and glibc 2.34 or newer (Ubuntu 22.04, Debian 12). You do not need Wine or Windows.
 
-1. Download `bathyal-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` file from [Releases](https://github.com/AbyssinianSystems/bathyal/releases). There is no release yet: until 0.1 ships, [build the archive yourself](#building).
+1. Download `bathyal-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` file from [Releases](https://github.com/AbyssinianSystems/bathyal/releases). There is no release yet. Until 0.1 ships, [build the archive yourself](#building): `scripts/package.sh` writes both files to `target/dist/`, with `dev` where the names below have `vX.Y.Z`.
 2. Check and unpack it, with your version in place of `vX.Y.Z`:
 
    ```sh
@@ -78,7 +78,7 @@ cargo test --workspace
 cargo clippy --workspace -- -D warnings
 ```
 
-When a test fails in CI, the run's `test-failures` artifact holds the expected output, what Bathyal printed and its log.
+When a test's output or exit code differs from Windows in CI, the run's `test-failures` artifact holds the expected output, what Bathyal printed and its log.
 
 ## How guest code reaches Bathyal
 
