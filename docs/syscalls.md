@@ -99,7 +99,7 @@ Delivery writes only inside the thread's stack as nt recorded it at creation, no
 
 Each thread keeps the dispatch in progress in Bathyal's private area past the end of its TEB (`abi::TEB_BATHYAL_PRIVATE`); the vectored list is shared under a lock and handlers run without it.
 
-Limits: on x86, SafeSEH handler tables and SEHOP chain validation are not checked, and nested exceptions and collided unwinds are not marked (Windows wraps each handler call in a frame of its own). `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses it; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
+Limits: on x86, SafeSEH handler tables and SEHOP chain validation are not checked, and nested exceptions and collided unwinds are not marked (Windows wraps each handler call in a frame of its own). `RtlUnwindEx` needs a target frame and does not restore registers from the jump buffer of a `STATUS_LONGJUMP` record; `RtlVirtualUnwind` does not take context pointers; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
 
 ## Threads
 

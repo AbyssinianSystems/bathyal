@@ -8,10 +8,10 @@
 //! then the top-level filter that kernel32's SetUnhandledExceptionFilter sets.
 //!
 //! Limits, each worth a test before it matters:
-//! - Unwinding starts from the context of the exception being dispatched, so
-//!   RtlUnwindEx works only from inside a handler (as __C_specific_handler calls
-//!   it). Called at any other time, it reports STATUS_NOT_IMPLEMENTED and ends the
-//!   process.
+//! - RtlUnwindEx needs a target frame. An exit unwind (no target) reports
+//!   STATUS_NOT_IMPLEMENTED and ends the process.
+//! - RtlUnwindEx does not restore registers from the jump buffer that a
+//!   STATUS_LONGJUMP record carries: they come from unwinding.
 //! - Epilogs are not recognized: a frame stopped inside an epilog unwinds wrongly.
 //!   Faults and calls do not normally happen there.
 //! - Nested exceptions (an exception inside a handler) and collided unwinds are not
@@ -82,16 +82,23 @@ fn not_implemented(name: &str) -> ! {
 // The exception being dispatched. Vectored handlers and the top-level filter are
 // in vectored.rs, shared with the 32-bit ntdll.
 
-/// The context of the exception this thread is dispatching, where RtlUnwindEx
-/// starts, kept in the thread's private TEB data.
-fn dispatching() -> *const CONTEXT {
-    // SAFETY: the private area lies inside this thread's TEB allocation.
-    unsafe { *thread::private() as *const CONTEXT }
+/// An exception being dispatched. It lives in the frame of the dispatch call, and
+/// the thread's private TEB data points at the innermost one.
+struct Dispatch {
+    /// Where the exception happened.
+    context: *const CONTEXT,
+    /// The dispatch this one interrupted, or null.
+    previous: *const Dispatch,
 }
 
-fn set_dispatching(context: *const CONTEXT) -> *const CONTEXT {
+fn dispatching() -> *const Dispatch {
+    // SAFETY: the private area lies inside this thread's TEB allocation.
+    unsafe { *thread::private() as *const Dispatch }
+}
+
+fn set_dispatching(dispatch: *const Dispatch) {
     // SAFETY: as above.
-    unsafe { core::mem::replace(&mut *thread::private(), context as u64) as *const CONTEXT }
+    unsafe { *thread::private() = dispatch as u64 };
 }
 
 // ---------------------------------------------------------------------------------
@@ -223,13 +230,11 @@ pub unsafe extern "system" fn RtlCaptureContext(context: *mut CONTEXT) {
 unsafe fn dispatch(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> bool {
     // SAFETY: valid record and context from the callers.
     unsafe {
+        let this = Dispatch { context, previous: dispatching() };
+        set_dispatching(&this);
         let mut pointers = EXCEPTION_POINTERS { ExceptionRecord: record, ContextRecord: context };
-        if vectored::call_handlers(&mut pointers) {
-            return true;
-        }
-        let previous = set_dispatching(context);
-        let handled = dispatch_frames(record, context);
-        set_dispatching(previous);
+        let handled = vectored::call_handlers(&mut pointers) || dispatch_frames(record, context);
+        set_dispatching(this.previous);
         handled
     }
 }
@@ -563,24 +568,61 @@ pub unsafe extern "system" fn RtlVirtualUnwind(
 
 /// Unwind to `target_frame`, calling each intermediate frame's termination
 /// handler, then resume at `target_ip` in that frame with `return_value` in rax.
+/// The caller's scratch `context` is not used.
 ///
 /// # Safety
-/// Must be called from a handler during exception dispatch (see the module note).
+/// `target_frame` must be the establisher frame of a live caller, or of a function
+/// the exception being dispatched interrupted.
 #[unsafe(no_mangle)]
+#[unsafe(naked)]
 pub unsafe extern "system" fn RtlUnwindEx(
     target_frame: u64,
     target_ip: u64,
     record: *mut EXCEPTION_RECORD,
     return_value: u64,
-    _context: *mut CONTEXT,
-    _history: *mut c_void,
+    context: *mut CONTEXT,
+    history: *mut c_void,
 ) -> ! {
-    // SAFETY: the dispatch in progress owns its context; frames are live.
+    // Capture the caller's context, as RtlRaiseException does, and pass it to unwind
+    // as the fifth argument. RtlCaptureContext keeps rdx, r8 and r9.
+    naked_asm!(
+        "push rcx",
+        "sub rsp, {frame}",
+        "lea rcx, [rsp + 0x30]",
+        "call {capture}",
+        "lea rax, [rsp + {frame} + 0x10]",
+        "mov [rsp + 0x30 + {rsp}], rax",
+        "mov rax, [rsp + {frame} + 8]",
+        "mov [rsp + 0x30 + {rip}], rax",
+        "mov rcx, [rsp + {frame}]",
+        "lea rax, [rsp + 0x30]",
+        "mov [rsp + 0x20], rax",
+        "call {unwind}",
+        "ud2",
+        frame = const 0x30 + size_of::<CONTEXT>(),
+        capture = sym RtlCaptureContext,
+        rsp = const offset_of!(CONTEXT, Rsp),
+        rip = const offset_of!(CONTEXT, Rip),
+        unwind = sym unwind,
+    )
+}
+
+unsafe extern "system" fn unwind(
+    target_frame: u64,
+    target_ip: u64,
+    record: *mut EXCEPTION_RECORD,
+    return_value: u64,
+    caller: *const CONTEXT,
+) -> ! {
+    // SAFETY: a dispatch in progress owns its context; frames are live.
     unsafe {
-        let start = dispatching();
-        if start.is_null() || target_frame == 0 {
-            not_implemented("ntdll.RtlUnwindEx outside exception dispatch");
+        if target_frame == 0 {
+            not_implemented("ntdll.RtlUnwindEx without a target frame");
         }
+        // A handler unwinds the stack its exception interrupted, which starts at that
+        // exception's context. Anything else unwinds from the call itself.
+        let mut dispatch = dispatching();
+        let start = if !dispatch.is_null() && target_frame >= (*(*dispatch).context).Rsp { (*dispatch).context } else { caller };
         let mut unwind_record: EXCEPTION_RECORD = if record.is_null() {
             let mut r: EXCEPTION_RECORD = zeroed();
             r.ExceptionCode = STATUS_UNWIND;
@@ -637,6 +679,11 @@ pub unsafe extern "system" fn RtlUnwindEx(
             if frame == target_frame {
                 frame_context.Rip = target_ip;
                 frame_context.Rax = return_value;
+                // Dispatches below the target frame are over.
+                while !dispatch.is_null() && (dispatch as u64) < target_frame {
+                    dispatch = (*dispatch).previous;
+                }
+                set_dispatching(dispatch);
                 nt_continue(&frame_context);
             }
         }
