@@ -9,7 +9,9 @@
 // and walk() unwinds it to outer() and on to main(). Then guarded() calls middle(),
 // which calls leave_middle(). RtlUnwindEx takes the thread back to guarded() from a
 // frame's exception handler, from plain code, as longjmp does, and from a vectored
-// handler, and each frame's handler reports the calls it gets.
+// handler and the top-level filter, and each frame's handler reports the calls it
+// gets. Last, a vectored handler leaves by restoring registers itself, which the
+// system never hears of, and unwinding has to work after that too.
 //
 // x86 has no function tables, so only RtlCaptureContext exists there.
 
@@ -232,23 +234,52 @@ __attribute__((used)) EXCEPTION_DISPOSITION middle_handler(EXCEPTION_RECORD *r, 
 __attribute__((used)) EXCEPTION_DISPOSITION guarded_handler(EXCEPTION_RECORD *r, void *frame, CONTEXT *c, DISPATCHER_CONTEXT *d)
 {
     show_call("guarded", r, d);
-    if (!(r->ExceptionFlags & EXCEPTION_UNWINDING))
+    if (!(r->ExceptionFlags & EXCEPTION_UNWINDING) && leave_mode != 5)
         RtlUnwindEx(frame, guarded_resume, r, (void *)0x77, c, d->HistoryTable);
     return ExceptionContinueSearch;
 }
+
+static void *escape[5];
 
 static LONG CALLBACK vectored(EXCEPTION_POINTERS *e)
 {
     CONTEXT scratch;
     if (leave_mode == 3)
         RtlUnwindEx((void *)guarded_rsp, guarded_resume, e->ExceptionRecord, (void *)0x33, &scratch, NULL);
+    if (leave_mode == 4)
+        __builtin_longjmp(escape, 1);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI top_level(EXCEPTION_POINTERS *e)
+{
+    CONTEXT scratch;
+    printf("  top-level filter\n");
+    RtlUnwindEx((void *)guarded_rsp, guarded_resume, e->ExceptionRecord, (void *)0x44, &scratch, NULL);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static __attribute__((noinline)) void leave_by_longjmp(void)
+{
+    printf("a vectored handler restores registers itself\n");
+    leave_mode = 4;
+    if (__builtin_setjmp(escape) == 0)
+        RaiseException(0xe0000012, 0, 0, NULL);
+    printf("  left\n");
+}
+
+// Overwrite the stack the abandoned handler ran on.
+static __attribute__((noinline)) void reuse_stack(void)
+{
+    volatile unsigned char block[16384];
+    for (size_t i = 0; i < sizeof(block); i++)
+        block[i] = 5;
 }
 
 __attribute__((used)) void leave_middle(void)
 {
     CONTEXT scratch;
-    if (leave_mode == 0 || leave_mode == 3) {
+    if (leave_mode == 0 || leave_mode == 3 || leave_mode == 5) {
         RaiseException(0xe0000010, 0, 0, NULL);
     } else if (leave_mode == 1) {
         RtlUnwindEx((void *)guarded_rsp, guarded_resume, NULL, (void *)0x55, &scratch, NULL);
@@ -279,6 +310,17 @@ int main(void)
     leave("RtlUnwindEx from a vectored handler", 3);
     leave("RtlUnwindEx from an exception handler again", 0);
     leave("RtlUnwindEx from plain code again", 1);
+    LPTOP_LEVEL_EXCEPTION_FILTER filter = SetUnhandledExceptionFilter(top_level);
+    leave("RtlUnwindEx from the top-level filter", 5);
+    SetUnhandledExceptionFilter(filter);
+    leave_by_longjmp();
+    leave("RtlUnwindEx from plain code after that", 1);
+    leave_by_longjmp();
+    reuse_stack();
+    leave("RtlUnwindEx from an exception handler after that", 0);
+    leave_by_longjmp();
+    reuse_stack();
+    leave("RtlUnwindEx from plain code on a reused stack", 1);
     RemoveVectoredExceptionHandler(handler);
     return 0;
 }
