@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-19
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-025 (the host's `TZ` selects the time zone; the rest stays)
 
 ## Context
 

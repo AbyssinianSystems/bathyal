@@ -117,7 +117,7 @@ Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not W
 
 ### Time zone
 
-A program gets the host's time zone (`Platform::time_zone`). On Linux that is `TZ` if set, else `/etc/localtime`, read once per process: `TZ=Europe/Berlin bathyal program.exe` picks another. The `TZ` variable itself does not reach the program (ADR-013); `--env TZ=...` sets the one its C runtime reads. A zone that cannot be read is logged and counts as UTC. `platform-linux/src/time_zone.rs` takes the rule at the end of the zone's file, the one in force from now on, because Windows' `TIME_ZONE_INFORMATION` holds one rule and applies it to every year. A rule Windows cannot write exactly, such as the Friday after the fourth Thursday, is right for the current year.
+A program gets the host's time zone (`Platform::time_zone`, ADR-025). On Linux that is `TZ` if set, else `/etc/localtime`, read once per process: `TZ=Europe/Berlin bathyal program.exe` picks another. The `TZ` variable itself does not reach the program (ADR-013); `--env TZ=...` sets the one its C runtime reads. A zone that cannot be read is logged and counts as UTC. `platform-linux/src/time_zone.rs` takes the rule at the end of the zone's file, the one in force from now on, because Windows' `TIME_ZONE_INFORMATION` holds one rule and applies it to every year. A rule Windows cannot write exactly, such as the Friday after the fourth Thursday, is right for the current year.
 
 Tests do not depend on the host's zone: `tests/programs/timezone.c` passes its own zones and checks the host's only against itself, and `tests/programs/sqlite_official_time.c` sets `TZ` for the program on both sides.
 
