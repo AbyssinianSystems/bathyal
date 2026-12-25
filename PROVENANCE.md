@@ -518,3 +518,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/sqlite_official_time.stdin` | Original |
 | `runner/tests/host_zone.c` | Original |
 | `runner/tests/host_zone.rs` | Original |
+| `runner/tests/common/mod.rs` | Original |
+| `runner/tests/find_times.c` | Original |
+| `runner/tests/find_times.rs` | Original |
+| `docs/adr/ADR-025-guest-programs-use-the-host-time-zone.md` | Original |
