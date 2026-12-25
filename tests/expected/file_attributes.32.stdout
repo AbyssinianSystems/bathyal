@@ -1,0 +1,64 @@
+new: 20, listed 20
+set read-only: ok
+read-only: 21, listed 21
+set again: ok
+open to read: ok
+open to write: error 5
+open to append: error 5
+open always to write: error 5
+overwrite: error 5
+overwrite, asking to read: error 5
+open to write attributes: ok
+open to delete: ok
+open for the most allowed: ok
+write through it: error 5
+delete: error 5
+replace it: error 5
+rename it: ok
+renamed: 21, listed 21
+clear read-only: ok
+cleared: 20, listed 20
+open to write: ok
+set read-only while open: ok
+write through the open handle: ok
+set normal: ok
+read-only after normal: 0
+delete: ok
+delete: ok
+missing file: error 2
+missing directory: error 3
+directory: ok
+directory: 10, listed 10
+read-only directory: ok
+read-only directory: 11, listed 11
+create in it: ok
+delete in it: ok
+remove it: error 5
+clear it: ok
+cleared directory: 10, listed 10
+create read-only: ok
+write to it: ok
+read-only: 1
+open to write: error 5
+clear: ok
+read-only after opening: 0
+read-only after overwriting: 1
+delete: ok
+set both: ok
+both: 1, accessed 01c138d144ff8000, written 01dc79a5614fccbc
+set written: ok
+written: 1, accessed 01c138d144ff8000, written 019db1ded53e8000
+set accessed: ok
+accessed: 1, accessed 01dc79a5614fccbc, written 019db1ded53e8000
+set none: ok
+set zero: ok
+unchanged: 1, accessed 01dc79a5614fccbc, written 019db1ded53e8000
+creation time unchanged: 1
+closed handle: error 6
+listed: written 019db1ded53e8000
+handle open to read: error 5
+handle open to write: ok
+read-only file: ok
+read-only file: 1, accessed 01c138d144ff8000, written 01dc79a5614fccbc
+directory: ok
+directory: written 01c138d144ff8000

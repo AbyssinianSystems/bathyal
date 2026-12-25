@@ -1,0 +1,25 @@
+writable|5
+read-only|5
+time|5
+read-only, time|5
+time, no mode|5
+directory|
+directory again|
+read-only directory|
+rodir|16895|drwxrwxrwx
+read-only directory again|
+rodir|16749|dr-xr-xr-x
+in a read-only directory|5
+directory, time|
+in a new directory|5
+rw.txt|33206|-rw-rw-rw-|hello
+ro.txt|33060|-r--r--r--|hello
+time.txt|33206|1000000000|hello
+rotime.txt|33060|1700000000|hello
+nomode.txt|33206|0|hello
+dir|16895|drwxrwxrwx
+dirtime|16895|1000000000
+new/sub/file.txt|33206|1000000000|hello
+writable again|3
+rw.txt|33060|bye
+ro.txt|33060|hello
