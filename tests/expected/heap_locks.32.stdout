@@ -1,0 +1,17 @@
+process heap: 1, the same again 1
+alloc 100: 1, aligned 1, zeroed 1, size 100
+grow to 1000: 1, kept 1, new part zeroed 1, size 1000
+shrink to 10: 1, kept 1, size 10
+grow too far: null 1, the block kept 1, size 10
+alloc too much: null 1
+alloc 0: 1, size 0
+free: 1 1, free null 1
+counted under the lock: 400000
+try while held: 0
+second thread in while held: 0
+second thread in after release: 1, same process id 1
+try when free: 1
+flush written file: 1
+flush read-only handle: 0, error 5
+flush invalid handle: 0, error 6
+control handler: added 1, removed 1
