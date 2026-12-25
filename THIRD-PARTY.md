@@ -6,7 +6,7 @@ The `bathyal` binary and the guest DLLs statically include the code below. Ship 
 | --- | --- | --- | --- | --- |
 | Rust `core`, `alloc`, `std` | 1.100.1 | `bathyal` (`std`); guest DLLs (`core`, `alloc`) | MIT OR Apache-2.0 | The Rust Project Contributors |
 | Rust `compiler_builtins` | 1.100.1 | `bathyal`, guest DLLs | MIT OR Apache-2.0; parts from LLVM compiler-rt under Apache-2.0 WITH LLVM-exception | The Rust Project Contributors; the LLVM Project contributors |
-| `libc` | 0.2.191 | `bathyal` | MIT OR Apache-2.0 | The Rust Project Developers |
+| `libc` | 0.2.192 | `bathyal` | MIT OR Apache-2.0 | The Rust Project Developers |
 | `windows-sys` | 0.101.0 | `bathyal` (types only); guest DLLs | MIT OR Apache-2.0 | Microsoft Corporation |
 | `windows-link` | 0.101.0 | `bathyal`, guest DLLs (via `windows-sys`) | MIT OR Apache-2.0 | Microsoft Corporation |
 
