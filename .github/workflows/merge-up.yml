@@ -28,4 +28,4 @@ jobs:
       pull-requests: read
       issues: write
       id-token: write
-    uses: AbyssinianSystems/release-workflows/.github/workflows/merge-up.yml@74a5c2c98505b08c6abe607648043f34863e63ef # v1.1.0
+    uses: AbyssinianSystems/release-workflows/.github/workflows/merge-up.yml@f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e # v1.2.1

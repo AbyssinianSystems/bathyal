@@ -524,8 +524,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/unwind.32.exitcode` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
 | `tests/expected/unwind.32.stdout` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
 | `tests/expected/unwind.32.meta` | Written with the capture of tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
-| `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
-| `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
+| `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e` (GPL-3.0-or-later) |
+| `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |
 | `docs/releasing.md` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
 | `.github/release.json` | Original |
