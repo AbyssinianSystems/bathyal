@@ -68,6 +68,7 @@ On Bathyal's own kernel, step 4 onward becomes the kernel's native `syscall` ent
 | 0x1001 | `BathyalCreateThread` | Bathyal-private: start routine, argument, flags (none yet), stack commit and reservation, out handle and id |
 | 0x1002 | `BathyalWaitOnAddress` | Bathyal-private: block while a u32 holds a value (a futex on Linux) |
 | 0x1003 | `BathyalWakeAddress` | Bathyal-private: wake threads blocked on an address |
+| 0x1005 | `BathyalQueryTimeZone` | Bathyal-private: the host's time zone as a `TIME_ZONE_INFORMATION` (see Time zone) |
 | 0x1000 | `BathyalNotImplemented` | Bathyal-private: a guest stub reports its name; the host logs it and returns `STATUS_NOT_IMPLEMENTED` |
 
 ## Process start
@@ -114,6 +115,14 @@ kernel32's clock functions make no system call (ADR-021). The start block carrie
 
 Limits: `GetTickCount` and `GetSystemTimeAsFileTime` have full resolution, not Windows' clock tick; nothing is mapped at `KUSER_SHARED_DATA`'s address.
 
+### Time zone
+
+A program gets the host's time zone (`Platform::time_zone`, ADR-025). On Linux that is `TZ` if set, else `/etc/localtime`, read once per process: `TZ=Europe/Berlin bathyal program.exe` picks another. The `TZ` variable itself does not reach the program (ADR-013); `--env TZ=...` sets the one its C runtime reads. A zone that cannot be read is logged and counts as UTC. `platform-linux/src/time_zone.rs` takes the rule at the end of the zone's file, the one in force from now on, because Windows' `TIME_ZONE_INFORMATION` holds one rule and applies it to every year. A rule Windows cannot write exactly, such as the Friday after the fourth Thursday, is right for the current year.
+
+Tests do not depend on the host's zone: `tests/programs/timezone.c` passes its own zones and checks the host's only against itself, and `tests/programs/sqlite_official_time.c` sets `TZ` for the program on both sides.
+
+Limits: zone names are the short ones (`MST`), not Windows' ("Mountain Standard Time"); a zone whose law changes during the year has its new rule all year; `GetTimeZoneInformation` and `SystemTimeToTzSpecificLocalTime` are the only calls, and `msvcrt`'s `_localtime64` is still a stub.
+
 ## Files
 
 `nt/src/files.rs` resolves a Windows name onto a host path: names are on drive C: (below), with `\` or `/` between components, and each component is found without regard to case (the exact name first, then a scan of its directory). The platform does the host I/O (`open_file`, `read_at`, `write_at`, `read_dir`, `rename` and so on) and reports failures as portable error kinds, which nt turns into the NTSTATUS Windows gives. Each handle keeps its own file position. Directory listings are sorted as NTFS returns them, `.` and `..` first, then by upcased name. kernel32 builds `CreateFileW`, `ReadFile`, `SetFilePointerEx`, `FindFirstFileW` and the rest from these calls, including the last-error quirks Windows shows. `tests/programs/files.c` covers what is implemented; the harness runs every test from an empty directory on both sides.
@@ -144,7 +153,7 @@ Limits ([#12](https://github.com/AbyssinianSystems/bathyal/issues/12)): a descri
 
 ### Programs with their own C runtime
 
-The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `SystemTimeToTzSpecificLocalTime` is a logged stub too, because Bathyal has no time zone: the runtime then has no file times, which the session does not show. `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them dates and time zones, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
+The official `sqlite3.exe` links Microsoft's C runtime statically and imports only `kernel32`. `tests/programs/sqlite_official.c` runs it unmodified on a query and the M3 workload's session ([#104](https://github.com/AbyssinianSystems/bathyal/issues/104)). `LoadLibraryExW` and named `GetModuleHandleExW` report a missing DLL and log it, and the runtime falls back to what `kernel32` exports. `tests/programs/sqlite_official_time.c` shows local time and file times (see Time zone). `tests/programs/sqlite_official_args.c` gives it a database file and a statement as arguments, and `tests/programs/sqlite_official_typed.c` types at its prompt. `GetModuleFileNameW` puts the executable in `C:\`, wherever the host file is. The functions it imports but has not called in a test are logged stubs in `guest/kernel32/src/stubs.rs`: among them date formats, locale names, pipes and child processes, and the console calls that typing at a prompt needs.
 
 ## Windows (M5)
 

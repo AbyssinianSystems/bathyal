@@ -214,6 +214,48 @@ pub struct GuestFault {
     pub compat: bool,
 }
 
+/// The host's time zone, with the rule for daylight saving time in force now.
+/// Biases are what to add to local time to get UTC, in minutes, as on Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeZone {
+    /// The name of standard time.
+    pub name: String,
+    pub bias: i32,
+    /// `None` if the clocks do not change.
+    pub daylight: Option<ZoneDaylight>,
+}
+
+/// UTC.
+impl Default for TimeZone {
+    fn default() -> Self {
+        Self { name: String::from("UTC"), bias: 0, daylight: None }
+    }
+}
+
+/// Daylight saving time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneDaylight {
+    pub name: String,
+    pub bias: i32,
+    pub starts: ZoneChange,
+    pub ends: ZoneChange,
+}
+
+/// When the clocks change every year, in the local time in force until then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZoneChange {
+    /// From 1.
+    pub month: u8,
+    /// Which `weekday` of the month: 1 is the first, 5 the last.
+    pub week: u8,
+    /// From 0, Sunday.
+    pub weekday: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub milliseconds: u16,
+}
+
 /// `Platform::guest_clock` clock number: what `monotonic_ns` reads.
 pub const GUEST_CLOCK_MONOTONIC: u32 = 0;
 /// `Platform::guest_clock` clock number: what `realtime_ns` reads.
@@ -313,6 +355,11 @@ pub trait Platform: Sync {
 
     /// Wall-clock time: nanoseconds since 1970-01-01 00:00:00 UTC.
     fn realtime_ns(&self) -> u64;
+
+    /// The time zone the host shows local time in. A backend that has none keeps UTC.
+    fn time_zone(&self) -> TimeZone {
+        TimeZone::default()
+    }
 
     /// The address of a function guest code calls to read a clock without a system call,
     /// or `None` if the backend has none; the guest then asks through system calls.

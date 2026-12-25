@@ -503,6 +503,7 @@ wow64_calls! {
     BathyalWaitOnAddress = abi::NT_BATHYAL_WAIT_ON_ADDRESS, [VALUE, VALUE, VALUE];
     BathyalWakeAddress = abi::NT_BATHYAL_WAKE_ADDRESS, [VALUE, VALUE];
     BathyalNotImplemented = abi::NT_BATHYAL_NOT_IMPLEMENTED, [VALUE, VALUE];
+    BathyalQueryTimeZone = abi::NT_BATHYAL_QUERY_TIME_ZONE, [VALUE];
     // The display calls take values and pointers to 32-bit fields only.
     BathyalWindowShow = abi::NT_BATHYAL_WINDOW_SHOW, [VALUE, VALUE, VALUE];
     BathyalWindowPresent = abi::NT_BATHYAL_WINDOW_PRESENT, [VALUE, VALUE, VALUE, VALUE, VALUE];

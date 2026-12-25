@@ -3,7 +3,6 @@
 // bathyal-prebuilt: build/sqlite-tools/sqlite3.exe
 // bathyal-allow-stub: kernel32.GetModuleHandleExW
 // bathyal-allow-stub: kernel32.LoadLibraryExW
-// bathyal-allow-stub: kernel32.SystemTimeToTzSpecificLocalTime
 //
 // The official sqlite3.exe from sqlite.org, unmodified, answering a query and
 // then running the session in sqlite.stdin, from standard input: part of Bathyal's

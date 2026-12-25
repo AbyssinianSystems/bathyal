@@ -30,6 +30,7 @@
 //! This needs the FSGSBASE instructions (Linux 5.9+ on a CPU that has them).
 
 mod clock;
+mod time_zone;
 
 use core::arch::global_asm;
 use core::cell::Cell;
@@ -40,7 +41,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame, TimeZone,
 };
 
 mod wayland;
@@ -587,6 +588,8 @@ pub struct LinuxPlatform {
     /// The root of drive C: (the working directory), opened on first use. Every
     /// file path resolves inside it (ADR-019).
     root: OnceLock<std::os::fd::OwnedFd>,
+    /// The host's time zone, read on first use.
+    time_zone: OnceLock<TimeZone>,
     /// The Wayland connection, made when the first window is shown (ADR-023).
     display: std::sync::Mutex<Display>,
 }
@@ -1072,6 +1075,19 @@ impl Platform for LinuxPlatform {
         // SAFETY: valid out pointer.
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    fn time_zone(&self) -> TimeZone {
+        let read = || {
+            let tz = std::env::var_os("TZ").map(|tz| tz.to_string_lossy().into_owned());
+            // Close enough to pick the year whose rule is written down.
+            let year = 1970 + (self.realtime_ns() / 1_000_000_000 / 31_556_952) as i32;
+            time_zone::host_zone(tz.as_deref(), time_zone::LOCALTIME.as_ref(), year).unwrap_or_else(|| {
+                self.log(format_args!("cannot read the time zone {}; using UTC", tz.as_deref().unwrap_or(time_zone::LOCALTIME)));
+                TimeZone::default()
+            })
+        };
+        self.time_zone.get_or_init(read).clone()
     }
 
     fn guest_clock(&self) -> Option<u64> {
