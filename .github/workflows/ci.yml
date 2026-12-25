@@ -112,10 +112,12 @@ jobs:
           fi
 
       - name: Upload the output of failing tests
-        if: failure()
+        # A job that hits timeout-minutes counts as cancelled.
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-failures
           path: build/failures
+          overwrite: true
           # Nothing to upload when the job failed before or outside the tests.
           if-no-files-found: ignore

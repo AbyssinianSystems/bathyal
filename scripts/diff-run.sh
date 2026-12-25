@@ -48,7 +48,7 @@
 # i686 build only. A pending test stays PENDING whatever stubs it hits.
 #
 # Environment: BATHYAL_BIN (default target/debug/bathyal), BATHYAL_TIMEOUT.
-# With BATHYAL_FAILURE_DIR set, a run that fails also leaves what it wanted, what it
+# With BATHYAL_FAILURE_DIR set, a run that differs or times out also leaves what it wanted, what it
 # got and Bathyal's stderr in BATHYAL_FAILURE_DIR/TEST (CI uploads it).
 set -euo pipefail
 
