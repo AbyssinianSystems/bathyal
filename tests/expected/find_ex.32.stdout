@@ -1,0 +1,78 @@
+everything: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  A.txt: attributes 20, size 0:1, times recent 1 1 1
+  b.txt: attributes 20, size 0:2, times recent 1 1 1
+  empty: attributes 10, size 0:0, times recent 1 1 1
+  Sub: attributes 10, size 0:0, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+forward slashes: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  c.txt: attributes 20, size 0:3, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+both slashes: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  c.txt: attributes 20, size 0:3, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+another case: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  c.txt: attributes 20, size 0:3, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+two separators: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  c.txt: attributes 20, size 0:3, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+an empty directory: error 0
+  .: attributes 10, size 0:0, times recent 1 1 1
+  ..: attributes 10, size 0:0, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+one name: error 0
+  A.txt: attributes 20, size 0:1, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+a directory by name: error 0
+  Sub: attributes 10, size 0:0, times recent 1 1 1
+  then error 18
+  FindNextFileW again: 0, error 18
+  FindClose: 1
+no match: none, error 2
+a missing name: none, error 2
+a missing directory: none, error 3
+inside a file: none, error 267
+an empty name, FindFirstFileW: found 0, error 3
+an empty name, FindFirstFileExW: found 0, error 3
+a directory and a separator, FindFirstFileW: found 0, error 87
+a directory and a separator, FindFirstFileExW: found 0, error 87
+a directory and a slash, FindFirstFileW: found 0, error 87
+a directory and a slash, FindFirstFileExW: found 0, error 87
+a directory and two separators, FindFirstFileW: found 0, error 87
+a directory and two separators, FindFirstFileExW: found 0, error 87
+a missing directory and a separator, FindFirstFileW: found 0, error 87
+a missing directory and a separator, FindFirstFileExW: found 0, error 87
+a directory in a missing one and a separator, FindFirstFileW: found 0, error 87
+a directory in a missing one and a separator, FindFirstFileExW: found 0, error 87
+a file and a separator, FindFirstFileW: found 0, error 87
+a file and a separator, FindFirstFileExW: found 0, error 87
+the root, FindFirstFileW: found 0, error 2
+the root, FindFirstFileExW: found 0, error 2
+the root without a drive, FindFirstFileW: found 0, error 2
+the root without a drive, FindFirstFileExW: found 0, error 2
+two searches: A.txt, c.txt, inner next 0, outer next 1 b.txt
+cleaned up: 1

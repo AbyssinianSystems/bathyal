@@ -2,7 +2,7 @@
 //! Files and directories, on top of ntdll's NT file calls.
 //!
 //! Original, from the Win32 documentation of each function and behavior observed on
-//! Windows (tests/programs/files.c). Names pass to ntdll as given, relative to the
+//! Windows (tests/programs/files.c, find_ex.c). Names pass to ntdll as given, relative to the
 //! current directory; Windows would first make them full NT paths. Find handles are
 //! directory handles. Share modes are not enforced.
 
@@ -20,7 +20,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
+    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_END_OF_FILE,
     STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, TRUE, UNICODE_STRING,
 };
@@ -36,7 +36,7 @@ use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolum
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
+    FindExInfoStandard, FindExSearchNameMatch, GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
@@ -514,9 +514,24 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
 /// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE {
+    const COLON: u16 = b':' as u16;
     // SAFETY: caller contract.
     let Some(units) = (unsafe { units(pattern) }) else { return INVALID_HANDLE_VALUE };
-    let split = units.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'));
+    // Observed on Windows: a name with nothing to search for fails before anything is
+    // opened, so a missing directory is not reported as one.
+    let separator = |c: u16| c == u16::from(b'\\') || c == u16::from(b'/');
+    let refused = match *units {
+        [] => Some(ERROR_PATH_NOT_FOUND),
+        // The root of a drive, named or not.
+        [c] | [_, COLON, c] if separator(c) => Some(ERROR_FILE_NOT_FOUND),
+        [.., c] if separator(c) => Some(ERROR_INVALID_PARAMETER),
+        _ => None,
+    };
+    if let Some(error) = refused {
+        set_last_error(error);
+        return INVALID_HANDLE_VALUE;
+    }
+    let split = units.iter().rposition(|&c| separator(c));
     // The directory part, NUL-terminated, and the name pattern after it.
     let mut dir = [0u16; 1024];
     let (dir_len, rest) = match split {
@@ -556,6 +571,21 @@ pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN
             INVALID_HANDLE_VALUE
         }
     }
+}
+
+/// Lists as FindFirstFileW does; any other level, search, filter or flag is a stub.
+///
+/// # Safety
+/// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable for a
+/// WIN32_FIND_DATAW.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn FindFirstFileExW(pattern: *const u16, level: i32, data: *mut c_void, search: i32, filter: *const c_void, flags: u32) -> HANDLE {
+    if level != FindExInfoStandard || search != FindExSearchNameMatch || !filter.is_null() || flags != 0 {
+        not_implemented("kernel32.FindFirstFileExW other than a standard search by name");
+        return INVALID_HANDLE_VALUE;
+    }
+    // SAFETY: caller contract.
+    unsafe { FindFirstFileW(pattern, data.cast()) }
 }
 
 /// # Safety

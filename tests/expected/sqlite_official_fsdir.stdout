@@ -1,0 +1,61 @@
+write|2|1|3|0|1
+-- the tree in the order fsdir gives it
+tree|16895||1
+tree/A.txt|33206|a|2
+tree/b.txt|33206|bb|2
+tree/Sub|16895||2
+tree/Sub/d.dat|33206||3
+tree/Sub/deep|16895||3
+tree/Sub/deep/c.txt|33206|ccc|4
+tree/z|33206|z|2
+-- one level
+tree
+tree/A.txt
+tree/b.txt
+tree/Sub
+tree/z
+-- backslashes, a trailing slash and another case
+tree\Sub
+tree\Sub/d.dat
+tree\Sub/deep
+tree\Sub/deep/c.txt
+tree/Sub/
+tree/Sub//d.dat
+tree/Sub//deep
+tree/Sub//deep/c.txt
+TREE/sub
+TREE/sub/d.dat
+TREE/sub/deep
+TREE/sub/deep/c.txt
+-- relative to a base directory
+Sub|
+Sub/d.dat|
+Sub/deep|
+Sub/deep/c.txt|ccc
+.
+./A.txt
+./b.txt
+./Sub
+./Sub/d.dat
+./Sub/deep
+./Sub/deep/c.txt
+./z
+-- the current directory, without the test's own files
+.
+./tree
+./tree/A.txt
+./tree/b.txt
+./tree/Sub
+./tree/Sub/d.dat
+./tree/Sub/deep
+./tree/Sub/deep/c.txt
+./tree/z
+-- times
+8|8
+-- the files read back
+tree/z|1
+tree/b.txt|2
+tree/Sub/deep/c.txt|3
+tree/Sub/d.dat|0
+tree/A.txt|1
+-- a directory that is not there
