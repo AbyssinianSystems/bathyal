@@ -510,9 +510,6 @@ impl<P: Platform> Nt<P> {
             return self.give_handle(out, iosb, Object::Std(console), FILE_OPENED);
         }
         let target = self.resolve_attributes(attributes)?;
-        if delete_on_close && (dir_only || target.info.is_some_and(|i| i.directory)) {
-            return Err(self.not_implemented(format_args!("NtCreateFile of a directory with delete-on-close")));
-        }
         // A read-only file cannot be deleted, so it cannot be opened to be deleted either.
         // Checked before anything is created or emptied.
         let new_read_only = file_attributes & FILE_ATTRIBUTE_READONLY != 0;
@@ -521,6 +518,9 @@ impl<P: Platform> Nt<P> {
             Some(info) if info.directory => {
                 if file_only {
                     return Err(STATUS_FILE_IS_A_DIRECTORY);
+                }
+                if delete_on_close {
+                    return Err(self.not_implemented(format_args!("NtCreateFile of a directory with delete-on-close")));
                 }
                 if disposition != FILE_OPEN && disposition != FILE_OPEN_IF {
                     return Err(self.not_implemented(format_args!("overwriting a directory")));
@@ -550,6 +550,9 @@ impl<P: Platform> Nt<P> {
             None if dir_only => {
                 if disposition != FILE_CREATE && disposition != FILE_OPEN_IF {
                     return Err(STATUS_OBJECT_NAME_NOT_FOUND);
+                }
+                if delete_on_close {
+                    return Err(self.not_implemented(format_args!("NtCreateFile of a directory with delete-on-close")));
                 }
                 self.platform.create_dir(&target.host).map_err(|e| host_status(self.platform, "create_dir", e))?;
                 (self.directory(target.host, write_attributes), FILE_CREATED)
@@ -1223,6 +1226,10 @@ mod tests {
 
         // Directories are not supported, and the process ending closes everything.
         assert_eq!(create(&mut nt, "docs", FILE_OPEN, FILE_DELETE_ON_CLOSE).0, STATUS_NOT_IMPLEMENTED);
+        assert_eq!(create(&mut nt, "docs\\sub", FILE_CREATE, FILE_DELETE_ON_CLOSE | FILE_DIRECTORY_FILE).0, STATUS_NOT_IMPLEMENTED);
+        assert!(!there("Docs/sub"));
+        assert_eq!(create(&mut nt, "docs", FILE_OPEN, FILE_DELETE_ON_CLOSE | FILE_NON_DIRECTORY_FILE).0, STATUS_FILE_IS_A_DIRECTORY);
+        assert_eq!(create(&mut nt, "docs", FILE_CREATE, FILE_DELETE_ON_CLOSE).0, STATUS_OBJECT_NAME_COLLISION);
         doomed(&mut nt, "docs\\a.tmp");
         nt.delete_at_exit();
         assert!(!there("Docs/a.tmp"));
