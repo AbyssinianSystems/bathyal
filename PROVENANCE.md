@@ -528,3 +528,12 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/delete_on_close.c` | Original |
 | `tests/programs/sqlite_official_sort.c` | Original |
 | `tests/programs/sqlite_official_sort.stdin` | Original |
+| `tests/expected/delete_on_close.exitcode` | Captured on Windows 11 from tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/delete_on_close.meta` | Written with the capture of tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/delete_on_close.stdout` | Captured on Windows 11 from tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/delete_on_close.32.exitcode` | Captured on Windows 11 from tests/programs/delete_on_close.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/delete_on_close.32.meta` | Written with the capture of tests/programs/delete_on_close.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/delete_on_close.32.stdout` | Captured on Windows 11 from tests/programs/delete_on_close.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_sort.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_sort.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_sort.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
