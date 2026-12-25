@@ -44,6 +44,7 @@ pub const NT_FLUSH_BUFFERS_FILE: u32 = 0x0021;
 pub const NT_LOCK_FILE: u32 = 0x0022;
 pub const NT_UNLOCK_FILE: u32 = 0x0023;
 pub const NT_QUERY_VOLUME_INFORMATION_FILE: u32 = 0x0024;
+pub const NT_QUERY_INFORMATION_PROCESS: u32 = 0x0025;
 
 /// Counts per second of the performance counter.
 pub const PERFORMANCE_FREQUENCY: u64 = 10_000_000;

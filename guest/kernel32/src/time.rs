@@ -6,8 +6,13 @@
 //! Hinnant published in the public domain ("chrono-Compatible Low-Level Date
 //! Algorithms").
 
+use core::ffi::c_void;
+use core::ptr;
+
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FALSE, FILETIME, SYSTEMTIME, TRUE};
+use windows_sys::Wdk::System::SystemServices::KERNEL_USER_TIMES;
+use windows_sys::Wdk::System::Threading::{ProcessTimes, PROCESSINFOCLASS};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FALSE, FILETIME, HANDLE, SYSTEMTIME, TRUE};
 use windows_sys::Win32::System::SystemServices::{TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_ID_STANDARD, TIME_ZONE_ID_UNKNOWN};
 use windows_sys::Win32::System::Time::{TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION};
 
@@ -22,6 +27,7 @@ unsafe extern "system" {
     fn BathyalPerformanceCounter() -> i64;
     // Bathyal-private: the host's time zone.
     fn BathyalQueryTimeZone(out: *mut TIME_ZONE_INFORMATION) -> i32;
+    fn NtQueryInformationProcess(process: HANDLE, class: PROCESSINFOCLASS, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
@@ -283,4 +289,29 @@ pub extern "system" fn GetTickCount64() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "system" fn GetTickCount() -> u32 {
     GetTickCount64() as u32
+}
+
+/// When the process started and how much processor time its threads have used, in user
+/// mode and in the kernel. The exit time stays 0 while it runs.
+///
+/// # Safety
+/// The four pointers must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn GetProcessTimes(process: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL {
+    let mut times = KERNEL_USER_TIMES::default();
+    // SAFETY: a valid buffer of the size given.
+    let status = unsafe { NtQueryInformationProcess(process, ProcessTimes, (&raw mut times).cast(), size_of::<KERNEL_USER_TIMES>() as u32, ptr::null_mut()) };
+    if status < 0 {
+        // SAFETY: no preconditions.
+        set_last_error(unsafe { RtlNtStatusToDosError(status) });
+        return FALSE;
+    }
+    // SAFETY: caller contract.
+    unsafe {
+        *creation = filetime(times.CreateTime as u64);
+        *exit = filetime(times.ExitTime as u64);
+        *kernel = filetime(times.KernelTime as u64);
+        *user = filetime(times.UserTime as u64);
+    }
+    TRUE
 }

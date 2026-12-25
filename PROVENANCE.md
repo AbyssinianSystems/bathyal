@@ -41,6 +41,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Win32 path normalization (full paths, `.` and `..`, `\\?\` names) and the `\??\` NT prefix | guest/kernel32/src/paths.rs, nt/src/files.rs | Microsoft documentation, "File path formats on Windows systems" and "Naming Files, Paths, and Namespaces" |
 | Byte-range lock rules (shared and exclusive, exact-range unlock, release on close); `ReadFile` at end of file with and without an `OVERLAPPED` | nt/src/files.rs, guest/kernel32/src/files.rs | Microsoft documentation (`LockFileEx`, `UnlockFileEx`, `ReadFile`) |
 | FILETIME epoch (1601) and its offset from 1970, 116444736000000000 | nt/src/system.rs, guest/kernel32/src/time.rs | Microsoft documentation (`FILETIME`) |
+| PE export directory (names, ordinals, functions, forwarders), and the longest current directory (`MAX_PATH` less the NUL, trailing backslash included) | guest/kernel32/src/library.rs, guest/kernel32/src/paths.rs | Microsoft documentation ("PE Format", `SetCurrentDirectory`) |
+| `SetCurrentDirectoryW` results: the directory kept as typed, errors 2, 3, 123, 206 and 267; `GetProcAddress` error 127; `FormatMessageW` texts ending in CR LF, the last error left alone, error 317 for an unknown number; `GetProcessTimes` of a null handle | guest/kernel32 | Observed on Windows 11 via tests/programs/current_directory.c, process_times.c and format_message.c |
 | Civil date from a day count | guest/kernel32/src/time.rs | Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (public domain); reimplemented, not copied |
 | msvcrt `_iobuf` layout, `_flag` values, `_IOB_ENTRIES` (20); MinGW's `_IOLOCKED` (0x8000) handling of `_iob` streams | guest/msvcrt/src/stdio.rs | MinGW-w64 public headers (`stdio.h`, public domain) and the behavior of MinGW's static library as linked into the test programs; no code copied |
 | printf format specification syntax, Microsoft size prefixes and `%p` form; C runtime function contracts | guest/msvcrt | C standard; Microsoft documentation, "Format specification syntax" |
@@ -419,6 +421,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `guest/kernel32/src/slist.rs` | Original |
 | `guest/kernel32/src/startup.rs` | Original |
 | `guest/kernel32/src/stubs.rs` | Original |
+| `guest/kernel32/src/library.rs` | Original |
+| `guest/kernel32/src/messages.rs` | Original, the message texts included: Bathyal's own wording, not copied from or checked against Windows' |
 | `guest/ntdll/src/fls.rs` | Original |
 | `scripts/fetch-sqlite-tools.sh` | Original |
 | `tests/programs/codepage.c` | Original |
@@ -559,6 +563,36 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/delete_on_close.c` | Original |
 | `tests/programs/sqlite_official_sort.c` | Original |
 | `tests/programs/sqlite_official_sort.stdin` | Original |
+| `tests/programs/current_directory.c` | Original |
+| `tests/programs/process_times.c` | Original |
+| `tests/programs/format_message.c` | Original |
+| `tests/programs/sqlite_official_shell.c` | Original |
+| `tests/programs/sqlite_official_shell.stdin` | Original |
+| `tests/programs/sqlite_official_missing.c` | Original |
+| `tests/expected/current_directory.exitcode` | Captured on Windows 11 from tests/programs/current_directory.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/current_directory.meta` | Written with the capture of tests/programs/current_directory.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/current_directory.stdout` | Captured on Windows 11 from tests/programs/current_directory.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/current_directory.32.exitcode` | Captured on Windows 11 from tests/programs/current_directory.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/current_directory.32.meta` | Written with the capture of tests/programs/current_directory.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/current_directory.32.stdout` | Captured on Windows 11 from tests/programs/current_directory.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.exitcode` | Captured on Windows 11 from tests/programs/process_times.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.meta` | Written with the capture of tests/programs/process_times.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.stdout` | Captured on Windows 11 from tests/programs/process_times.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.32.exitcode` | Captured on Windows 11 from tests/programs/process_times.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.32.meta` | Written with the capture of tests/programs/process_times.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/process_times.32.stdout` | Captured on Windows 11 from tests/programs/process_times.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.exitcode` | Captured on Windows 11 from tests/programs/format_message.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.meta` | Written with the capture of tests/programs/format_message.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.stdout` | Captured on Windows 11 from tests/programs/format_message.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.32.exitcode` | Captured on Windows 11 from tests/programs/format_message.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.32.meta` | Written with the capture of tests/programs/format_message.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/format_message.32.stdout` | Captured on Windows 11 from tests/programs/format_message.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_shell.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_shell.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_shell.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_shell.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_shell.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_shell.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_missing.exitcode` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_missing.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_missing.meta` | Written with the capture of the official sqlite3.exe with the arguments in tests/programs/sqlite_official_missing.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_missing.stdout` | Captured on Windows 11 from the official sqlite3.exe with the arguments in tests/programs/sqlite_official_missing.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/delete_on_close.exitcode` | Captured on Windows 11 from tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/delete_on_close.meta` | Written with the capture of tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/delete_on_close.stdout` | Captured on Windows 11 from tests/programs/delete_on_close.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |

@@ -1,0 +1,13 @@
+directories
+||3
+6|in sub|1|top
+in sub|top
+1|in sub|top
+after a missing directory|top
+after a file|top
+the open database stays|3
+by its path from here|3
+failed opens
+still open|2
+timer
+1

@@ -266,6 +266,14 @@ pub struct ZoneChange {
     pub milliseconds: u16,
 }
 
+/// Processor time in nanoseconds: running the process's own code, and in the host's
+/// kernel on its behalf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CpuTimes {
+    pub user_ns: u64,
+    pub kernel_ns: u64,
+}
+
 /// `Platform::guest_clock` clock number: what `monotonic_ns` reads.
 pub const GUEST_CLOCK_MONOTONIC: u32 = 0;
 /// `Platform::guest_clock` clock number: what `realtime_ns` reads.
@@ -365,6 +373,9 @@ pub trait Platform: Sync {
 
     /// Wall-clock time: nanoseconds since 1970-01-01 00:00:00 UTC.
     fn realtime_ns(&self) -> u64;
+
+    /// Processor time all threads of the process have used so far.
+    fn cpu_times(&self) -> CpuTimes;
 
     /// The time zone the host shows local time in. A backend that has none keeps UTC.
     fn time_zone(&self) -> TimeZone {

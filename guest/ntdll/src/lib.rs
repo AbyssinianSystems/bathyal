@@ -94,6 +94,7 @@ syscall_stub!(NtFlushBuffersFile, abi::NT_FLUSH_BUFFERS_FILE);
 syscall_stub!(NtLockFile, abi::NT_LOCK_FILE);
 syscall_stub!(NtUnlockFile, abi::NT_UNLOCK_FILE);
 syscall_stub!(NtQueryVolumeInformationFile, abi::NT_QUERY_VOLUME_INFORMATION_FILE);
+syscall_stub!(NtQueryInformationProcess, abi::NT_QUERY_INFORMATION_PROCESS);
 syscall_stub!(BathyalCreateThread, abi::NT_BATHYAL_CREATE_THREAD);
 syscall_stub!(BathyalWaitOnAddress, abi::NT_BATHYAL_WAIT_ON_ADDRESS);
 syscall_stub!(BathyalWakeAddress, abi::NT_BATHYAL_WAKE_ADDRESS);

@@ -1,0 +1,14 @@
+Kernel32.dll: found 1
+same without .dll and in another case: 1 1
+GetProcessTimes: found 1
+a missing function: found 0, error 127
+in another case: found 0, error 127
+a found function works: 1
+times: 1
+created before now and within a minute: 1
+used less than a minute: 1 1
+user time grew by 0.1 s: 1
+kernel time did not shrink: 1
+same creation time: 1
+sleeping 0.3 s used less than 0.1 s: 1
+a null handle: 0, error 6

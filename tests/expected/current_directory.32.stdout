@@ -1,0 +1,45 @@
+create top.txt: 1
+a directory: 1
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+create in.txt: 1
+  in.txt exists: 1
+  top.txt exists: 0
+  ..\top.txt exists: 1
+  C:in.txt exists: 1
+the program's path is the same: 1
+in another thread
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+one inside it, with a separator: 1
+  now in "Dir\sub", length right 1, file.txt is "Dir\sub\file.txt"
+its parent: 1
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+the same directory: 1
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a missing name: 0, error 2
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+in a missing directory: 0, error 3
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a file: 0, error 267
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a file and a separator: 0, error 267
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+an empty name: 0, error 123
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a name that is not valid: 0, error 123
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a drive that is not there: 0, error 3
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+a name of 399 characters: 0, error 206
+  now in "Dir", length right 1, file.txt is "Dir\file.txt"
+the start, by full path: 1
+  now in "", length right 1, file.txt is "file.txt"
+another case and slashes: 1
+  now in "DIR\SUB", length right 1, file.txt is "DIR\SUB\file.txt"
+two up: 1
+  now in "", length right 1, file.txt is "file.txt"
+spaces and periods at the end: 1
+  now in "dir", length right 1, file.txt is "dir\file.txt"
+back: 1
+  now in "", length right 1, file.txt is "file.txt"
+cleaned up: 1
+the root: 1, length 3, as given 1

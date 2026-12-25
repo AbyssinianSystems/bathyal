@@ -499,6 +499,8 @@ wow64_calls! {
     NtLockFile = abi::NT_LOCK_FILE, [HANDLE, HANDLE, VALUE, VALUE, IO_STATUS, VALUE, VALUE, VALUE, VALUE, VALUE];
     NtUnlockFile = abi::NT_UNLOCK_FILE, [HANDLE, IO_STATUS, VALUE, VALUE, VALUE];
     NtQueryVolumeInformationFile = abi::NT_QUERY_VOLUME_INFORMATION_FILE, [HANDLE, IO_STATUS, VALUE, VALUE, VALUE];
+    // ProcessTimes only, whose structure is the same at both sizes.
+    NtQueryInformationProcess = abi::NT_QUERY_INFORMATION_PROCESS, [HANDLE, VALUE, VALUE, VALUE, VALUE];
     BathyalCreateThread = abi::NT_BATHYAL_CREATE_THREAD, [VALUE, VALUE, VALUE, VALUE, VALUE, POINTER_SIZED, VALUE];
     BathyalWaitOnAddress = abi::NT_BATHYAL_WAIT_ON_ADDRESS, [VALUE, VALUE, VALUE];
     BathyalWakeAddress = abi::NT_BATHYAL_WAKE_ADDRESS, [VALUE, VALUE];

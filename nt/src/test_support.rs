@@ -258,6 +258,10 @@ impl Platform for MockPlatform {
         self.now.load(Ordering::Relaxed)
     }
 
+    fn cpu_times(&self) -> platform::CpuTimes {
+        platform::CpuTimes { user_ns: 2_000_000_000, kernel_ns: 30_000 }
+    }
+
     fn processor_count(&self) -> u32 {
         4
     }

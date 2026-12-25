@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! System-wide queries: the time of day, the time zone, the performance counter and
-//! basic system information.
+//! basic system information; and the process's own times.
 //!
 //! Original. System time counts 100 ns intervals since 1601-01-01 UTC, as Windows
 //! documents for FILETIME. The performance counter runs at 10 MHz, the frequency
@@ -8,12 +8,17 @@
 
 use platform::{Platform, SyscallFrame, TimeZone, ZoneChange};
 use windows_sys::Wdk::System::SystemInformation::SystemBasicInformation;
-use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS, SYSTEMTIME};
+use windows_sys::Wdk::System::SystemServices::KERNEL_USER_TIMES;
+use windows_sys::Wdk::System::Threading::ProcessTimes;
+use windows_sys::Win32::Foundation::{
+    NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_OBJECT_TYPE_MISMATCH, STATUS_SUCCESS, SYSTEMTIME,
+};
 use windows_sys::Win32::System::Time::TIME_ZONE_INFORMATION;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
 use crate::guest;
 use crate::abi::{PERFORMANCE_FREQUENCY, UNIX_EPOCH_AS_FILETIME};
+use crate::handles::CURRENT_PROCESS;
 use crate::syscalls::Nt;
 
 const _: () = assert!(
@@ -82,6 +87,32 @@ impl<P: Platform> Nt<P> {
         status(guest::write(self.platform, counter, count).and_then(|()| guest::write_optional(self.platform, frequency, PERFORMANCE_FREQUENCY)))
     }
 
+    /// NtQueryInformationProcess(ProcessHandle, Class, *Information, Length,
+    /// *ReturnLength). ProcessTimes of the current process only.
+    pub fn query_information_process(&self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
+        let (process, class, info, length, returned) = (f.arg(0), f.arg(1) as i32, f.arg(2), f.arg(3) as u32 as usize, f.arg(4));
+        if class != ProcessTimes {
+            return Err(self.not_implemented(format_args!("NtQueryInformationProcess class {class}")));
+        }
+        let size = size_of::<KERNEL_USER_TIMES>();
+        if length != size {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        if process != CURRENT_PROCESS {
+            // There are no real process handles.
+            return Err(if self.handles.get(process).is_some() { STATUS_OBJECT_TYPE_MISMATCH } else { STATUS_INVALID_HANDLE });
+        }
+        let used = self.platform.cpu_times();
+        let times = KERNEL_USER_TIMES {
+            CreateTime: (UNIX_EPOCH_AS_FILETIME + self.started_ns / 100) as i64,
+            ExitTime: 0,
+            KernelTime: (used.kernel_ns / 100) as i64,
+            UserTime: (used.user_ns / 100) as i64,
+        };
+        guest::write(self.platform, info, times)?;
+        guest::write_optional(self.platform, returned, size as u32)
+    }
+
     /// NtQuerySystemInformation(Class, *Information, Length, *ReturnLength).
     /// SystemBasicInformation only, and of it only the documented
     /// NumberOfProcessors; the reserved fields are zero.
@@ -114,7 +145,7 @@ mod tests {
     use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
     use super::*;
-    use crate::handles::Handles;
+    use crate::handles::{Handles, Object};
     use crate::test_support::{Call, MockPlatform};
 
     fn nt() -> (Nt<MockPlatform>, &'static MockPlatform) {
@@ -133,6 +164,29 @@ mod tests {
         let args = vec![&mut count as *mut _ as u64, &mut freq as *mut _ as u64];
         assert_eq!(nt.query_performance_counter(&Call { args, ..Call::default() }), STATUS_SUCCESS);
         assert_eq!((count, freq), (15_000_000, 10_000_000));
+    }
+
+    #[test]
+    fn process_times_are_the_current_process_only() {
+        let platform: &'static MockPlatform = Box::leak(Box::default());
+        platform.now.store(1_500_000_000, Ordering::Relaxed);
+        let mut nt = Nt::new(platform, Handles::default(), crate::vm::AddressSpace::new(platform.page_size()));
+        platform.now.store(9_000_000_000, Ordering::Relaxed);
+        let std = nt.handles.insert(Object::Std(platform::StdStream::Input));
+        let (mut times, mut returned) = (KERNEL_USER_TIMES::default(), 0u32);
+        let mut query = |process: u64, class: i32, length: u64| {
+            let args = vec![process, class as u64, &raw mut times as u64, length, &raw mut returned as u64];
+            nt.query_information_process(&Call { args, ..Call::default() })
+        };
+        assert_eq!(query(CURRENT_PROCESS, ProcessTimes, 31), Err(STATUS_INFO_LENGTH_MISMATCH));
+        assert_eq!(query(0, ProcessTimes, 32), Err(STATUS_INVALID_HANDLE));
+        assert_eq!(query(std, ProcessTimes, 32), Err(STATUS_OBJECT_TYPE_MISMATCH));
+        assert_eq!(query(CURRENT_PROCESS, 0, 32), Err(windows_sys::Win32::Foundation::STATUS_NOT_IMPLEMENTED));
+        // The length is 32 bits: the rest of its register means nothing.
+        assert_eq!(query(CURRENT_PROCESS, ProcessTimes, 0xDEAD_0000_0020), Ok(()));
+        assert_eq!(returned, 32);
+        assert_eq!((times.CreateTime as u64, times.ExitTime), (UNIX_EPOCH_AS_FILETIME + 15_000_000, 0));
+        assert_eq!((times.KernelTime, times.UserTime), (300, 20_000_000));
     }
 
     #[test]

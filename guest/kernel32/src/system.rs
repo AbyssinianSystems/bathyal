@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Bathyal-guest-exception
-//! Process and system queries, error modes, console control and the debugger and
-//! library functions programs import but Bathyal does not support yet.
+//! Process and system queries, error modes, console control and module
+//! handles. Loading libraries is in library.rs.
 //!
 //! Original, from the Win32 documentation. GetSystemInfo reports the x64 values
 //! Windows documents for every system (4 KiB pages, 64 KiB allocation granularity,
@@ -128,12 +128,6 @@ pub extern "system" fn DebugBreak() {
 #[unsafe(no_mangle)]
 pub extern "system" fn OutputDebugStringA(_text: *const u8) {}
 
-#[unsafe(no_mangle)]
-pub extern "system" fn FormatMessageW(_flags: u32, _source: *const c_void, _id: u32, _language: u32, _buffer: *mut u16, _size: u32, _args: *const c_void) -> u32 {
-    not_implemented("kernel32.FormatMessageW");
-    0
-}
-
 /// The executable's load address from the PEB, for GetModuleHandle(NULL).
 pub fn image_base() -> HMODULE {
     // SAFETY: Bathyal builds the TEB and PEB before guest code runs.
@@ -197,32 +191,4 @@ pub extern "system" fn LoadLibraryExW(_name: *const u16, _file: HANDLE, _flags: 
     not_implemented("kernel32.LoadLibraryExW");
     set_last_error(ERROR_MOD_NOT_FOUND);
     ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn LoadLibraryA(_name: *const u8) -> HMODULE {
-    not_implemented("kernel32.LoadLibraryA");
-    ptr::null_mut()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn LoadLibraryW(_name: *const u16) -> HMODULE {
-    not_implemented("kernel32.LoadLibraryW");
-    ptr::null_mut()
-}
-
-// An HMODULE is an opaque value here, never dereferenced.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-#[unsafe(no_mangle)]
-pub extern "system" fn FreeLibrary(_module: HMODULE) -> BOOL {
-    not_implemented("kernel32.FreeLibrary");
-    FALSE
-}
-
-// An HMODULE is an opaque value here, never dereferenced.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-#[unsafe(no_mangle)]
-pub extern "system" fn GetProcAddress(_module: HMODULE, _name: *const u8) -> *const c_void {
-    not_implemented("kernel32.GetProcAddress");
-    ptr::null()
 }

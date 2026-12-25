@@ -41,7 +41,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTarget, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame, TimeZone,
+    Access, CpuTimes, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTarget, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame, TimeZone,
 };
 
 mod wayland;
@@ -1121,6 +1121,18 @@ impl Platform for LinuxPlatform {
         // SAFETY: valid out pointer.
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
         ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+
+    fn cpu_times(&self) -> CpuTimes {
+        // SAFETY: all-zero is a valid rusage, and the call only writes to it. It cannot
+        // fail with these arguments.
+        let usage = unsafe {
+            let mut usage: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+            usage
+        };
+        let ns = |t: libc::timeval| t.tv_sec as u64 * 1_000_000_000 + t.tv_usec as u64 * 1_000;
+        CpuTimes { user_ns: ns(usage.ru_utime), kernel_ns: ns(usage.ru_stime) }
     }
 
     fn time_zone(&self) -> TimeZone {
