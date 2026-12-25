@@ -60,6 +60,8 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `GetModuleFileNameW` cutting a path that does not fit, `GetConsoleMode` and `SetConsoleMode` on a pipe (error 6), missing modules (error 126) | guest/kernel32/src/startup.rs, guest/kernel32/src/system.rs | Observed on Windows 11 via tests/programs/startup.c |
 | Fiber-local storage without fibers: callbacks at thread end and process exit with the value still set, and from `FlsFree` with it cleared | guest/ntdll/src/fls.rs, guest/kernel32/src/lib.rs | Observed on Windows 11 via tests/programs/fls.c |
 | `GetFileInformationByHandle` on files, a directory and a pipe (attributes 0x80, no size or times), `GetCurrentDirectoryW` sizes | guest/kernel32/src/files.rs, guest/kernel32/src/paths.rs | Observed on Windows 11 via tests/programs/file_info.c |
+| `FindFirstFileW` and `FindFirstFileExW` listings and errors: 2 (no match, or the root of a drive), 3 (a missing directory or an empty name), 87 (a trailing separator, even after a missing directory or a file), 267 (inside a file) | guest/kernel32/src/files.rs | Observed on Windows 11 via tests/programs/find_ex.c |
+| What the read-only attribute refuses and the errors it gives, and `SetFileTime` leaving null and zero times alone and needing `FILE_WRITE_ATTRIBUTES` | nt/src/files.rs, guest/kernel32/src/files.rs | Microsoft documentation (`SetFileAttributesW`, `SetFileTime`, `FILE_BASIC_INFORMATION`), Observed on Windows 11 via tests/programs/file_attributes.c |
 | `FileTimeToSystemTime` range (everything below 2^63) | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/filetime.c |
 | Which time zones `SystemTimeToTzSpecificLocalTime` refuses, and changes given as dates | guest/kernel32/src/time.rs | Observed on Windows 11 via tests/programs/timezone.c |
 | Quoting arguments into a command line; its longest length (32767 with the NUL) | nt/src/process.rs | Microsoft documentation, "Parsing C++ command-line arguments" and `CreateProcessW`; checked on Windows 11 via tests/programs/args.c |
@@ -450,6 +452,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/file_info.32.exitcode` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
 | `tests/expected/file_info.32.meta` | Written with the capture of tests/programs/file_info.c built for i686 |
 | `tests/expected/file_info.32.stdout` | Captured on Windows 11 from tests/programs/file_info.c built for i686 |
+| `tests/programs/file_attributes.c` | Original |
+| `tests/expected/file_attributes.exitcode` | Captured on Windows 11 from tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.meta` | Written with the capture of tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.stdout` | Captured on Windows 11 from tests/programs/file_attributes.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.exitcode` | Captured on Windows 11 from tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.meta` | Written with the capture of tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/file_attributes.32.stdout` | Captured on Windows 11 from tests/programs/file_attributes.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/programs/filetime.c` | Original |
 | `tests/expected/filetime.exitcode` | Captured on Windows 11 from tests/programs/filetime.c |
 | `tests/expected/filetime.meta` | Written with the capture of tests/programs/filetime.c |
@@ -510,12 +519,18 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/programs/timezone.c` | Original |
 | `tests/programs/sqlite_official_time.c` | Original |
 | `tests/programs/sqlite_official_time.stdin` | Original |
+| `tests/programs/sqlite_official_write.c` | Original |
+| `tests/programs/sqlite_official_write.stdin` | Original |
+| `tests/expected/sqlite_official_write.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_write.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_write.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_write.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `runner/tests/host_zone.c` | Original |
 | `runner/tests/host_zone.rs` | Original |
 | `runner/tests/common/mod.rs` | Original |
 | `runner/tests/find_times.c` | Original |
 | `runner/tests/find_times.rs` | Original |
 | `docs/adr/ADR-025-guest-programs-use-the-host-time-zone.md` | Original |
+| `docs/adr/ADR-026-read-only-on-the-host.md` | Original |
 | `tests/expected/sqlite_official_time.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_time.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_time.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_time.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
@@ -537,3 +552,15 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/sqlite_official_sort.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_sort.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
 | `tests/expected/sqlite_official_sort.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_sort.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/programs/find_ex.c` | Original |
+| `tests/expected/find_ex.exitcode` | Captured on Windows 11 from tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.meta` | Written with the capture of tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.stdout` | Captured on Windows 11 from tests/programs/find_ex.c; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.exitcode` | Captured on Windows 11 from tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.meta` | Written with the capture of tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/find_ex.32.stdout` | Captured on Windows 11 from tests/programs/find_ex.c built for i686; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/programs/sqlite_official_fsdir.c` | Original |
+| `tests/programs/sqlite_official_fsdir.stdin` | Original |
+| `tests/expected/sqlite_official_fsdir.exitcode` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_fsdir.meta` | Written with the capture of the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |
+| `tests/expected/sqlite_official_fsdir.stdout` | Captured on Windows 11 from the official sqlite3.exe with tests/programs/sqlite_official_fsdir.stdin; WSL interop was off, so a stand-in for `diff-run.sh --capture`, run from Git Bash, wrote it |

@@ -133,6 +133,8 @@ run_windows() {
     else
         (cd "$dir" && cmd.exe /v:on /c "$winexe$redirect & echo !ERRORLEVEL! 1>&2") >"$1" 2>"$work/windows.stderr" || true
     fi
+    # A test may leave read-only files.
+    chmod -R u+w "$dir"
     rm -rf "$dir"
     local code
     code=$(tail -n 1 "$work/windows.stderr" | tr -d '\r ')

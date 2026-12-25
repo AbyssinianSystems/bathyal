@@ -45,3 +45,4 @@ These mirror the org's BDR rules, except the threshold.
 | [ADR-023](ADR-023-wayland-display-wire-protocol.md) | Windows on Screen Through a Hand-Written Wayland Client | Approved |
 | [ADR-024](ADR-024-record-decisions-that-are-expensive-to-undo.md) | Record Only Decisions That Are Expensive to Undo | Approved |
 | [ADR-025](ADR-025-guest-programs-use-the-host-time-zone.md) | Guest Programs Use the Host's Time Zone | Approved |
+| [ADR-026](ADR-026-read-only-on-the-host.md) | How Read-Only Is Stored on the Host | Approved |

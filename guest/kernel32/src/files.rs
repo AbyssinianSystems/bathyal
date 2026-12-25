@@ -2,7 +2,7 @@
 //! Files and directories, on top of ntdll's NT file calls.
 //!
 //! Original, from the Win32 documentation of each function and behavior observed on
-//! Windows (tests/programs/files.c). Names pass to ntdll as given, relative to the
+//! Windows (tests/programs/files.c, find_ex.c). Names pass to ntdll as given, relative to the
 //! current directory; Windows would first make them full NT paths. Find handles are
 //! directory handles. Share modes are not enforced.
 
@@ -20,14 +20,14 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
+    ERROR_ALREADY_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_END_OF_FILE,
     STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, DELETE, FILE_BEGIN, FILE_CURRENT, FILE_END, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
     INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, TRUNCATE_EXISTING, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
@@ -36,7 +36,7 @@ use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolum
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
+    FindExInfoStandard, FindExSearchNameMatch, GetFileExInfoStandard, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_TYPE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows_sys::Win32::System::Ioctl::{FILE_DEVICE_CONSOLE, FILE_DEVICE_NAMED_PIPE, FILE_DEVICE_NULL};
@@ -193,7 +193,7 @@ pub unsafe extern "system" fn CreateFileW(
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
-    // SAFETY: valid pointers for the call. Attribute bits pass through and are ignored.
+    // SAFETY: valid pointers for the call. The low 16 bits are the attributes.
     let status = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE, &oa, &mut io, ptr::null(), flags & 0xffff, SHARE_ALL, disposition, options, ptr::null(), 0) };
     if status < 0 {
         // Observed on Windows: an existing file fails CREATE_NEW with ERROR_FILE_EXISTS,
@@ -353,6 +353,24 @@ pub unsafe extern "system" fn GetFileAttributesW(name: *const u16) -> u32 {
     info.map_or(INVALID_FILE_ATTRIBUTES, |i| i.FileAttributes)
 }
 
+/// Set or clear the read-only attribute, the one Bathyal keeps; see nt/src/files.rs.
+///
+/// # Safety
+/// `name` must be a NUL-terminated UTF-16 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SetFileAttributesW(name: *const u16, attributes: u32) -> BOOL {
+    // SAFETY: caller contract.
+    let handle = match unsafe { open(name, FILE_WRITE_ATTRIBUTES, 0) } {
+        Ok(h) => h,
+        Err(status) => return failed(status),
+    };
+    // Zero tells NT to leave the attributes alone; here it means none.
+    let attributes = if attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { attributes };
+    let ok = set(handle, FileBasicInformation, &FILE_BASIC_INFORMATION { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: attributes });
+    close(handle);
+    ok
+}
+
 /// # Safety
 /// `name` must be a NUL-terminated UTF-16 string.
 #[unsafe(no_mangle)]
@@ -496,9 +514,24 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
 /// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE {
+    const COLON: u16 = b':' as u16;
     // SAFETY: caller contract.
     let Some(units) = (unsafe { units(pattern) }) else { return INVALID_HANDLE_VALUE };
-    let split = units.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'));
+    // Observed on Windows: a name with nothing to search for fails before anything is
+    // opened, so a missing directory is not reported as one.
+    let separator = |c: u16| c == u16::from(b'\\') || c == u16::from(b'/');
+    let refused = match *units {
+        [] => Some(ERROR_PATH_NOT_FOUND),
+        // The root of a drive, named or not.
+        [c] | [_, COLON, c] if separator(c) => Some(ERROR_FILE_NOT_FOUND),
+        [.., c] if separator(c) => Some(ERROR_INVALID_PARAMETER),
+        _ => None,
+    };
+    if let Some(error) = refused {
+        set_last_error(error);
+        return INVALID_HANDLE_VALUE;
+    }
+    let split = units.iter().rposition(|&c| separator(c));
     // The directory part, NUL-terminated, and the name pattern after it.
     let mut dir = [0u16; 1024];
     let (dir_len, rest) = match split {
@@ -538,6 +571,21 @@ pub unsafe extern "system" fn FindFirstFileW(pattern: *const u16, data: *mut WIN
             INVALID_HANDLE_VALUE
         }
     }
+}
+
+/// Lists as FindFirstFileW does; any other level, search, filter or flag is a stub.
+///
+/// # Safety
+/// `pattern` must be a NUL-terminated UTF-16 string; `data` must be writable for a
+/// WIN32_FIND_DATAW.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn FindFirstFileExW(pattern: *const u16, level: i32, data: *mut c_void, search: i32, filter: *const c_void, flags: u32) -> HANDLE {
+    if level != FindExInfoStandard || search != FindExSearchNameMatch || !filter.is_null() || flags != 0 {
+        not_implemented("kernel32.FindFirstFileExW other than a standard search by name");
+        return INVALID_HANDLE_VALUE;
+    }
+    // SAFETY: caller contract.
+    unsafe { FindFirstFileW(pattern, data.cast()) }
 }
 
 /// # Safety
@@ -741,12 +789,19 @@ pub extern "system" fn GetFileType(file: HANDLE) -> FILE_TYPE {
     }
 }
 
+/// Set the times given; a null or zero one stays as it is.
+///
+/// # Safety
+/// Each time must be null or readable.
 // A HANDLE is an opaque value here, never dereferenced.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
-pub extern "system" fn SetFileTime(_file: HANDLE, _created: *const FILETIME, _accessed: *const FILETIME, _written: *const FILETIME) -> BOOL {
-    not_implemented("kernel32.SetFileTime");
-    FALSE
+pub unsafe extern "system" fn SetFileTime(file: HANDLE, created: *const FILETIME, accessed: *const FILETIME, written: *const FILETIME) -> BOOL {
+    let ticks = |t: *const FILETIME| {
+        // SAFETY: caller contract.
+        unsafe { t.as_ref() }.map_or(0, |t| (i64::from(t.dwHighDateTime) << 32) | i64::from(t.dwLowDateTime))
+    };
+    set(file, FileBasicInformation, &FILE_BASIC_INFORMATION { CreationTime: ticks(created), LastAccessTime: ticks(accessed), LastWriteTime: ticks(written), ChangeTime: 0, FileAttributes: 0 })
 }
 
 // A HANDLE is an opaque value here, never dereferenced.
