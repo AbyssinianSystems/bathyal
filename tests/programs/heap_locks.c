@@ -10,19 +10,24 @@
 #include <windows.h>
 
 #define THREADS 4
-#define ROUNDS 10000
+#define ROUNDS 100000
 
 static SRWLOCK shared_lock = SRWLOCK_INIT;
-static LONG counter;
+static volatile LONG counter;
+static HANDLE start;
 static volatile LONG entered;
 static DWORD thread_pid;
 
 static DWORD WINAPI count(void *arg)
 {
     (void)arg;
+    WaitForSingleObject(start, INFINITE);
     for (int i = 0; i < ROUNDS; i++) {
         AcquireSRWLockExclusive(&shared_lock);
-        counter++;
+        // Read, pause, write: without the lock, another thread's count is lost.
+        LONG seen = counter;
+        YieldProcessor();
+        counter = seen + 1;
         ReleaseSRWLockExclusive(&shared_lock);
     }
     return 0;
@@ -83,11 +88,14 @@ static void heap(void)
 static void locks(void)
 {
     HANDLE threads[THREADS];
+    start = CreateEventW(NULL, TRUE, FALSE, NULL);
     for (int i = 0; i < THREADS; i++)
         threads[i] = CreateThread(NULL, 0, count, NULL, 0, NULL);
+    SetEvent(start);
     WaitForMultipleObjects(THREADS, threads, TRUE, INFINITE);
     for (int i = 0; i < THREADS; i++)
         CloseHandle(threads[i]);
+    CloseHandle(start);
     printf("counted under the lock: %ld\n", counter);
 
     SRWLOCK lock;
