@@ -457,6 +457,11 @@ pub unsafe extern "system" fn MoveFileExW(from: *const u16, to: *const u16, flag
     if succeeded(status) { TRUE } else { FALSE }
 }
 
+/// An NT time as a FILETIME.
+fn filetime(t: i64) -> FILETIME {
+    FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
+}
+
 /// Fill `data` from the next directory entry; Err carries the failure status.
 fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND_DATAW) -> Result<(), NTSTATUS> {
     let name_offset = offset_of!(FILE_DIRECTORY_INFORMATION, FileName);
@@ -476,6 +481,9 @@ fn next_entry(dir: HANDLE, pattern: *const UNICODE_STRING, data: *mut WIN32_FIND
         ptr::write_bytes(data, 0, 1);
         let d = &mut *data;
         d.dwFileAttributes = entry.FileAttributes;
+        d.ftCreationTime = filetime(entry.CreationTime);
+        d.ftLastAccessTime = filetime(entry.LastAccessTime);
+        d.ftLastWriteTime = filetime(entry.LastWriteTime);
         d.nFileSizeHigh = (entry.EndOfFile as u64 >> 32) as u32;
         d.nFileSizeLow = entry.EndOfFile as u32;
         let n = name.len().min(d.cFileName.len() - 1);
@@ -567,14 +575,13 @@ pub unsafe extern "system" fn GetFileAttributesExW(name: *const u16, level: i32,
     let standard = query::<FILE_STANDARD_INFORMATION>(handle, FileStandardInformation);
     close(handle);
     let (Ok(basic), Ok(standard)) = (basic, standard) else { return FALSE };
-    let time = |t: i64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
     // SAFETY: caller contract.
     unsafe {
         *info.cast::<WIN32_FILE_ATTRIBUTE_DATA>() = WIN32_FILE_ATTRIBUTE_DATA {
             dwFileAttributes: basic.FileAttributes,
-            ftCreationTime: time(basic.CreationTime),
-            ftLastAccessTime: time(basic.LastAccessTime),
-            ftLastWriteTime: time(basic.LastWriteTime),
+            ftCreationTime: filetime(basic.CreationTime),
+            ftLastAccessTime: filetime(basic.LastAccessTime),
+            ftLastWriteTime: filetime(basic.LastWriteTime),
             nFileSizeHigh: (standard.EndOfFile as u64 >> 32) as u32,
             nFileSizeLow: standard.EndOfFile as u32,
         };
@@ -607,14 +614,13 @@ pub unsafe extern "system" fn GetFileInformationByHandle(file: HANDLE, info: *mu
     if !succeeded(status) {
         return FALSE;
     }
-    let time = |t: i64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
     // SAFETY: caller contract.
     unsafe {
         *info = BY_HANDLE_FILE_INFORMATION {
             dwFileAttributes: basic.FileAttributes,
-            ftCreationTime: time(basic.CreationTime),
-            ftLastAccessTime: time(basic.LastAccessTime),
-            ftLastWriteTime: time(basic.LastWriteTime),
+            ftCreationTime: filetime(basic.CreationTime),
+            ftLastAccessTime: filetime(basic.LastAccessTime),
+            ftLastWriteTime: filetime(basic.LastWriteTime),
             dwVolumeSerialNumber: volume.VolumeSerialNumber,
             nFileSizeHigh: (standard.EndOfFile as u64 >> 32) as u32,
             nFileSizeLow: standard.EndOfFile as u32,
