@@ -2,5 +2,6 @@
 ; 32-bit kernel32 exports that forward to ntdll, where Bathyal implements them.
 ; x86 has no RtlUnwindEx or __C_specific_handler.
 EXPORTS
+    RtlCaptureContext = ntdll.RtlCaptureContext
     RtlRaiseException = ntdll.RtlRaiseException
     RtlUnwind = ntdll.RtlUnwind
