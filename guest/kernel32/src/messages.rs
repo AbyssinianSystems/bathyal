@@ -7,6 +7,7 @@
 //! sets. Their form is Windows': one sentence, a carriage return and a line feed.
 
 use core::ffi::c_void;
+use core::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BAD_LENGTH, ERROR_BROKEN_PIPE, ERROR_DIRECTORY, ERROR_DIR_NOT_EMPTY,
@@ -82,7 +83,8 @@ pub unsafe extern "system" fn FormatMessageW(flags: u32, _source: *const c_void,
     let length = text.len() + LINE_END.len();
     // `size` is the least to allocate.
     let units = (length + 1).max(size as usize);
-    let block = HeapAlloc(GetProcessHeap(), 0, 2 * units).cast::<u16>();
+    // On x86 the size in bytes may not fit.
+    let block = units.checked_mul(2).map_or(ptr::null_mut(), |bytes| HeapAlloc(GetProcessHeap(), 0, bytes).cast::<u16>());
     if block.is_null() {
         set_last_error(ERROR_NOT_ENOUGH_MEMORY);
         return 0;

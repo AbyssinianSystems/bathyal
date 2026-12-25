@@ -90,7 +90,7 @@ impl<P: Platform> Nt<P> {
     /// NtQueryInformationProcess(ProcessHandle, Class, *Information, Length,
     /// *ReturnLength). ProcessTimes of the current process only.
     pub fn query_information_process(&self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
-        let (process, class, info, length, returned) = (f.arg(0), f.arg(1) as i32, f.arg(2), f.arg(3) as usize, f.arg(4));
+        let (process, class, info, length, returned) = (f.arg(0), f.arg(1) as i32, f.arg(2), f.arg(3) as u32 as usize, f.arg(4));
         if class != ProcessTimes {
             return Err(self.not_implemented(format_args!("NtQueryInformationProcess class {class}")));
         }
@@ -182,7 +182,8 @@ mod tests {
         assert_eq!(query(0, ProcessTimes, 32), Err(STATUS_INVALID_HANDLE));
         assert_eq!(query(std, ProcessTimes, 32), Err(STATUS_OBJECT_TYPE_MISMATCH));
         assert_eq!(query(CURRENT_PROCESS, 0, 32), Err(windows_sys::Win32::Foundation::STATUS_NOT_IMPLEMENTED));
-        assert_eq!(query(CURRENT_PROCESS, ProcessTimes, 32), Ok(()));
+        // The length is 32 bits: the rest of its register means nothing.
+        assert_eq!(query(CURRENT_PROCESS, ProcessTimes, 0xDEAD_0000_0020), Ok(()));
         assert_eq!(returned, 32);
         assert_eq!((times.CreateTime as u64, times.ExitTime), (UNIX_EPOCH_AS_FILETIME + 15_000_000, 0));
         assert_eq!((times.KernelTime, times.UserTime), (300, 20_000_000));
