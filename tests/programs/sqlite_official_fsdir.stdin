@@ -10,6 +10,8 @@ select name from fsdir('TREE/sub');
 .print -- relative to a base directory
 select name, data from fsdir('Sub', 'tree');
 select name from fsdir('.', 'tree');
+.print -- the current directory, without the test's own files
+select name from fsdir('.') where name = '.' or name like './tree%';
 .print -- times
 select count(*), sum(abs(mtime - unixepoch('now')) < 60) from fsdir('tree');
 .print -- the files read back
