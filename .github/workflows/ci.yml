@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     # A full run takes about 3 minutes; diff-run.sh limits each test (#54).
     timeout-minutes: 30
+    env:
+      # diff-run.sh keeps the output of a failing test here.
+      BATHYAL_FAILURE_DIR: ${{ github.workspace }}/build/failures
     steps:
       # Actions are pinned to a commit; Dependabot proposes updates.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,3 +110,12 @@ jobs:
             echo "the tests above still skip their i686 build" >&2
             exit 1
           fi
+
+      - name: Upload the output of failing tests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-failures
+          path: build/failures
+          # Nothing to upload when the job failed before or outside the tests.
+          if-no-files-found: ignore

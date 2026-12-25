@@ -48,6 +48,8 @@
 # i686 build only. A pending test stays PENDING whatever stubs it hits.
 #
 # Environment: BATHYAL_BIN (default target/debug/bathyal), BATHYAL_TIMEOUT.
+# With BATHYAL_FAILURE_DIR set, a run that fails also leaves what it wanted, what it
+# got and Bathyal's stderr in BATHYAL_FAILURE_DIR/TEST (CI uploads it).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -286,5 +288,12 @@ elif [ $timed_out -eq 1 ]; then
 else
     echo "FAIL $name"
     show_stderr all
+fi
+if [ $status -ne 0 ] && [ -n "${BATHYAL_FAILURE_DIR:-}" ]; then
+    mkdir -p "$BATHYAL_FAILURE_DIR/$name"
+    cp "$work"/want.* "$work"/got.* "$BATHYAL_FAILURE_DIR/$name/"
+    if [ -f "$work/bathyal.stderr" ]; then
+        cp "$work/bathyal.stderr" "$BATHYAL_FAILURE_DIR/$name/"
+    fi
 fi
 exit $status
