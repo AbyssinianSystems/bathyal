@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bathyal-allow-stub-32: kernel32.GetModuleHandleA
+// bathyal-allow-stub-32: kernel32.GetModuleHandleW
 //
 // FindFirstFileExW as sqlite3.exe's C runtime calls it: the standard information
 // level, a search by name, no filter and no flags. The listings use a directory made
 // here, because the current directory holds different files on each side.
+// Printing a wide name makes MinGW's i686 wcrtomb look for msvcrt.dll with
+// GetModuleHandleW, and it falls back when there is none.
 
 #include <stdio.h>
 #include <string.h>
