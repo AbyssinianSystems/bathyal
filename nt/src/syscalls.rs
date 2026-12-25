@@ -69,6 +69,8 @@ pub struct Nt<P: Platform + 'static> {
     /// Files to delete when their last handle closes.
     pub(crate) delete_on_close: Vec<crate::files::DeleteOnClose>,
     console: Console,
+    /// When the process started, in `Platform::realtime_ns` time.
+    pub(crate) started_ns: u64,
 }
 
 impl<P: Platform> Nt<P> {
@@ -86,6 +88,7 @@ impl<P: Platform> Nt<P> {
             locks: Vec::new(),
             delete_on_close: Vec::new(),
             console: Console::default(),
+            started_ns: platform.realtime_ns(),
         }
     }
 
@@ -831,6 +834,7 @@ impl<P: Platform> Nt<P> {
             abi::NT_QUERY_SYSTEM_TIME => self.query_system_time(f),
             abi::NT_QUERY_PERFORMANCE_COUNTER => self.query_performance_counter(f),
             abi::NT_QUERY_SYSTEM_INFORMATION => self.query_system_information(f),
+            abi::NT_QUERY_INFORMATION_PROCESS => status(self.query_information_process(f)),
             abi::NT_BATHYAL_QUERY_TIME_ZONE => self.query_time_zone(f),
             abi::NT_FLUSH_BUFFERS_FILE => status(self.flush_buffers_file(f)),
             abi::NT_UNLOCK_FILE => status(self.unlock_file(f)),
