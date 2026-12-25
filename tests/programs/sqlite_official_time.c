@@ -6,6 +6,6 @@
 // bathyal-allow-stub: kernel32.LoadLibraryExW
 //
 // Local time and file times in the official sqlite3.exe. TZ fixes the zone its C
-// runtime converts with, on both sides. A file's time still goes through the
-// machine's own zone, so it is only compared with the clock, to within 25 hours.
+// runtime converts with, on both sides. A file just written has the time of now in
+// UTC, whatever the zone; a minute's difference is allowed for a slow machine.
 // See sqlite_official.c.

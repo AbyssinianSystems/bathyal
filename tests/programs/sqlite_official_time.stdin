@@ -5,4 +5,4 @@ select 'after the change', datetime('2024-03-10 09:00:00', 'localtime');
 select 'to utc', datetime('2024-01-15 05:00:00', 'utc'), datetime('2024-07-15 06:00:00', 'utc');
 select 'epoch', datetime(0, 'unixepoch', 'localtime');
 select 'write', writefile('note.txt', 'hello');
-select 'file', name, data, abs(mtime - unixepoch('now')) < 90000 from fsdir('note.txt');
+select 'file', name, data, abs(mtime - unixepoch('now')) < 60 from fsdir('note.txt');
