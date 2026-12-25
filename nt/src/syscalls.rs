@@ -821,6 +821,7 @@ impl<P: Platform> Nt<P> {
             abi::NT_QUERY_SYSTEM_TIME => self.query_system_time(f),
             abi::NT_QUERY_PERFORMANCE_COUNTER => self.query_performance_counter(f),
             abi::NT_QUERY_SYSTEM_INFORMATION => self.query_system_information(f),
+            abi::NT_BATHYAL_QUERY_TIME_ZONE => self.query_time_zone(f),
             abi::NT_FLUSH_BUFFERS_FILE => status(self.flush_buffers_file(f)),
             abi::NT_UNLOCK_FILE => status(self.unlock_file(f)),
             abi::NT_QUERY_VOLUME_INFORMATION_FILE => status(self.query_volume_information_file(f)),

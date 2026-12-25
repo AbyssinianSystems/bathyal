@@ -104,6 +104,7 @@ syscall_stub!(BathyalNotImplemented, abi::NT_BATHYAL_NOT_IMPLEMENTED);
 syscall_stub!(BathyalWindowShow, abi::NT_BATHYAL_WINDOW_SHOW);
 syscall_stub!(BathyalWindowPresent, abi::NT_BATHYAL_WINDOW_PRESENT);
 syscall_stub!(BathyalWindowDestroy, abi::NT_BATHYAL_WINDOW_DESTROY);
+syscall_stub!(BathyalQueryTimeZone, abi::NT_BATHYAL_QUERY_TIME_ZONE);
 syscall_stub!(BathyalInputPoll, abi::NT_BATHYAL_INPUT_POLL);
 
 /// Signature shared by DLL entry points and TLS callbacks.

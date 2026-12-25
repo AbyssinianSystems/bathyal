@@ -113,6 +113,11 @@ pub const NT_BATHYAL_COPY_MEMORY: u32 = 0x1004;
 /// with the longest NT name fits.
 pub const COPY_MEMORY_LIMIT: usize = 0x2_0000;
 
+/// Bathyal-private: `BathyalQueryTimeZone(*TIME_ZONE_INFORMATION)` writes the host's
+/// time zone. The structure is the same for 32-bit and 64-bit guests. Windows uses an
+/// `NtQuerySystemInformation` class that windows-rs metadata does not describe.
+pub const NT_BATHYAL_QUERY_TIME_ZONE: u32 = 0x1005;
+
 /// Bathyal-private `NtQueryInformationThread` class: the thread's exit status as a
 /// u32, STATUS_PENDING (STILL_ACTIVE) while it runs. Windows reports this in
 /// `THREAD_BASIC_INFORMATION`, which windows-rs metadata does not describe.

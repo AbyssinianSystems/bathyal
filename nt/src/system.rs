@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! System-wide queries: the time of day, the performance counter and basic system
-//! information.
+//! System-wide queries: the time of day, the time zone, the performance counter and
+//! basic system information.
 //!
 //! Original. System time counts 100 ns intervals since 1601-01-01 UTC, as Windows
 //! documents for FILETIME. The performance counter runs at 10 MHz, the frequency
 //! Windows reports on current x64 systems.
 
-use platform::{Platform, SyscallFrame};
+use platform::{Platform, SyscallFrame, TimeZone, ZoneChange};
 use windows_sys::Wdk::System::SystemInformation::SystemBasicInformation;
-use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
+use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS, SYSTEMTIME};
+use windows_sys::Win32::System::Time::TIME_ZONE_INFORMATION;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_BASIC_INFORMATION;
 
 use crate::guest;
@@ -24,7 +25,43 @@ fn status(result: Result<(), NTSTATUS>) -> NTSTATUS {
     result.err().unwrap_or(STATUS_SUCCESS)
 }
 
+/// A change as Windows writes one that comes every year: year 0, and the week in wDay.
+fn change(c: ZoneChange) -> SYSTEMTIME {
+    SYSTEMTIME {
+        wYear: 0,
+        wMonth: c.month.into(),
+        wDayOfWeek: c.weekday.into(),
+        wDay: c.week.into(),
+        wHour: c.hour.into(),
+        wMinute: c.minute.into(),
+        wSecond: c.second.into(),
+        wMilliseconds: c.milliseconds,
+    }
+}
+
+fn zone_information(zone: &TimeZone) -> TIME_ZONE_INFORMATION {
+    // Cut to 31 characters: the last is a null.
+    let name = |text: &str| {
+        let mut name = [0; 32];
+        name[..31].iter_mut().zip(text.encode_utf16()).for_each(|(to, from)| *to = from);
+        name
+    };
+    let mut information = TIME_ZONE_INFORMATION { Bias: zone.bias, StandardName: name(&zone.name), DaylightName: name(&zone.name), ..Default::default() };
+    if let Some(daylight) = &zone.daylight {
+        information.StandardDate = change(daylight.ends);
+        information.DaylightName = name(&daylight.name);
+        information.DaylightDate = change(daylight.starts);
+        information.DaylightBias = daylight.bias - zone.bias;
+    }
+    information
+}
+
 impl<P: Platform> Nt<P> {
+    /// BathyalQueryTimeZone(*TimeZoneInformation)
+    pub fn query_time_zone(&self, f: &dyn SyscallFrame) -> NTSTATUS {
+        status(guest::write(self.platform, f.arg(0), zone_information(&self.platform.time_zone())))
+    }
+
     /// NtQuerySystemTime(*SystemTime)
     pub fn query_system_time(&self, f: &dyn SyscallFrame) -> NTSTATUS {
         let out = f.arg(0);
@@ -96,6 +133,24 @@ mod tests {
         let args = vec![&mut count as *mut _ as u64, &mut freq as *mut _ as u64];
         assert_eq!(nt.query_performance_counter(&Call { args, ..Call::default() }), STATUS_SUCCESS);
         assert_eq!((count, freq), (15_000_000, 10_000_000));
+    }
+
+    #[test]
+    fn time_zone_is_written_as_windows_does() {
+        use platform::ZoneDaylight;
+        let starts = ZoneChange { month: 3, week: 2, hour: 2, ..ZoneChange::default() };
+        let ends = ZoneChange { month: 11, week: 1, hour: 2, ..ZoneChange::default() };
+        let daylight = ZoneDaylight { name: "MDT".into(), bias: 360, starts, ends };
+        let zone = zone_information(&TimeZone { name: "a name of more than thirty-one characters".into(), bias: 420, daylight: Some(daylight) });
+        assert_eq!((zone.Bias, zone.StandardBias, zone.DaylightBias), (420, 0, -60));
+        assert_eq!((zone.DaylightDate.wMonth, zone.DaylightDate.wDay, zone.StandardDate.wMonth, zone.StandardDate.wDay), (3, 2, 11, 1));
+        assert!(zone.StandardName[30] != 0 && zone.StandardName[31] == 0);
+        assert_eq!(zone.DaylightName[..4], [77, 68, 84, 0]);
+
+        let (nt, _) = nt();
+        let mut utc = TIME_ZONE_INFORMATION { Bias: 1, ..Default::default() };
+        assert_eq!(nt.query_time_zone(&Call { args: vec![&mut utc as *mut _ as u64], ..Call::default() }), STATUS_SUCCESS);
+        assert_eq!((utc.Bias, utc.StandardDate.wMonth, utc.StandardName[0]), (0, 0, u16::from(b'U')));
     }
 
     #[test]

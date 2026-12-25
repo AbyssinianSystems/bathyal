@@ -44,3 +44,4 @@ These mirror the org's BDR rules, except the threshold.
 | [ADR-022](ADR-022-waits-queue-on-their-objects.md) | Blocked Waits Queue on Their Objects | Approved |
 | [ADR-023](ADR-023-wayland-display-wire-protocol.md) | Windows on Screen Through a Hand-Written Wayland Client | Approved |
 | [ADR-024](ADR-024-record-decisions-that-are-expensive-to-undo.md) | Record Only Decisions That Are Expensive to Undo | Approved |
+| [ADR-025](ADR-025-guest-programs-use-the-host-time-zone.md) | Guest Programs Use the Host's Time Zone | Approved |
