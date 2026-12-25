@@ -1,0 +1,19 @@
+select 'write', writefile('tree/b.txt', 'bb'), writefile('tree/A.txt', 'a'), writefile('tree/Sub/deep/c.txt', 'ccc'), writefile('tree/Sub/d.dat', ''), writefile('tree/z', 'z');
+.print -- the tree in the order fsdir gives it
+select name, mode, data, level from fsdir('tree');
+.print -- one level
+select name from fsdir('tree') where level <= 2;
+.print -- backslashes, a trailing slash and another case
+select name from fsdir('tree\Sub');
+select name from fsdir('tree/Sub/');
+select name from fsdir('TREE/sub');
+.print -- relative to a base directory
+select name, data from fsdir('Sub', 'tree');
+select name from fsdir('.', 'tree');
+.print -- times
+select count(*), sum(abs(mtime - unixepoch('now')) < 60) from fsdir('tree');
+.print -- the files read back
+select name, length(data) from fsdir('tree') where data is not null order by name desc;
+.print -- a directory that is not there
+select name from fsdir('missing');
+select name from fsdir('tree/missing');
