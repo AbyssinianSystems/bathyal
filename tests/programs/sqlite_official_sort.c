@@ -2,7 +2,6 @@
 // bathyal-setup: fetch-sqlite-tools.sh
 // bathyal-prebuilt: build/sqlite-tools/sqlite3.exe
 // bathyal-args: a.db
-// bathyal-pending: CreateFileW refuses FILE_FLAG_DELETE_ON_CLOSE (#137)
 // bathyal-allow-stub: kernel32.GetModuleHandleExW
 // bathyal-allow-stub: kernel32.LoadLibraryExW
 //

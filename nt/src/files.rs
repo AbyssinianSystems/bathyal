@@ -9,7 +9,9 @@
 //! Windows: the exact name first, then a scan of its directory. Times are the host's;
 //! the last access and last write times can be set. Of the attributes only read-only
 //! is kept. Share modes are not kept. Byte-range locks are kept per file object and checked
-//! against each other and against reads and writes, as Windows does.
+//! against each other and against reads and writes, as Windows does. A file opened
+//! with FILE_DELETE_ON_CLOSE goes when its last handle closes, or when the process
+//! exits.
 
 // windows-sys spells the information classes as NT does (FileBasicInformation),
 // and they are matched on as constants.
@@ -33,17 +35,17 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileStandardInformation, FILE_BASIC_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_POSITION_INFORMATION,
     FILE_RENAME_INFORMATION, FILE_STANDARD_INFORMATION, FILE_SUPERSEDE, FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT,
-    FILE_NO_INTERMEDIATE_BUFFERING, FILE_RANDOM_ACCESS, FILE_SEQUENTIAL_ONLY, FILE_WRITE_THROUGH,
+    FILE_DELETE_ON_CLOSE, FILE_NO_INTERMEDIATE_BUFFERING, FILE_RANDOM_ACCESS, FILE_SEQUENTIAL_ONLY, FILE_WRITE_THROUGH,
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_CANNOT_DELETE, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
+    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_CANNOT_DELETE, STATUS_DELETE_PENDING, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
     STATUS_FILE_IS_A_DIRECTORY, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_A_DIRECTORY,
     STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_INVALID,
     STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH, STATUS_SUCCESS, STATUS_UNEXPECTED_IO_ERROR,
     UNICODE_STRING,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_TEMPORARY};
 use windows_sys::Win32::System::WindowsProgramming::{FILE_CREATED, FILE_OPENED, FILE_OVERWRITTEN, FILE_SUPERSEDED};
 
 use crate::abi;
@@ -59,15 +61,39 @@ const READ_ACCESS: u32 = 0x0000_0001 | 0x8000_0000 | 0x1000_0000 | MAXIMUM_ALLOW
 const WRITE_ACCESS: u32 = 0x0000_0002 | 0x0000_0004 | 0x4000_0000 | 0x1000_0000 | MAXIMUM_ALLOWED;
 /// The same for changing times and attributes (FILE_WRITE_ATTRIBUTES).
 const WRITE_ATTRIBUTES_ACCESS: u32 = 0x0000_0100 | 0x4000_0000 | 0x1000_0000 | MAXIMUM_ALLOWED;
+/// Access that allows deleting: DELETE, GENERIC_ALL or MAXIMUM_ALLOWED.
+const DELETE_ACCESS: u32 = 0x0001_0000 | 0x1000_0000 | MAXIMUM_ALLOWED;
 
 pub struct File {
     pub host: HostFile,
+    pub id: FileId,
+    pub delete_on_close: bool,
     /// The host path it was opened by, for renames.
     pub path: String,
     pub read: bool,
     pub write: bool,
     pub write_attributes: bool,
     pub position: AtomicU64,
+}
+
+/// Which file it is, whatever its name: volume and file number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileId(u64, u64);
+
+impl From<FileInfo> for FileId {
+    fn from(info: FileInfo) -> Self {
+        Self(info.volume, info.id)
+    }
+}
+
+/// A file to delete when its last handle closes.
+#[derive(Debug)]
+pub struct DeleteOnClose {
+    id: FileId,
+    /// The host path it has now: renames change it.
+    path: String,
+    /// The handle that asked has closed, so the file can no longer be opened.
+    pending: bool,
 }
 
 /// A byte-range lock held through one file object.
@@ -364,6 +390,7 @@ impl<P: Platform> Nt<P> {
             let last = i == parts.len() - 1;
             let found = self.find(&host, part)?;
             match found {
+                Some((path, info)) if last && self.delete_pending(&path, info.into()) => return Err(STATUS_DELETE_PENDING),
                 Some((path, info)) if last => return Ok(Resolved { host: path, info: Some(info) }),
                 Some((path, info)) if info.directory => host = path,
                 None if last => return Ok(Resolved { host: join(&host, part), info: None }),
@@ -462,7 +489,7 @@ impl<P: Platform> Nt<P> {
     fn open(&mut self, out: u64, access: u32, attributes: u64, iosb: u64, file_attributes: u32, disposition: u32, options: u32) -> Result<(), NTSTATUS> {
         // Caching hints are accepted and ignored.
         let hints = FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY | FILE_RANDOM_ACCESS | FILE_NO_INTERMEDIATE_BUFFERING;
-        let known = FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT | hints;
+        let known = FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE | hints;
         if options & !known != 0 {
             return Err(self.not_implemented(format_args!("NtCreateFile options {options:#x}")));
         }
@@ -473,12 +500,22 @@ impl<P: Platform> Nt<P> {
         if dir_only && file_only {
             return Err(STATUS_INVALID_PARAMETER);
         }
+        let delete_on_close = options & FILE_DELETE_ON_CLOSE != 0;
+        if delete_on_close && access & DELETE_ACCESS == 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
         let (read, write) = (access & READ_ACCESS != 0, access & WRITE_ACCESS != 0);
         let write_attributes = access & WRITE_ATTRIBUTES_ACCESS != 0;
         if let Some(console) = self.console_named(attributes)? {
             return self.give_handle(out, iosb, Object::Std(console), FILE_OPENED);
         }
         let target = self.resolve_attributes(attributes)?;
+        if delete_on_close && (dir_only || target.info.is_some_and(|i| i.directory)) {
+            return Err(self.not_implemented(format_args!("NtCreateFile of a directory with delete-on-close")));
+        }
+        // A read-only file cannot be deleted, so it cannot be opened to be deleted either.
+        // Checked before anything is created or emptied.
+        let new_read_only = file_attributes & FILE_ATTRIBUTE_READONLY != 0;
         let (object, information) = match target.info {
             Some(_) if disposition == FILE_CREATE => return Err(STATUS_OBJECT_NAME_COLLISION),
             Some(info) if info.directory => {
@@ -499,13 +536,16 @@ impl<P: Platform> Nt<P> {
                     FILE_SUPERSEDE => (true, FILE_SUPERSEDED),
                     _ => (true, FILE_OVERWRITTEN),
                 };
+                if delete_on_close && (info.read_only || (truncate && new_read_only)) {
+                    return Err(STATUS_CANNOT_DELETE);
+                }
                 // MAXIMUM_ALLOWED takes what a read-only file still gives.
                 if info.read_only && (truncate || access & WRITE_ACCESS & !MAXIMUM_ALLOWED != 0) {
                     return Err(STATUS_ACCESS_DENIED);
                 }
                 let write = write && !info.read_only;
                 let host = self.open_host(&target.host, write || truncate, false, truncate)?;
-                (self.file(host, target.host, read, write, write_attributes), information)
+                (self.file(host, target.host, read, write, write_attributes, delete_on_close)?, information)
             }
             None if dir_only => {
                 if disposition != FILE_CREATE && disposition != FILE_OPEN_IF {
@@ -518,14 +558,71 @@ impl<P: Platform> Nt<P> {
                 if disposition == FILE_OPEN || disposition == FILE_OVERWRITE {
                     return Err(STATUS_OBJECT_NAME_NOT_FOUND);
                 }
+                if delete_on_close && new_read_only {
+                    return Err(STATUS_CANNOT_DELETE);
+                }
                 let host = self.open_host(&target.host, true, true, false)?;
-                (self.file(host, target.host, read, write, write_attributes), FILE_CREATED)
+                (self.file(host, target.host, read, write, write_attributes, delete_on_close)?, FILE_CREATED)
             }
         };
         if information != FILE_OPENED {
-            self.new_attributes(&object, file_attributes)?;
+            // Nobody can miss these on a file that goes when it is closed.
+            let ignored = if delete_on_close { FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN } else { 0 };
+            self.new_attributes(&object, file_attributes & !ignored)?;
         }
-        self.give_handle(out, iosb, object, information)
+        let delete = match &object {
+            Object::File(file) if delete_on_close => Some((file.id, file.path.clone())),
+            _ => None,
+        };
+        self.give_handle(out, iosb, object, information)?;
+        // Only now, so that a call that fails deletes nothing.
+        if let Some((id, path)) = delete {
+            if !self.delete_on_close.iter().any(|d| d.id == id) {
+                self.delete_on_close.push(DeleteOnClose { id, path, pending: false });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file at `path` is only waiting for its last handle to close.
+    fn delete_pending(&self, path: &str, id: FileId) -> bool {
+        self.delete_on_close.iter().any(|d| d.pending && d.id == id && d.path == path)
+    }
+
+    /// A handle to `file` was closed: if it was the last one, delete a file that a
+    /// handle with delete-on-close was opened to. The host file must still be open, so
+    /// that the host cannot have given its number to another file.
+    pub fn delete_closed(&mut self, file: &File) {
+        let Some(index) = self.delete_on_close.iter().position(|d| d.id == file.id) else { return };
+        self.delete_on_close[index].pending |= file.delete_on_close;
+        let open = self.handles.objects().any(|o| matches!(o, Object::File(f) if f.id == file.id));
+        if !open {
+            let delete = self.delete_on_close.swap_remove(index);
+            if delete.pending {
+                self.delete_now(&delete);
+            }
+        }
+    }
+
+    /// The process ends, which closes every handle.
+    pub fn delete_at_exit(&self) {
+        for delete in &self.delete_on_close {
+            self.delete_now(delete);
+        }
+    }
+
+    fn delete_now(&self, delete: &DeleteOnClose) {
+        // Its name may be gone, or another file's by now.
+        let result = match self.platform.file_info(&delete.path) {
+            Ok(info) if FileId::from(info) == delete.id => self.platform.remove_file(&delete.path),
+            Ok(_) => Ok(()),
+            Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            // Closing succeeds all the same, so this is the only trace.
+            self.platform.log(format_args!("delete on close: {e}"));
+        }
     }
 
     /// Give a file or directory just created or overwritten the attributes asked for.
@@ -569,8 +666,12 @@ impl<P: Platform> Nt<P> {
         Ok(())
     }
 
-    fn file(&self, host: HostFile, path: String, read: bool, write: bool, write_attributes: bool) -> Object {
-        Object::File(Arc::new(File { host, path, read, write, write_attributes, position: AtomicU64::new(0) }))
+    fn file(&self, host: HostFile, path: String, read: bool, write: bool, write_attributes: bool, delete_on_close: bool) -> Result<Object, NTSTATUS> {
+        let info = self.platform.handle_info(host).map_err(|e| {
+            self.platform.close_file(host);
+            host_status(self.platform, "file information", e)
+        })?;
+        Ok(Object::File(Arc::new(File { host, id: info.into(), delete_on_close, path, read, write, write_attributes, position: AtomicU64::new(0) })))
     }
 
     fn directory(&self, path: String, write_attributes: bool) -> Object {
@@ -796,7 +897,15 @@ impl<P: Platform> Nt<P> {
         if to.host != from && to.info.is_some_and(|i| i.read_only) {
             return Err(STATUS_ACCESS_DENIED);
         }
-        self.platform.rename(&from, &to.host, replace).map_err(|e| host_status(self.platform, "rename", e))
+        self.platform.rename(&from, &to.host, replace).map_err(|e| host_status(self.platform, "rename", e))?;
+        // Files to delete keep their place, also inside a renamed directory.
+        for delete in &mut self.delete_on_close {
+            match delete.path.strip_prefix(&from) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => delete.path = alloc::format!("{}{rest}", to.host),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// NtDeleteFile(ObjectAttributes): a file, or an empty directory.
@@ -916,9 +1025,9 @@ mod tests {
 
     use platform::{FileInfo, Platform};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-    use windows_sys::Wdk::Storage::FileSystem::{FileBasicInformation, FileRenameInformation, FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE_IF};
+    use windows_sys::Wdk::Storage::FileSystem::{FileBasicInformation, FileRenameInformation, FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE_IF};
     use windows_sys::Win32::Foundation::{
-        STATUS_ACCESS_DENIED, STATUS_CANNOT_DELETE, STATUS_INVALID_PARAMETER, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED,
+        STATUS_ACCESS_DENIED, STATUS_CANNOT_DELETE, STATUS_DELETE_PENDING, STATUS_INVALID_PARAMETER, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED,
         NTSTATUS, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_IMPLEMENTED, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_INVALID,
         STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SUCCESS, UNICODE_STRING,
     };
@@ -953,7 +1062,8 @@ mod tests {
         let oa = OBJECT_ATTRIBUTES { Length: core::mem::size_of::<OBJECT_ATTRIBUTES>() as u32, ObjectName: &us, ..unsafe { core::mem::zeroed() } };
         let mut handle = 0u64;
         let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
-        let args = vec![&mut handle as *mut _ as u64, 0xc000_0000, &oa as *const _ as u64, &mut iosb as *mut _ as u64, 0, 0, 0, disposition as u64, options as u64];
+        let delete = if options & FILE_DELETE_ON_CLOSE != 0 { 0x0001_0000 } else { 0 };
+        let args = vec![&mut handle as *mut _ as u64, 0xc000_0000 | delete, &oa as *const _ as u64, &mut iosb as *mut _ as u64, 0, 0, 0, disposition as u64, options as u64];
         let status = crate::syscalls::tests_status(nt.create_file(&Call { args, ..Call::default() }));
         (status, iosb.Information)
     }
@@ -1072,6 +1182,50 @@ mod tests {
         let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
         let args = vec![handle, &mut iosb as *mut _ as u64, buffer.as_ptr() as u64, buffer.len() as u64, FileRenameInformation as u64];
         crate::syscalls::tests_status(nt.set_information_file(&Call { args, ..Call::default() }))
+    }
+
+    #[test]
+    fn delete_on_close_waits_for_the_last_handle() {
+        let (mut nt, platform) = nt();
+        let there = |path: &str| platform.contents(path).is_some();
+        let doomed = |nt: &mut Nt<MockPlatform>, name: &str| {
+            let (status, information) = create(nt, name, FILE_OPEN_IF, FILE_DELETE_ON_CLOSE);
+            assert_eq!((status, information), (STATUS_SUCCESS, FILE_OPENED as usize));
+        };
+        // The first handle is 4, the next 8. Closed in either order.
+        doomed(&mut nt, "docs\\report.txt");
+        let other = open_existing(&mut nt, "docs\\report.txt");
+        assert_eq!(nt.close(other), STATUS_SUCCESS);
+        assert!(there("Docs/Report.TXT"), "the handle that asked is still open");
+        let other = open_existing(&mut nt, "docs\\report.txt");
+        assert_eq!(nt.close(4), STATUS_SUCCESS);
+        assert!(there("Docs/Report.TXT"), "another handle is still open");
+        for disposition in [FILE_OPEN, FILE_CREATE, FILE_OVERWRITE_IF] {
+            assert_eq!(create(&mut nt, "docs\\report.txt", disposition, 0).0, STATUS_DELETE_PENDING);
+        }
+        assert_eq!(delete(&mut nt, "docs\\report.txt"), STATUS_DELETE_PENDING);
+        assert_eq!(nt.close(other), STATUS_SUCCESS);
+        assert!(!there("Docs/Report.TXT"));
+
+        // It follows a rename, and leaves a file that took its old name.
+        platform.add("Docs/a.tmp", Node::File(Vec::new()));
+        doomed(&mut nt, "docs\\a.tmp");
+        platform.add("other.txt", Node::File(b"other".to_vec()));
+        let file = open_existing(&mut nt, "docs\\a.tmp");
+        assert_eq!(rename_over(&mut nt, file, "docs\\b.tmp"), STATUS_SUCCESS);
+        let other = open_existing(&mut nt, "other.txt");
+        assert_eq!(rename_over(&mut nt, other, "docs\\a.tmp"), STATUS_SUCCESS);
+        for handle in [4, file, other] {
+            assert_eq!(nt.close(handle), STATUS_SUCCESS);
+        }
+        assert!(!there("Docs/b.tmp"));
+        assert_eq!(platform.contents("Docs/a.tmp"), Some(Node::File(b"other".to_vec())));
+
+        // Directories are not supported, and the process ending closes everything.
+        assert_eq!(create(&mut nt, "docs", FILE_OPEN, FILE_DELETE_ON_CLOSE).0, STATUS_NOT_IMPLEMENTED);
+        doomed(&mut nt, "docs\\a.tmp");
+        nt.delete_at_exit();
+        assert!(!there("Docs/a.tmp"));
     }
 
     #[test]

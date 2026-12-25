@@ -67,6 +67,11 @@ impl Handles {
         self.slots.get(Self::index(handle)?).cloned().flatten()
     }
 
+    /// What the open handles refer to.
+    pub fn objects(&self) -> impl Iterator<Item = &Object> {
+        self.slots.iter().flatten()
+    }
+
     /// Close a handle, returning what it referred to.
     pub fn remove(&mut self, handle: u64) -> Option<Object> {
         let index = Self::index(handle)?;

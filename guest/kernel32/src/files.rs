@@ -14,7 +14,7 @@ use windows_sys::core::BOOL;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FileBasicInformation, FileDirectoryInformation, FileEndOfFileInformation, FilePositionInformation, FileRenameInformation,
-    FileStandardInformation, FILE_BASIC_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_NON_DIRECTORY_FILE,
+    FileStandardInformation, FILE_BASIC_INFORMATION, FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_NON_DIRECTORY_FILE,
     FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_POSITION_INFORMATION, FILE_RENAME_INFORMATION,
     FILE_STANDARD_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
 };
@@ -165,11 +165,11 @@ pub unsafe extern "system" fn CreateFileW(
     flags: u32,
     template: HANDLE,
 ) -> HANDLE {
-    let unsupported = FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_POSIX_SEMANTICS;
+    let unsupported = FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_POSIX_SEMANTICS;
     // SAFETY: caller contract.
     let descriptor = unsafe { security.as_ref() }.is_some_and(|s| !s.lpSecurityDescriptor.is_null());
     if descriptor || !template.is_null() || flags & unsupported != 0 {
-        not_implemented("kernel32.CreateFileW with a security descriptor, a template, or overlapped, delete-on-close, reparse or POSIX flags");
+        not_implemented("kernel32.CreateFileW with a security descriptor, a template, or overlapped, reparse or POSIX flags");
         return INVALID_HANDLE_VALUE;
     }
     let disposition = match creation {
@@ -188,13 +188,18 @@ pub unsafe extern "system" fn CreateFileW(
     if flags & FILE_FLAG_BACKUP_SEMANTICS == 0 {
         options |= FILE_NON_DIRECTORY_FILE;
     }
+    let mut access = access | SYNCHRONIZE;
+    if flags & FILE_FLAG_DELETE_ON_CLOSE != 0 {
+        options |= FILE_DELETE_ON_CLOSE;
+        access |= DELETE;
+    }
     // SAFETY: caller contract.
     let Some(nt) = (unsafe { console_name(name).or_else(|| nt_name(name)) }) else { return INVALID_HANDLE_VALUE };
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
     // SAFETY: valid pointers for the call. The low 16 bits are the attributes.
-    let status = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE, &oa, &mut io, ptr::null(), flags & 0xffff, SHARE_ALL, disposition, options, ptr::null(), 0) };
+    let status = unsafe { NtCreateFile(&mut handle, access, &oa, &mut io, ptr::null(), flags & 0xffff, SHARE_ALL, disposition, options, ptr::null(), 0) };
     if status < 0 {
         // Observed on Windows: an existing file fails CREATE_NEW with ERROR_FILE_EXISTS,
         // where other calls report ERROR_ALREADY_EXISTS.

@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// bathyal-pending: CreateFileW refuses FILE_FLAG_DELETE_ON_CLOSE (#137)
-// bathyal-pending-32: CreateFileW refuses FILE_FLAG_DELETE_ON_CLOSE (#137)
 // bathyal-allow-stub-32: kernel32.GetModuleHandleA
 //
 // Files opened with FILE_FLAG_DELETE_ON_CLOSE: when they go, and which file goes
