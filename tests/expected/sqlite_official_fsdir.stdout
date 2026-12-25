@@ -40,6 +40,16 @@ Sub/deep/c.txt|ccc
 ./Sub/deep
 ./Sub/deep/c.txt
 ./z
+-- the current directory, without the test's own files
+.
+./tree
+./tree/A.txt
+./tree/b.txt
+./tree/Sub
+./tree/Sub/d.dat
+./tree/Sub/deep
+./tree/Sub/deep/c.txt
+./tree/z
 -- times
 8|8
 -- the files read back
