@@ -37,8 +37,8 @@ use windows_sys::Win32::System::Kernel::{EXCEPTION_ROUTINE, ExceptionContinueExe
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_IMAGE};
 use windows_sys::Win32::System::Kernel::EXCEPTION_DISPOSITION;
 use windows_sys::Win32::System::SystemServices::{
-    EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUABLE, EXCEPTION_TARGET_UNWIND, EXCEPTION_UNWINDING, SCOPE_TABLE_AMD64,
-    SCOPE_TABLE_AMD64_0,
+    EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE, EXCEPTION_TARGET_UNWIND, EXCEPTION_UNWINDING,
+    SCOPE_TABLE_AMD64, SCOPE_TABLE_AMD64_0,
 };
 
 use crate::{terminate, BathyalNotImplemented, NtContinue, NtQueryVirtualMemory, NtRaiseException};
@@ -631,7 +631,8 @@ unsafe extern "system" fn unwind(
         } else {
             *record
         };
-        unwind_record.ExceptionFlags |= EXCEPTION_UNWINDING;
+        // Unwinding handlers do not see that the exception came from RaiseException.
+        unwind_record.ExceptionFlags = unwind_record.ExceptionFlags & !EXCEPTION_SOFTWARE_ORIGINATE | EXCEPTION_UNWINDING;
 
         let mut walk = *start;
         loop {
