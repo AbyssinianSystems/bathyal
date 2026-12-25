@@ -12,7 +12,7 @@ updates:
       prefix: ci
       include: scope
     groups:
-      # release.yml and merge-up.yml have to name the same commit.
+      # release.yml, merge-up.yml and ci.yml have to name the same commit.
       release-workflows:
         patterns: ["AbyssinianSystems/release-workflows*"]
   - package-ecosystem: cargo

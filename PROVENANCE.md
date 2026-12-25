@@ -499,13 +499,12 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/heap_locks.32.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
-| `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `9d762b7ed6b3a2795b496714263facc11749ff0b` (GPL-3.0-or-later) |
-| `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `9d762b7ed6b3a2795b496714263facc11749ff0b` (GPL-3.0-or-later) |
+| `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
+| `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |
 | `docs/releasing.md` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
 | `.github/release.json` | Original |
 | `scripts/setup-build.sh` | Original |
-| `scripts/check-workflows.sh` | Original |
 | `scripts/package.sh` | Original |
 | `scripts/check-archive.sh` | Original |
 | `tests/programs/timezone.c` | Original |

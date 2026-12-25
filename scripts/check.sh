@@ -13,14 +13,14 @@
 #   always                       licensing (SPDX lines, PROVENANCE.md)
 #   *.sh                         bash -n, and shellcheck where installed
 #   naming check                 its self-test
-#   workflows                    release-workflows commit, banned triggers
 #   Cargo manifests, toolchain   THIRD-PARTY.md, host and guest
 #   platform*/, nt/, runner/     host build, clippy and unit tests
 #   guest/, nt/src/abi.rs        both guest builds and clippy
 #   host, guest or test harness  hello and hello_crt against Windows output
 #   tests/                       each changed test against Windows output
 #
-# Left to CI: the other tests, cargo-deny and scripts/check-guest-links.sh.
+# Left to CI: the other tests, cargo-deny, scripts/check-guest-links.sh and the
+# workflows' check-project step.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,7 +47,7 @@ from=$(git merge-base "$base" HEAD) || { echo "no merge base with $base: run git
 changed=$({ git diff --name-only --no-renames "$from"; git ls-files --others --exclude-standard; } | sort -u)
 echo "checking $(printf '%s' "$changed" | grep -c . || true) changed files against $base"
 
-host=0 guest=0 third=0 naming=0 workflows=0 smoke=0 shell=() tests=()
+host=0 guest=0 third=0 naming=0 smoke=0 shell=() tests=()
 for name in ${named[@]+"${named[@]}"}; do
     name=${name%.32}
     [ -f "tests/programs/$name.c" ] || { echo "no such test: tests/programs/$name.c" >&2; exit 2; }
@@ -66,7 +66,6 @@ while IFS= read -r file; do
         platform/*|platform-linux/*|nt/*|runner/*) host=1 ;;
         guest/*) guest=1 ;;
         scripts/check-naming.sh) naming=1 ;;
-        .github/workflows/*|scripts/check-workflows.sh) workflows=1 ;;
         scripts/build-tests.sh|scripts/diff-run.sh|scripts/test-inputs.sh|scripts/mingw-packages.txt) smoke=1 ;;
         tests/expected/*)
             name=${file#tests/expected/}
@@ -117,7 +116,6 @@ for file in ${shell[@]+"${shell[@]}"}; do
     if command -v shellcheck >/dev/null; then step "shellcheck $file" shellcheck -x "$file"; fi
 done
 if [ $naming -eq 1 ]; then step "naming self-test" scripts/check-naming.sh --self-test; fi
-if [ $workflows -eq 1 ]; then step "workflows" scripts/check-workflows.sh; fi
 if [ $third -eq 1 ]; then step "third-party" scripts/check-third-party.sh; fi
 # The tests need both builds, whichever side changed.
 if [ $host -eq 1 ] || [ ${#selected[@]} -gt 0 ]; then

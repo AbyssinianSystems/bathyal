@@ -56,7 +56,7 @@ The version comes from the commits, and the workflow stops if it does not belong
 
 ## Updating the shared workflows
 
-`release.yml` and `merge-up.yml` name one full commit of release-workflows, and CI fails if they differ. Dependabot updates both in one pull request. Read what changed there before merging it, then do a `dry-run`.
+`release.yml`, `merge-up.yml` and the `check-project` step in `ci.yml` name one full commit of release-workflows, and that step fails if they differ. Dependabot updates them in one pull request. Read what changed there before merging it, then do a `dry-run`.
 
 What is Bathyal's own is in `.github/release.json` (the title, the CI check, the version files and the archive's name; always read from `main`), `scripts/setup-build.sh`, `scripts/package.sh` and `scripts/check-archive.sh` (read from the branch being released).
 
