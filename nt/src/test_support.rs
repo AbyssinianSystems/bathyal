@@ -11,7 +11,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use platform::{DirEntry, Error, ErrorKind, FileInfo, HostFile, GuestContext, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
+use platform::{DirEntry, Error, ErrorKind, FileInfo, FileTarget, FileTimes, HostFile, GuestContext, GuestEntry, Platform, Protection, StdStream, SyscallFrame, GuestHandler};
 
 /// A recorded list, shared between threads.
 pub struct Record<T>(Mutex<Vec<T>>);
@@ -51,6 +51,8 @@ pub struct MockPlatform {
     /// A case-sensitive in-memory file system: host path to node. The working
     /// directory is the empty path and always exists.
     pub fs: Mutex<std::collections::BTreeMap<String, Node>>,
+    /// Read-only state and times set on a path, if any were.
+    pub meta: Mutex<std::collections::BTreeMap<String, (bool, FileTimes)>>,
     /// Open files: index is the HostFile number, value its path.
     pub open: Record<Option<String>>,
     /// What standard input will read.
@@ -315,14 +317,32 @@ impl Platform for MockPlatform {
         Ok(())
     }
 
+    fn set_file_times(&self, target: FileTarget<'_>, accessed: Option<i64>, modified: Option<i64>) -> platform::Result<()> {
+        let path = match target {
+            FileTarget::Open(file) => self.path_of(file),
+            FileTarget::Directory(path) => normalize(path),
+        };
+        let mut meta = self.meta.lock().unwrap();
+        let times = &mut meta.entry(path).or_default().1;
+        times.accessed = accessed.unwrap_or(times.accessed);
+        times.modified = modified.unwrap_or(times.modified);
+        Ok(())
+    }
+
+    fn set_read_only(&self, file: HostFile, read_only: bool) -> platform::Result<()> {
+        self.meta.lock().unwrap().entry(self.path_of(file)).or_default().0 = read_only;
+        Ok(())
+    }
+
     fn handle_info(&self, file: HostFile) -> platform::Result<FileInfo> {
         self.file_info(&self.path_of(file))
     }
 
     fn file_info(&self, path: &str) -> platform::Result<FileInfo> {
+        let (read_only, times) = self.meta.lock().unwrap().get(&normalize(path)).copied().unwrap_or_default();
         Ok(match self.node(path)? {
-            Node::Dir => FileInfo { directory: true, ..FileInfo::default() },
-            Node::File(data) => FileInfo { directory: false, size: data.len() as u64, ..FileInfo::default() },
+            Node::Dir => FileInfo { directory: true, times, ..FileInfo::default() },
+            Node::File(data) => FileInfo { directory: false, read_only, size: data.len() as u64, times, ..FileInfo::default() },
         })
     }
 
@@ -331,18 +351,8 @@ impl Platform for MockPlatform {
         if self.node(&dir)? != Node::Dir {
             return fail(ErrorKind::NotADirectory);
         }
-        let fs = self.fs.lock().unwrap();
-        Ok(fs
-            .iter()
-            .filter(|(p, _)| parent(p) == dir && !p.is_empty())
-            .map(|(p, n)| DirEntry {
-                name: String::from(p.rsplit('/').next().unwrap()),
-                info: match n {
-                    Node::Dir => FileInfo { directory: true, ..FileInfo::default() },
-                    Node::File(d) => FileInfo { directory: false, size: d.len() as u64, ..FileInfo::default() },
-                },
-            })
-            .collect())
+        let paths: Vec<String> = self.fs.lock().unwrap().keys().filter(|p| parent(p) == dir && !p.is_empty()).cloned().collect();
+        paths.iter().map(|p| Ok(DirEntry { name: String::from(p.rsplit('/').next().unwrap()), info: self.file_info(p)? })).collect()
     }
 
     fn create_dir(&self, path: &str) -> platform::Result<()> {

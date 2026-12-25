@@ -41,7 +41,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use platform::{
-    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame, TimeZone,
+    Access, DirEntry, Error, ErrorKind, FaultKind, FileInfo, FileTarget, FileTimes, HostFile, GuestContext, GuestEntry, GuestFault, GuestHandler, Platform, PointerEvent, Protection, Result, StdStream, StreamKind, SyscallFrame, TimeZone,
 };
 
 mod wayland;
@@ -538,6 +538,9 @@ fn io_error(e: std::io::Error) -> Error {
     errno_error(e.raw_os_error().unwrap_or(-1))
 }
 
+/// A file is read-only to Windows programs when nobody may write to it.
+const WRITE_BITS: libc::mode_t = 0o222;
+
 fn info(m: &std::fs::Metadata) -> FileInfo {
     use std::os::unix::fs::MetadataExt;
     let ns = |t: std::io::Result<std::time::SystemTime>| match t {
@@ -552,6 +555,7 @@ fn info(m: &std::fs::Metadata) -> FileInfo {
     let created = m.created().map_or(modified, |c| ns(Ok(c)));
     FileInfo {
         directory: m.is_dir(),
+        read_only: !m.is_dir() && m.mode() & WRITE_BITS == 0,
         size: if m.is_dir() { 0 } else { m.len() },
         times: FileTimes { created, accessed: ns(m.accessed()), modified },
         id: m.ino(),
@@ -1168,6 +1172,51 @@ impl Platform for LinuxPlatform {
         Ok(())
     }
 
+    fn set_file_times(&self, target: FileTarget<'_>, accessed: Option<i64>, modified: Option<i64>) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let time = |t: Option<i64>| match t {
+            Some(ns) => libc::timespec { tv_sec: ns.div_euclid(1_000_000_000), tv_nsec: ns.rem_euclid(1_000_000_000) },
+            None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        };
+        let times = [time(accessed), time(modified)];
+        let directory;
+        let fd = match target {
+            FileTarget::Open(file) => file.0 as libc::c_int,
+            FileTarget::Directory(path) => {
+                directory = self.open_in_root(path, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+                directory.as_raw_fd()
+            }
+        };
+        // SAFETY: an open descriptor and two valid times.
+        if unsafe { libc::futimens(fd, times.as_ptr()) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn set_read_only(&self, file: HostFile, read_only: bool) -> Result<()> {
+        let fd = file.0 as libc::c_int;
+        // SAFETY: plain fstat into a zeroed struct.
+        let mode = unsafe {
+            let mut st: libc::stat = core::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                return Err(last_error());
+            }
+            st.st_mode & 0o7777
+        };
+        // No change keeps the permissions as they are. Which write bits a read-only
+        // file had is not kept, so only its owner gets write access back.
+        if read_only == (mode & WRITE_BITS == 0) {
+            return Ok(());
+        }
+        let mode = if read_only { mode & !WRITE_BITS } else { mode | libc::S_IWUSR };
+        // SAFETY: plain fchmod.
+        if unsafe { libc::fchmod(fd, mode) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
     fn handle_info(&self, file: HostFile) -> Result<FileInfo> {
         use std::os::fd::FromRawFd;
         // SAFETY: the descriptor stays open; ManuallyDrop keeps File from closing it.
@@ -1327,6 +1376,43 @@ mod tests {
         let names: Vec<_> = p.read_dir(".").unwrap().into_iter().map(|e| e.name).collect();
         assert!(names.contains(&"a.txt".to_string()) && names.contains(&"inner".to_string()));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn read_only_and_times_are_kept_in_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("bathyal-attributes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        let path = root.join("a.txt");
+        std::fs::write(&path, b"x").unwrap();
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let p = rooted_at(&root);
+        let f = p.open_file("a.txt", false, false, false).unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        p.set_read_only(f, false).unwrap();
+        assert_eq!(mode(), 0o664, "already writable: unchanged");
+        p.set_read_only(f, true).unwrap();
+        assert_eq!(mode(), 0o444);
+        assert!(p.handle_info(f).unwrap().read_only && p.file_info("a.txt").unwrap().read_only);
+        p.set_read_only(f, false).unwrap();
+        assert_eq!(mode(), 0o644, "only the owner writes again");
+        assert!(!p.file_info("a.txt").unwrap().read_only);
+
+        // Before 1970 too, and each time without the other.
+        p.set_file_times(FileTarget::Open(f), Some(-1_500_000_000), Some(1_000_000_000_123_456_700)).unwrap();
+        p.set_file_times(FileTarget::Open(f), None, None).unwrap();
+        let t = p.handle_info(f).unwrap().times;
+        assert_eq!((t.accessed, t.modified), (-1_500_000_000, 1_000_000_000_123_456_700));
+        p.set_file_times(FileTarget::Open(f), None, Some(0)).unwrap();
+        let t = p.handle_info(f).unwrap().times;
+        assert_eq!((t.accessed, t.modified), (-1_500_000_000, 0));
+        p.set_file_times(FileTarget::Directory("dir"), None, Some(5_000_000_000)).unwrap();
+        let d = p.file_info("dir").unwrap();
+        assert_eq!((d.times.modified, d.read_only), (5_000_000_000, false));
+        p.close_file(f);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

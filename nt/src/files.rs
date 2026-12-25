@@ -6,9 +6,9 @@
 //! relative ones; both lead from the host working directory, which is the root of
 //! drive C: until the C: drive prefix (M7). Components are separated by `\` or `/`,
 //! and `..` stops at the root. Each component is found without regard to case, as on
-//! Windows: the exact name first, then a scan of its directory. Times come from the
-//! host and cannot be set. Share modes and attributes other than directory and
-//! archive are not kept. Byte-range locks are kept per file object and checked
+//! Windows: the exact name first, then a scan of its directory. Times are the host's;
+//! the last access and last write times can be set. Of the attributes only read-only
+//! is kept, for files. Share modes are not kept. Byte-range locks are kept per file object and checked
 //! against each other and against reads and writes, as Windows does.
 
 // windows-sys spells the information classes as NT does (FileBasicInformation),
@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use platform::{Error, ErrorKind, FileInfo, FileTimes, HostFile, Platform, StdStream, StreamKind, SyscallFrame};
+use platform::{Error, ErrorKind, FileInfo, FileTarget, FileTimes, HostFile, Platform, StdStream, StreamKind, SyscallFrame};
 use windows_sys::Wdk::Storage::FileSystem::{FileFsDeviceInformation, FileFsVolumeInformation, FileInternalInformation, FILE_INTERNAL_INFORMATION};
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use windows_sys::Win32::Foundation::{STATUS_FILE_LOCK_CONFLICT, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED};
@@ -37,13 +37,13 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::FILE_END_OF_FILE_INFORMATION;
 use windows_sys::Win32::Foundation::{
-    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
+    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_CANNOT_DELETE, STATUS_DIRECTORY_NOT_EMPTY, STATUS_END_OF_FILE,
     STATUS_FILE_IS_A_DIRECTORY, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_A_DIRECTORY,
     STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_INVALID,
     STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH, STATUS_SUCCESS, STATUS_UNEXPECTED_IO_ERROR,
     UNICODE_STRING,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY};
 use windows_sys::Win32::System::WindowsProgramming::{FILE_CREATED, FILE_OPENED, FILE_OVERWRITTEN, FILE_SUPERSEDED};
 
 use crate::abi;
@@ -56,6 +56,8 @@ use crate::syscalls::Nt;
 /// one, GENERIC_ALL and MAXIMUM_ALLOWED.
 const READ_ACCESS: u32 = 0x0000_0001 | 0x8000_0000 | 0x1000_0000 | 0x0200_0000;
 const WRITE_ACCESS: u32 = 0x0000_0002 | 0x0000_0004 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
+/// The same for changing times and attributes (FILE_WRITE_ATTRIBUTES).
+const WRITE_ATTRIBUTES_ACCESS: u32 = 0x0000_0100 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
 
 pub struct File {
     pub host: HostFile,
@@ -63,6 +65,7 @@ pub struct File {
     pub path: String,
     pub read: bool,
     pub write: bool,
+    pub write_attributes: bool,
     pub position: AtomicU64,
 }
 
@@ -86,6 +89,7 @@ impl ByteLock {
 
 pub struct Directory {
     pub path: String,
+    pub write_attributes: bool,
     scan: Lock<Scan>,
 }
 
@@ -109,6 +113,17 @@ pub struct Resolved {
 /// Unix nanoseconds as a FILETIME (100 ns units since 1601).
 fn filetime(ns: i64) -> i64 {
     ns.div_euclid(100) + crate::abi::UNIX_EPOCH_AS_FILETIME as i64
+}
+
+/// A FILETIME in Unix nanoseconds, if they can hold it (years 1677 to 2262).
+fn unix_ns(ticks: i64) -> Option<i64> {
+    ticks.checked_sub(crate::abi::UNIX_EPOCH_AS_FILETIME as i64)?.checked_mul(100)
+}
+
+/// The attributes Bathyal reports for a file or directory.
+fn file_attributes(info: &FileInfo) -> u32 {
+    let kind = if info.directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+    if info.read_only { kind | FILE_ATTRIBUTE_READONLY } else { kind }
 }
 
 /// A host failure as Windows reports it for a file call.
@@ -456,6 +471,7 @@ impl<P: Platform> Nt<P> {
             return Err(STATUS_INVALID_PARAMETER);
         }
         let (read, write) = (access & READ_ACCESS != 0, access & WRITE_ACCESS != 0);
+        let write_attributes = access & WRITE_ATTRIBUTES_ACCESS != 0;
         if let Some(console) = self.console_named(attributes)? {
             return self.give_handle(out, iosb, Object::Std(console), FILE_OPENED);
         }
@@ -469,9 +485,9 @@ impl<P: Platform> Nt<P> {
                 if disposition != FILE_OPEN && disposition != FILE_OPEN_IF {
                     return Err(self.not_implemented(format_args!("overwriting a directory")));
                 }
-                (self.directory(target.host), FILE_OPENED)
+                (self.directory(target.host, write_attributes), FILE_OPENED)
             }
-            Some(_) => {
+            Some(info) => {
                 if dir_only {
                     return Err(STATUS_NOT_A_DIRECTORY);
                 }
@@ -480,22 +496,25 @@ impl<P: Platform> Nt<P> {
                     FILE_SUPERSEDE => (true, FILE_SUPERSEDED),
                     _ => (true, FILE_OVERWRITTEN),
                 };
+                if info.read_only && (write || truncate) {
+                    return Err(STATUS_ACCESS_DENIED);
+                }
                 let host = self.open_host(&target.host, write || truncate, false, truncate)?;
-                (self.file(host, target.host, read, write), information)
+                (self.file(host, target.host, read, write, write_attributes), information)
             }
             None if dir_only => {
                 if disposition != FILE_CREATE && disposition != FILE_OPEN_IF {
                     return Err(STATUS_OBJECT_NAME_NOT_FOUND);
                 }
                 self.platform.create_dir(&target.host).map_err(|e| host_status(self.platform, "create_dir", e))?;
-                (self.directory(target.host), FILE_CREATED)
+                (self.directory(target.host, write_attributes), FILE_CREATED)
             }
             None => {
                 if disposition == FILE_OPEN || disposition == FILE_OVERWRITE {
                     return Err(STATUS_OBJECT_NAME_NOT_FOUND);
                 }
                 let host = self.open_host(&target.host, true, true, false)?;
-                (self.file(host, target.host, read, write), FILE_CREATED)
+                (self.file(host, target.host, read, write, write_attributes), FILE_CREATED)
             }
         };
         self.give_handle(out, iosb, object, information)
@@ -517,12 +536,12 @@ impl<P: Platform> Nt<P> {
         Ok(())
     }
 
-    fn file(&self, host: HostFile, path: String, read: bool, write: bool) -> Object {
-        Object::File(Arc::new(File { host, path, read, write, position: AtomicU64::new(0) }))
+    fn file(&self, host: HostFile, path: String, read: bool, write: bool, write_attributes: bool) -> Object {
+        Object::File(Arc::new(File { host, path, read, write, write_attributes, position: AtomicU64::new(0) }))
     }
 
-    fn directory(&self, path: String) -> Object {
-        Object::Directory(Arc::new(Directory { path, scan: Lock::new(Scan::default()) }))
+    fn directory(&self, path: String, write_attributes: bool) -> Object {
+        Object::Directory(Arc::new(Directory { path, write_attributes, scan: Lock::new(Scan::default()) }))
     }
 
     pub fn file_object(&self, handle: u64) -> Result<Arc<File>, NTSTATUS> {
@@ -601,14 +620,14 @@ impl<P: Platform> Nt<P> {
         };
         let written = match class {
             FileBasicInformation => {
-                let attributes = if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
-                let t: FileTimes = self.host_info(&object)?.times;
+                let host = self.host_info(&object)?;
+                let t: FileTimes = host.times;
                 let basic = FILE_BASIC_INFORMATION {
                     CreationTime: filetime(t.created),
                     LastAccessTime: filetime(t.accessed),
                     LastWriteTime: filetime(t.modified),
                     ChangeTime: filetime(t.modified),
-                    FileAttributes: attributes,
+                    FileAttributes: file_attributes(&host),
                 };
                 put(self.platform, info, length, basic)?
             }
@@ -636,13 +655,17 @@ impl<P: Platform> Nt<P> {
     }
 
     /// NtSetInformationFile(FileHandle, *IoStatusBlock, FileInformation, Length,
-    /// FileInformationClass): position, end of file and rename.
+    /// FileInformationClass): times and attributes, position, end of file and rename.
     pub fn set_information_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
         let (handle, iosb, info, length, class) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3) as usize, f.arg(4) as i32);
         if info == 0 {
             return Err(STATUS_INVALID_PARAMETER);
         }
         match class {
+            FileBasicInformation => {
+                let basic = get::<FILE_BASIC_INFORMATION, _>(self.platform, info, length)?;
+                self.set_basic(handle, &basic)?;
+            }
             FilePositionInformation => {
                 let file = self.file_object(handle)?;
                 let position = get::<FILE_POSITION_INFORMATION, _>(self.platform, info, length)?.CurrentByteOffset;
@@ -664,6 +687,54 @@ impl<P: Platform> Nt<P> {
             _ => return Err(self.not_implemented(format_args!("NtSetInformationFile class {class}"))),
         }
         status_result(crate::syscalls::complete(self.platform, iosb, STATUS_SUCCESS, 0))
+    }
+
+    /// Set the times and attributes that are not 0. What Bathyal cannot keep is
+    /// refused before anything changes: a creation or change time, -1 and -2 (which
+    /// stop and restart a handle's own updates), hidden, system and other attributes,
+    /// and read-only on a directory. Clearing the archive attribute is ignored: every
+    /// file reports it.
+    fn set_basic(&self, handle: u64, basic: &FILE_BASIC_INFORMATION) -> Result<(), NTSTATUS> {
+        let object = self.handles.get(handle).ok_or(STATUS_INVALID_HANDLE)?;
+        let (target, may_write) = match &object {
+            Object::File(file) => (FileTarget::Open(file.host), file.write_attributes),
+            Object::Directory(dir) => (FileTarget::Directory(&dir.path), dir.write_attributes),
+            _ => return Err(STATUS_OBJECT_TYPE_MISMATCH),
+        };
+        if !may_write {
+            return Err(STATUS_ACCESS_DENIED);
+        }
+        if basic.CreationTime != 0 || basic.ChangeTime != 0 {
+            return Err(self.not_implemented(format_args!("setting a file's creation or change time")));
+        }
+        let time = |ticks: i64| match ticks {
+            0 => Ok(None),
+            -1 | -2 => Err(self.not_implemented(format_args!("stopping a handle's file time updates"))),
+            i64::MIN..0 => Err(STATUS_INVALID_PARAMETER),
+            _ => match unix_ns(ticks) {
+                Some(ns) => Ok(Some(ns)),
+                None => Err(self.not_implemented(format_args!("file time {ticks:#x}"))),
+            },
+        };
+        let (accessed, modified) = (time(basic.LastAccessTime)?, time(basic.LastWriteTime)?);
+        let attributes = basic.FileAttributes;
+        let kept = FILE_ATTRIBUTE_NORMAL
+            | FILE_ATTRIBUTE_ARCHIVE
+            | match target {
+                FileTarget::Open(_) => FILE_ATTRIBUTE_READONLY,
+                FileTarget::Directory(_) => FILE_ATTRIBUTE_DIRECTORY,
+            };
+        if attributes & !kept != 0 {
+            return Err(self.not_implemented(format_args!("file attributes {attributes:#x}")));
+        }
+        if accessed.is_some() || modified.is_some() {
+            self.platform.set_file_times(target, accessed, modified).map_err(|e| host_status(self.platform, "set times", e))?;
+        }
+        if let (FileTarget::Open(file), true) = (target, attributes != 0) {
+            let read_only = attributes & FILE_ATTRIBUTE_READONLY != 0;
+            self.platform.set_read_only(file, read_only).map_err(|e| host_status(self.platform, "set read-only", e))?;
+        }
+        Ok(())
     }
 
     fn rename(&mut self, handle: u64, info: u64, length: usize) -> Result<(), NTSTATUS> {
@@ -691,6 +762,10 @@ impl<P: Platform> Nt<P> {
         if to.info.is_some() && !replace {
             return Err(STATUS_OBJECT_NAME_COLLISION);
         }
+        // A read-only file cannot be replaced, but its own name can change case.
+        if to.host != from && to.info.is_some_and(|i| i.read_only) {
+            return Err(STATUS_ACCESS_DENIED);
+        }
         self.platform.rename(&from, &to.host, replace).map_err(|e| host_status(self.platform, "rename", e))
     }
 
@@ -698,6 +773,9 @@ impl<P: Platform> Nt<P> {
     pub fn delete_file(&mut self, f: &dyn SyscallFrame) -> Result<(), NTSTATUS> {
         let target = self.resolve_attributes(f.arg(0))?;
         let info = target.info.ok_or(STATUS_OBJECT_NAME_NOT_FOUND)?;
+        if info.read_only {
+            return Err(STATUS_CANNOT_DELETE);
+        }
         let result = if info.directory { self.platform.remove_dir(&target.host) } else { self.platform.remove_file(&target.host) };
         result.map_err(|e| host_status(self.platform, "delete", e))
     }
@@ -759,7 +837,7 @@ impl<P: Platform> Nt<P> {
             ChangeTime: filetime(entry.times.modified),
             EndOfFile: entry.size as i64,
             AllocationSize: entry.size as i64,
-            FileAttributes: if entry.directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE },
+            FileAttributes: file_attributes(entry),
             FileNameLength: 2 * name.len() as u32,
             FileName: [0],
         };
@@ -808,12 +886,13 @@ mod tests {
 
     use platform::{FileInfo, Platform};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-    use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE_IF};
+    use windows_sys::Wdk::Storage::FileSystem::{FileBasicInformation, FILE_BASIC_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OVERWRITE_IF};
     use windows_sys::Win32::Foundation::{
-        STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED,
+        STATUS_ACCESS_DENIED, STATUS_INVALID_PARAMETER, STATUS_LOCK_NOT_GRANTED, STATUS_RANGE_NOT_LOCKED,
         NTSTATUS, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_IMPLEMENTED, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_INVALID,
         STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SUCCESS, UNICODE_STRING,
     };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY};
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     use windows_sys::Win32::System::WindowsProgramming::{FILE_CREATED, FILE_OPENED, FILE_OVERWRITTEN};
 
@@ -932,6 +1011,34 @@ mod tests {
         assert_eq!(lock(&mut nt, b, 0, 10, true), STATUS_LOCK_NOT_GRANTED);
         assert_eq!(nt.close(a), STATUS_SUCCESS);
         assert_eq!(lock(&mut nt, b, 0, 10, true), STATUS_SUCCESS);
+    }
+
+    fn set_basic(nt: &mut Nt<MockPlatform>, handle: u64, accessed: i64, written: i64, attributes: u32) -> NTSTATUS {
+        let basic = FILE_BASIC_INFORMATION { CreationTime: 0, LastAccessTime: accessed, LastWriteTime: written, ChangeTime: 0, FileAttributes: attributes };
+        let mut iosb: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+        let args = vec![handle, &mut iosb as *mut _ as u64, &basic as *const _ as u64, core::mem::size_of_val(&basic) as u64, FileBasicInformation as u64];
+        crate::syscalls::tests_status(nt.set_information_file(&Call { args, ..Call::default() }))
+    }
+
+    #[test]
+    fn read_only_files_refuse_writers() {
+        let (mut nt, platform) = nt();
+        let file = open_existing(&mut nt, "docs\\report.txt");
+        assert_eq!(set_basic(&mut nt, file, 0, 0, FILE_ATTRIBUTE_READONLY), STATUS_SUCCESS);
+        let info = platform.file_info("Docs/Report.TXT").unwrap();
+        assert_eq!(super::file_attributes(&info), FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_READONLY);
+        assert_eq!(create(&mut nt, "docs\\report.txt", FILE_OPEN, 0).0, STATUS_ACCESS_DENIED);
+        assert_eq!(create(&mut nt, "docs\\report.txt", FILE_OVERWRITE_IF, 0).0, STATUS_ACCESS_DENIED);
+        assert_eq!(platform.contents("Docs/Report.TXT"), Some(Node::File(b"data".to_vec())), "not emptied");
+        // Times alone leave the attributes; hidden is refused and changes nothing.
+        assert_eq!(set_basic(&mut nt, file, 0, crate::abi::UNIX_EPOCH_AS_FILETIME as i64 + 3, 0), STATUS_SUCCESS);
+        assert_eq!(set_basic(&mut nt, file, 0, 1 << 60, FILE_ATTRIBUTE_HIDDEN), STATUS_NOT_IMPLEMENTED);
+        let info = platform.file_info("Docs/Report.TXT").unwrap();
+        assert_eq!((info.read_only, info.times.modified), (true, 300));
+        assert_eq!(set_basic(&mut nt, file, 0, i64::MIN, 0), STATUS_INVALID_PARAMETER);
+        assert_eq!(set_basic(&mut nt, file, 0, i64::MAX, 0), STATUS_NOT_IMPLEMENTED, "past what the host can say");
+        assert_eq!(set_basic(&mut nt, file, 0, 0, FILE_ATTRIBUTE_NORMAL), STATUS_SUCCESS);
+        assert_eq!(create(&mut nt, "docs\\report.txt", FILE_OPEN, 0).0, STATUS_SUCCESS);
     }
 
     #[test]

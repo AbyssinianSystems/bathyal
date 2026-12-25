@@ -47,7 +47,6 @@ stubs! {
     SetStdHandle(_which: u32, _handle: HANDLE) -> BOOL = FALSE;
     CreatePipe(_read: *mut HANDLE, _write: *mut HANDLE, _security: *const c_void, _size: u32) -> BOOL = FALSE;
     PeekNamedPipe(_pipe: HANDLE, _buffer: *mut c_void, _size: u32, _read: *mut u32, _available: *mut u32, _left: *mut u32) -> BOOL = FALSE;
-    SetFileAttributesW(_name: *const u16, _attributes: u32) -> BOOL = FALSE;
     FindFirstFileExW(_pattern: *const u16, _level: i32, _data: *mut c_void, _search: i32, _filter: *const c_void, _flags: u32) -> HANDLE = INVALID_HANDLE_VALUE;
     GetDateFormatW(_locale: u32, _flags: u32, _date: *const c_void, _format: *const u16, _out: *mut u16, _size: i32) -> i32 = 0;
     GetTimeFormatW(_locale: u32, _flags: u32, _time: *const c_void, _format: *const u16, _out: *mut u16, _size: i32) -> i32 = 0;
