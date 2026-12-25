@@ -27,7 +27,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CREATE_NEW, DELETE, FILE_BEGIN, FILE_CURRENT, FILE_END, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_POSIX_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
     INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, TRUNCATE_EXISTING, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
@@ -193,7 +193,7 @@ pub unsafe extern "system" fn CreateFileW(
     let us = nt.unicode();
     let oa = attributes(&us);
     let (mut handle, mut io) = (ptr::null_mut(), iosb());
-    // SAFETY: valid pointers for the call. Attribute bits pass through and are ignored.
+    // SAFETY: valid pointers for the call. The low 16 bits are the attributes.
     let status = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE, &oa, &mut io, ptr::null(), flags & 0xffff, SHARE_ALL, disposition, options, ptr::null(), 0) };
     if status < 0 {
         // Observed on Windows: an existing file fails CREATE_NEW with ERROR_FILE_EXISTS,
@@ -351,6 +351,24 @@ pub unsafe extern "system" fn GetFileAttributesW(name: *const u16) -> u32 {
     let info = query::<FILE_BASIC_INFORMATION>(handle, FileBasicInformation);
     close(handle);
     info.map_or(INVALID_FILE_ATTRIBUTES, |i| i.FileAttributes)
+}
+
+/// Set or clear the read-only attribute, the one Bathyal keeps; see nt/src/files.rs.
+///
+/// # Safety
+/// `name` must be a NUL-terminated UTF-16 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SetFileAttributesW(name: *const u16, attributes: u32) -> BOOL {
+    // SAFETY: caller contract.
+    let handle = match unsafe { open(name, FILE_WRITE_ATTRIBUTES, 0) } {
+        Ok(h) => h,
+        Err(status) => return failed(status),
+    };
+    // Zero tells NT to leave the attributes alone; here it means none.
+    let attributes = if attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { attributes };
+    let ok = set(handle, FileBasicInformation, &FILE_BASIC_INFORMATION { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: attributes });
+    close(handle);
+    ok
 }
 
 /// # Safety
@@ -741,12 +759,19 @@ pub extern "system" fn GetFileType(file: HANDLE) -> FILE_TYPE {
     }
 }
 
+/// Set the times given; a null or zero one stays as it is.
+///
+/// # Safety
+/// Each time must be null or readable.
 // A HANDLE is an opaque value here, never dereferenced.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
-pub extern "system" fn SetFileTime(_file: HANDLE, _created: *const FILETIME, _accessed: *const FILETIME, _written: *const FILETIME) -> BOOL {
-    not_implemented("kernel32.SetFileTime");
-    FALSE
+pub unsafe extern "system" fn SetFileTime(file: HANDLE, created: *const FILETIME, accessed: *const FILETIME, written: *const FILETIME) -> BOOL {
+    let ticks = |t: *const FILETIME| {
+        // SAFETY: caller contract.
+        unsafe { t.as_ref() }.map_or(0, |t| (i64::from(t.dwHighDateTime) << 32) | i64::from(t.dwLowDateTime))
+    };
+    set(file, FileBasicInformation, &FILE_BASIC_INFORMATION { CreationTime: ticks(created), LastAccessTime: ticks(accessed), LastWriteTime: ticks(written), ChangeTime: 0, FileAttributes: 0 })
 }
 
 // A HANDLE is an opaque value here, never dereferenced.
