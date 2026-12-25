@@ -228,6 +228,69 @@ pub unsafe extern "system" fn RtlRaiseException(record: *mut EXCEPTION_RECORD) {
     )
 }
 
+/// Fill `context` for the caller's caller, as Windows does: eip, esp and ebp are
+/// where the function with the current ebp frame returns to, and the other registers
+/// are as they are at the call. The selectors are the ones Windows reports, as for a
+/// fault. The caller must have an ebp frame.
+///
+/// # Safety
+/// `context` must be writable, and ebp must point at a frame.
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "system" fn RtlCaptureContext(context: *mut CONTEXT) {
+    naked_asm!(
+        "push ebx",
+        "pushfd",
+        "mov ebx, [esp + 12]",
+        "mov [ebx + {eax}], eax",
+        "mov [ebx + {ecx}], ecx",
+        "mov [ebx + {edx}], edx",
+        "mov [ebx + {esi}], esi",
+        "mov [ebx + {edi}], edi",
+        "pop eax",
+        "mov [ebx + {eflags}], eax",
+        "mov eax, [esp]",
+        "mov [ebx + {ebx_}], eax",
+        "mov eax, [ebp]",
+        "mov [ebx + {ebp_}], eax",
+        "mov eax, [ebp + 4]",
+        "mov [ebx + {eip}], eax",
+        "lea eax, [ebp + 8]",
+        "mov [ebx + {esp_}], eax",
+        "mov dword ptr [ebx + {segcs}], {code}",
+        "mov dword ptr [ebx + {segds}], {data}",
+        "mov dword ptr [ebx + {seges}], {data}",
+        "mov dword ptr [ebx + {segfs}], {teb}",
+        "mov dword ptr [ebx + {seggs}], {data}",
+        "mov dword ptr [ebx + {segss}], {data}",
+        "mov dword ptr [ebx + {flags}], {captured}",
+        "mov eax, [ebx + {eax}]",
+        "pop ebx",
+        "ret 4",
+        eax = const offset_of!(CONTEXT, Eax),
+        ecx = const offset_of!(CONTEXT, Ecx),
+        edx = const offset_of!(CONTEXT, Edx),
+        ebx_ = const offset_of!(CONTEXT, Ebx),
+        esi = const offset_of!(CONTEXT, Esi),
+        edi = const offset_of!(CONTEXT, Edi),
+        ebp_ = const offset_of!(CONTEXT, Ebp),
+        eip = const offset_of!(CONTEXT, Eip),
+        esp_ = const offset_of!(CONTEXT, Esp),
+        eflags = const offset_of!(CONTEXT, EFlags),
+        segcs = const offset_of!(CONTEXT, SegCs),
+        segds = const offset_of!(CONTEXT, SegDs),
+        seges = const offset_of!(CONTEXT, SegEs),
+        segfs = const offset_of!(CONTEXT, SegFs),
+        seggs = const offset_of!(CONTEXT, SegGs),
+        segss = const offset_of!(CONTEXT, SegSs),
+        flags = const offset_of!(CONTEXT, ContextFlags),
+        captured = const CAPTURED_CONTEXT_FLAGS,
+        code = const SEG_CS,
+        data = const SEG_DATA,
+        teb = const SEG_FS,
+    )
+}
+
 /// Fill the parts of a captured context the capture itself leaves out.
 fn finish_capture(context: &mut CONTEXT) {
     context.ContextFlags = CAPTURED_CONTEXT_FLAGS;
