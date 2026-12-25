@@ -490,6 +490,13 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/environment.32.exitcode` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
 | `tests/expected/environment.32.meta` | Written with the capture of tests/programs/environment.c built for i686 |
 | `tests/expected/environment.32.stdout` | Captured on Windows 11 from tests/programs/environment.c built for i686 |
+| `tests/programs/heap_locks.c` | Original |
+| `tests/expected/heap_locks.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.meta` | Written with the capture of tests/programs/heap_locks.c (scripts/diff-run.sh --capture heap_locks) |
+| `tests/expected/heap_locks.32.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
+| `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
+| `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `.github/workflows/release.yml` | Adapted from `.github/workflows/semantic-release.yml`; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there); keeping the commit after a failed dry run from `0f1561ca8a08b7a4dc3b1a1c069784b392185cf9bbbd42cda43347ca2898a1bb` (pull request 811), relicensed by Rihoj for Bathyal |
 | `.github/workflows/merge-up.yml` | Adapted; Rihoj's own code from RustyTavern/RustyTavern, commit `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` (AGPL-3.0-or-later there), relicensed by Rihoj for Bathyal |
 | `CHANGELOG.md` | Original |
