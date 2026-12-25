@@ -10,7 +10,8 @@
 // which calls leave_middle(). RtlUnwindEx takes the thread back to guarded() from a
 // frame's exception handler, from plain code, as longjmp does, and from a vectored
 // handler and the top-level filter, and each frame's handler reports the calls it
-// gets. Last, a vectored handler leaves by restoring registers itself, which the
+// gets. A handler that raises an exception of its own comes next. Last, a vectored
+// handler leaves by restoring registers itself, which the
 // system never hears of, and unwinding has to work after that too.
 //
 // x86 has no function tables, so only RtlCaptureContext exists there.
@@ -224,16 +225,32 @@ static void show_call(const char *who, const EXCEPTION_RECORD *r, const DISPATCH
            d->TargetIp == (ULONG64)guarded_resume);
 }
 
+// The same without the flags: Bathyal does not mark nested exceptions.
+static void show_nested_call(const char *who, const EXCEPTION_RECORD *r, const DISPATCHER_CONTEXT *d)
+{
+    printf("  %s handler: code %#lx, unwinding %d, target is guarded %d\n", who, r->ExceptionCode,
+           (r->ExceptionFlags & EXCEPTION_UNWINDING) != 0, d->TargetIp == (ULONG64)guarded_resume);
+}
+
 __attribute__((used)) EXCEPTION_DISPOSITION middle_handler(EXCEPTION_RECORD *r, void *frame, CONTEXT *c, DISPATCHER_CONTEXT *d)
 {
     (void)frame, (void)c;
-    show_call("middle", r, d);
+    if (leave_mode != 6) {
+        show_call("middle", r, d);
+        return ExceptionContinueSearch;
+    }
+    show_nested_call("middle", r, d);
+    if (!(r->ExceptionFlags & EXCEPTION_UNWINDING) && r->ExceptionCode == 0xe0000010)
+        RaiseException(0xe0000013, 0, 0, NULL);
     return ExceptionContinueSearch;
 }
 
 __attribute__((used)) EXCEPTION_DISPOSITION guarded_handler(EXCEPTION_RECORD *r, void *frame, CONTEXT *c, DISPATCHER_CONTEXT *d)
 {
-    show_call("guarded", r, d);
+    if (leave_mode == 6)
+        show_nested_call("guarded", r, d);
+    else
+        show_call("guarded", r, d);
     if (!(r->ExceptionFlags & EXCEPTION_UNWINDING) && leave_mode != 5)
         RtlUnwindEx(frame, guarded_resume, r, (void *)0x77, c, d->HistoryTable);
     return ExceptionContinueSearch;
@@ -279,7 +296,7 @@ static __attribute__((noinline)) void reuse_stack(void)
 __attribute__((used)) void leave_middle(void)
 {
     CONTEXT scratch;
-    if (leave_mode == 0 || leave_mode == 3 || leave_mode == 5) {
+    if (leave_mode == 0 || leave_mode == 3 || leave_mode == 5 || leave_mode == 6) {
         RaiseException(0xe0000010, 0, 0, NULL);
     } else if (leave_mode == 1) {
         RtlUnwindEx((void *)guarded_rsp, guarded_resume, NULL, (void *)0x55, &scratch, NULL);
@@ -313,6 +330,7 @@ int main(void)
     LPTOP_LEVEL_EXCEPTION_FILTER filter = SetUnhandledExceptionFilter(top_level);
     leave("RtlUnwindEx from the top-level filter", 5);
     SetUnhandledExceptionFilter(filter);
+    leave("RtlUnwindEx for an exception raised in a handler", 6);
     leave_by_longjmp();
     leave("RtlUnwindEx from plain code after that", 1);
     leave_by_longjmp();
