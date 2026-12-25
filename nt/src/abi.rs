@@ -128,7 +128,7 @@ pub const THREAD_INFO_BATHYAL_EXIT_STATUS: u32 = 0x1000;
 pub const TEB_ALLOCATION: usize = 0x2000;
 
 /// Offset from the TEB of Bathyal's per-thread data, past the end of Windows' TEB.
-/// u64 0: guest ntdll's CONTEXT of the exception being dispatched, or 0.
+/// u64 0: unused.
 /// u64 1: the thread's fiber-local values (guest ntdll's fls.rs), or 0.
 pub const TEB_BATHYAL_PRIVATE: usize = 0x1F00;
 

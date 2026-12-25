@@ -1,0 +1,40 @@
+file APIs use the ANSI code page: 1
+error mode was 0x8001
+error mode was 0x2
+error mode was 0
+drive type of C:\: 3
+drive type of c:\: 3
+drive type of C:/: 3
+drive type of C:: 3
+drive type of null (current directory): 3
+drive type of an empty string: 1
+drive type of 1:\: 1
+drive type of C:\no such directory\: 1
+LocalFree: null 1, error 0
+LocalFree of null: null 1
+try a free section: 1
+try it again on the same thread: 1
+another thread, held twice: 0
+another thread, held once: 0
+another thread, free: 1
+try after the other thread left: 1
+waits, alertable 0
+  unset event, no time: 0x102
+  unset event, 20 ms: 0x102
+  set event: 0
+  it reset itself: 0x102
+  thread: 0, its code 7
+  abandoned mutex: 0x80
+  null handle: 0xffffffff, error 6
+waits, alertable 1
+  unset event, no time: 0x102
+  unset event, 20 ms: 0x102
+  set event: 0
+  it reset itself: 0x102
+  thread: 0, its code 7
+  abandoned mutex: 0x80
+  null handle: 0xffffffff, error 6
+debug strings sent
+DebugBreak
+  breakpoint: flags 0, parameters 1, at the context's pc 1, outside the program 1
+  returned

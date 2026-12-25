@@ -477,15 +477,12 @@ pub extern "system" fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) ->
     wait_result(unsafe { NtWaitForSingleObject(handle, 0, timeout_ptr) })
 }
 
-/// Alertable waits are not implemented: Bathyal has no APCs yet.
+/// An alertable wait is a plain one: Bathyal has no call that queues an APC, so
+/// nothing could end it early.
 // A HANDLE is an opaque value here, never dereferenced.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
-pub extern "system" fn WaitForSingleObjectEx(handle: HANDLE, milliseconds: u32, alertable: BOOL) -> WAIT_EVENT {
-    if alertable != FALSE {
-        not_implemented("kernel32.WaitForSingleObjectEx (alertable)");
-        return WAIT_FAILED;
-    }
+pub extern "system" fn WaitForSingleObjectEx(handle: HANDLE, milliseconds: u32, _alertable: BOOL) -> WAIT_EVENT {
     WaitForSingleObject(handle, milliseconds)
 }
 

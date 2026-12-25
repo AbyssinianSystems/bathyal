@@ -8,21 +8,23 @@
 //! then the top-level filter that kernel32's SetUnhandledExceptionFilter sets.
 //!
 //! Limits, each worth a test before it matters:
-//! - Unwinding starts from the context of the exception being dispatched, so
-//!   RtlUnwindEx works only from inside a handler (as __C_specific_handler calls
-//!   it). Called at any other time, it reports STATUS_NOT_IMPLEMENTED and ends the
-//!   process.
+//! - RtlUnwindEx needs a target frame. An exit unwind (no target) reports
+//!   STATUS_NOT_IMPLEMENTED and ends the process.
+//! - RtlUnwindEx does not restore registers from the jump buffer that a
+//!   STATUS_LONGJUMP record carries: they come from unwinding.
 //! - Epilogs are not recognized: a frame stopped inside an epilog unwinds wrongly.
 //!   Faults and calls do not normally happen there.
-//! - Nested exceptions (an exception inside a handler) and collided unwinds are not
-//!   handled specially.
+//! - A nested exception (an exception inside a handler) is dispatched to the
+//!   handler's callers and on to the interrupted code, but is not marked as nested.
+//! - Collided unwinds are not supported: an unwind from a termination handler to a
+//!   frame beyond the unwind that called it reports STATUS_NOT_IMPLEMENTED and ends
+//!   the process.
 
 use core::arch::naked_asm;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of, zeroed};
 use core::ptr;
 
-use crate::thread;
 use crate::vectored;
 
 use windows_sys::Win32::Foundation::{
@@ -37,8 +39,8 @@ use windows_sys::Win32::System::Kernel::{EXCEPTION_ROUTINE, ExceptionContinueExe
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_IMAGE};
 use windows_sys::Win32::System::Kernel::EXCEPTION_DISPOSITION;
 use windows_sys::Win32::System::SystemServices::{
-    EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUABLE, EXCEPTION_TARGET_UNWIND, EXCEPTION_UNWINDING, SCOPE_TABLE_AMD64,
-    SCOPE_TABLE_AMD64_0,
+    EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUABLE, EXCEPTION_SOFTWARE_ORIGINATE, EXCEPTION_TARGET_UNWIND, EXCEPTION_UNWINDING,
+    SCOPE_TABLE_AMD64, SCOPE_TABLE_AMD64_0,
 };
 
 use crate::{terminate, BathyalNotImplemented, NtContinue, NtQueryVirtualMemory, NtRaiseException};
@@ -79,24 +81,11 @@ fn not_implemented(name: &str) -> ! {
 }
 
 // ---------------------------------------------------------------------------------
-// The exception being dispatched. Vectored handlers and the top-level filter are
-// in vectored.rs, shared with the 32-bit ntdll.
-
-/// The context of the exception this thread is dispatching, where RtlUnwindEx
-/// starts, kept in the thread's private TEB data.
-fn dispatching() -> *const CONTEXT {
-    // SAFETY: the private area lies inside this thread's TEB allocation.
-    unsafe { *thread::private() as *const CONTEXT }
-}
-
-fn set_dispatching(context: *const CONTEXT) -> *const CONTEXT {
-    // SAFETY: as above.
-    unsafe { core::mem::replace(&mut *thread::private(), context as u64) as *const CONTEXT }
-}
-
-// ---------------------------------------------------------------------------------
 // Entry points: hardware exceptions from the host, software exceptions from
-// RtlRaiseException.
+// RtlRaiseException. Both have unwind data that leads to the code the exception
+// interrupted, so RtlUnwindEx gets there from a handler by walking the stack.
+// Vectored handlers and the top-level filter are in vectored.rs, shared with the
+// 32-bit ntdll.
 
 /// Where the host resumes a thread that took a hardware exception, with the
 /// record and context on the stack above. Bathyal-private (see nt/src/exception.rs).
@@ -104,7 +93,38 @@ fn set_dispatching(context: *const CONTEXT) -> *const CONTEXT {
 /// # Safety
 /// Entered by the host only.
 #[unsafe(no_mangle)]
+#[unsafe(naked)]
 pub unsafe extern "system" fn BathyalExceptionDispatcher(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> ! {
+    // The nonvolatile registers are still the interrupted code's. A machine frame (rip,
+    // cs, eflags, rsp, ss) copied from the context gives an unwinder the rest. Five
+    // pushes align the stack, which is entered as after a call.
+    naked_asm!(
+        ".seh_proc BathyalExceptionDispatcher",
+        "movzx eax, word ptr [rdx + {segss}]",
+        "push rax",
+        "push qword ptr [rdx + {rsp}]",
+        "mov eax, [rdx + {eflags}]",
+        "push rax",
+        "movzx eax, word ptr [rdx + {segcs}]",
+        "push rax",
+        "push qword ptr [rdx + {rip}]",
+        ".seh_pushframe",
+        "sub rsp, 0x20",
+        ".seh_stackalloc 0x20",
+        ".seh_endprologue",
+        "call {fault}",
+        "ud2",
+        ".seh_endproc",
+        segss = const offset_of!(CONTEXT, SegSs),
+        rsp = const offset_of!(CONTEXT, Rsp),
+        eflags = const offset_of!(CONTEXT, EFlags),
+        segcs = const offset_of!(CONTEXT, SegCs),
+        rip = const offset_of!(CONTEXT, Rip),
+        fault = sym fault,
+    )
+}
+
+unsafe extern "system" fn fault(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> ! {
     // SAFETY: the host wrote both.
     unsafe {
         if dispatch(record, context) {
@@ -126,8 +146,12 @@ pub unsafe extern "system" fn RtlRaiseException(record: *mut EXCEPTION_RECORD) {
     // for a 16-byte aligned CONTEXT above 32 bytes of shadow space. The context is
     // then made the caller's: rip the return address, rsp E + 8.
     naked_asm!(
+        ".seh_proc RtlRaiseException",
         "push rcx",
+        ".seh_stackalloc 8",
         "sub rsp, {frame}",
+        ".seh_stackalloc {frame}",
+        ".seh_endprologue",
         "lea rcx, [rsp + 0x20]",
         "call {capture}",
         "lea rax, [rsp + {frame} + 0x10]",
@@ -138,6 +162,7 @@ pub unsafe extern "system" fn RtlRaiseException(record: *mut EXCEPTION_RECORD) {
         "lea rdx, [rsp + 0x20]",
         "call {raise}",
         "ud2",
+        ".seh_endproc",
         frame = const 0x20 + size_of::<CONTEXT>() + 0x10,
         capture = sym RtlCaptureContext,
         rsp = const offset_of!(CONTEXT, Rsp),
@@ -224,13 +249,7 @@ unsafe fn dispatch(record: *mut EXCEPTION_RECORD, context: *mut CONTEXT) -> bool
     // SAFETY: valid record and context from the callers.
     unsafe {
         let mut pointers = EXCEPTION_POINTERS { ExceptionRecord: record, ContextRecord: context };
-        if vectored::call_handlers(&mut pointers) {
-            return true;
-        }
-        let previous = set_dispatching(context);
-        let handled = dispatch_frames(record, context);
-        set_dispatching(previous);
-        handled
+        vectored::call_handlers(&mut pointers) || dispatch_frames(record, context)
     }
 }
 
@@ -563,23 +582,60 @@ pub unsafe extern "system" fn RtlVirtualUnwind(
 
 /// Unwind to `target_frame`, calling each intermediate frame's termination
 /// handler, then resume at `target_ip` in that frame with `return_value` in rax.
+/// The caller's scratch `context` is not used.
 ///
 /// # Safety
-/// Must be called from a handler during exception dispatch (see the module note).
+/// `target_frame` must be the establisher frame of a live function on this stack.
 #[unsafe(no_mangle)]
+#[unsafe(naked)]
 pub unsafe extern "system" fn RtlUnwindEx(
     target_frame: u64,
     target_ip: u64,
     record: *mut EXCEPTION_RECORD,
     return_value: u64,
-    _context: *mut CONTEXT,
-    _history: *mut c_void,
+    context: *mut CONTEXT,
+    history: *mut c_void,
 ) -> ! {
-    // SAFETY: the dispatch in progress owns its context; frames are live.
+    // Capture the caller's context, as RtlRaiseException does, and pass it to unwind
+    // as the fifth argument. RtlCaptureContext keeps rdx, r8 and r9.
+    naked_asm!(
+        ".seh_proc RtlUnwindEx",
+        "push rcx",
+        ".seh_stackalloc 8",
+        "sub rsp, {frame}",
+        ".seh_stackalloc {frame}",
+        ".seh_endprologue",
+        "lea rcx, [rsp + 0x30]",
+        "call {capture}",
+        "lea rax, [rsp + {frame} + 0x10]",
+        "mov [rsp + 0x30 + {rsp}], rax",
+        "mov rax, [rsp + {frame} + 8]",
+        "mov [rsp + 0x30 + {rip}], rax",
+        "mov rcx, [rsp + {frame}]",
+        "lea rax, [rsp + 0x30]",
+        "mov [rsp + 0x20], rax",
+        "call {unwind}",
+        "ud2",
+        ".seh_endproc",
+        frame = const 0x30 + size_of::<CONTEXT>(),
+        capture = sym RtlCaptureContext,
+        rsp = const offset_of!(CONTEXT, Rsp),
+        rip = const offset_of!(CONTEXT, Rip),
+        unwind = sym unwind,
+    )
+}
+
+unsafe extern "system" fn unwind(
+    target_frame: u64,
+    target_ip: u64,
+    record: *mut EXCEPTION_RECORD,
+    return_value: u64,
+    start: *const CONTEXT,
+) -> ! {
+    // SAFETY: RtlUnwindEx built the context; frames are live.
     unsafe {
-        let start = dispatching();
-        if start.is_null() || target_frame == 0 {
-            not_implemented("ntdll.RtlUnwindEx outside exception dispatch");
+        if target_frame == 0 {
+            not_implemented("ntdll.RtlUnwindEx without a target frame");
         }
         let mut unwind_record: EXCEPTION_RECORD = if record.is_null() {
             let mut r: EXCEPTION_RECORD = zeroed();
@@ -589,7 +645,8 @@ pub unsafe extern "system" fn RtlUnwindEx(
         } else {
             *record
         };
-        unwind_record.ExceptionFlags |= EXCEPTION_UNWINDING;
+        // Unwinding handlers do not see that the exception came from RaiseException.
+        unwind_record.ExceptionFlags = unwind_record.ExceptionFlags & !EXCEPTION_SOFTWARE_ORIGINATE | EXCEPTION_UNWINDING;
 
         let mut walk = *start;
         loop {
@@ -604,6 +661,9 @@ pub unsafe extern "system" fn RtlUnwindEx(
                 leaf_unwind(&mut walk);
                 continue;
             };
+            if image + u64::from((*entry).BeginAddress) == RtlUnwindEx as *const () as u64 {
+                not_implemented("ntdll.RtlUnwindEx past an unwind in progress");
+            }
             let mut frame_context = walk;
             let (mut data, mut frame) = (ptr::null_mut(), 0);
             let Ok(handler) = virtual_unwind(UNW_FLAG_UHANDLER, image, pc, entry, &mut walk, &mut data, &mut frame) else {

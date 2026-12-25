@@ -27,6 +27,7 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | Virtual memory region reporting, image page protections and Win32 error codes; the NTSTATUS behind each error is Bathyal's choice | nt/src/vm.rs, guest/ntdll | Observed on Windows 11 via tests/programs/vmem.c |
 | x64 unwind data format, language handler and DISPATCHER_CONTEXT contract, RtlUnwindEx, C scope tables | guest/ntdll/src/seh.rs | Microsoft documentation, "x64 exception handling" |
 | Exception codes, flags (including EXCEPTION_SOFTWARE_ORIGINATE on RaiseException on x64, and its absence under WoW64), parameters, reported addresses and CONTEXT flags (0x10001f on x64, 0x1003f under WoW64); dispatch order and the top-level filter's outcomes; x86 RtlUnwind returning to its caller and setting EXCEPTION_UNWINDING | nt/src/exception.rs, nt/src/exception32.rs, guest/ntdll, guest/kernel32 | Observed on Windows 11 via tests/programs/seh_vectored.c, seh_unhandled.c, seh_frame.c, as 64-bit and 32-bit builds |
+| `RtlUnwindEx` handler calls and flags from a frame handler, a vectored handler and plain code, unwinding handlers not seeing EXCEPTION_SOFTWARE_ORIGINATE; 32-bit `RtlCaptureContext` describing the caller's frame | guest/ntdll/src/seh.rs, guest/ntdll/src/seh32.rs | Observed on Windows 11 via tests/programs/unwind.c, as 64-bit and 32-bit builds |
 | Segment selector values 0x33, 0x2b, 0x53 reported in a CONTEXT; kernel32 exporting RtlRaiseException, RtlUnwindEx and __C_specific_handler | nt/src/exception.rs, guest/kernel32 | General public knowledge and windows-rs metadata (which lists them as kernel32 exports) |
 | x86 exception model: the registration chain from fs:[0] ending in 0xFFFFFFFF, the EXCEPTION_ROUTINE contract and its dispositions, RtlUnwind calling and unlinking the frames above a target with EXCEPTION_UNWINDING, registration records checked against the TIB stack bounds | guest/ntdll/src/seh32.rs, tests/programs/seh_frame.c | General public knowledge of Win32 SEH (Matt Pietrek, "A Crash Course on the Depths of Win32 Structured Exception Handling", MSJ, January 1997) and the MinGW-w64 public `excpt.h`; no code copied |
 | FSAVE and FXSAVE formats, and the full tag word computed from the abridged one | nt/src/exception32.rs | Intel 64 and IA-32 Architectures Software Developer's Manual, Vol. 1, x87 FPU and FXSAVE chapters |
@@ -509,6 +510,20 @@ No Microsoft code: nothing here is disassembled, decompiled or copied from Micro
 | `tests/expected/heap_locks.32.exitcode` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.stdout` | Captured on Windows 11 from tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
 | `tests/expected/heap_locks.32.meta` | Written with the capture of tests/programs/heap_locks.c built for i686 (scripts/diff-run.sh --capture heap_locks.32) |
+| `tests/programs/kernel32_misc.c` | Original |
+| `tests/expected/kernel32_misc.exitcode` | Captured on Windows 11 from tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.stdout` | Captured on Windows 11 from tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.meta` | Written with the capture of tests/programs/kernel32_misc.c (scripts/diff-run.sh --capture kernel32_misc) |
+| `tests/expected/kernel32_misc.32.exitcode` | Captured on Windows 11 from tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
+| `tests/expected/kernel32_misc.32.stdout` | Captured on Windows 11 from tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
+| `tests/expected/kernel32_misc.32.meta` | Written with the capture of tests/programs/kernel32_misc.c built for i686 (scripts/diff-run.sh --capture kernel32_misc.32) |
+| `tests/programs/unwind.c` | Original |
+| `tests/expected/unwind.exitcode` | Captured on Windows 11 from tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.stdout` | Captured on Windows 11 from tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.meta` | Written with the capture of tests/programs/unwind.c (scripts/diff-run.sh --capture unwind) |
+| `tests/expected/unwind.32.exitcode` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
+| `tests/expected/unwind.32.stdout` | Captured on Windows 11 from tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
+| `tests/expected/unwind.32.meta` | Written with the capture of tests/programs/unwind.c built for i686 (scripts/diff-run.sh --capture unwind.32) |
 | `.github/workflows/release.yml` | Adapted from `examples/release.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `.github/workflows/merge-up.yml` | Adapted from `examples/merge-up.yml` in AbyssinianSystems/release-workflows, commit `74a5c2c98505b08c6abe607648043f34863e63ef` (GPL-3.0-or-later) |
 | `CHANGELOG.md` | Original |

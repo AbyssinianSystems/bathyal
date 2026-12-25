@@ -97,9 +97,9 @@ A 32-bit thread takes the x86 path (`docs/wow64.md`). The platform reports wheth
 
 Delivery writes only inside the thread's stack as nt recorded it at creation, not as the guest-writable TIB says, and clears the direction flag before the dispatcher runs.
 
-Each thread keeps the dispatch in progress in Bathyal's private area past the end of its TEB (`abi::TEB_BATHYAL_PRIVATE`); the vectored list is shared under a lock and handlers run without it.
+No record of a dispatch in progress is kept: `RtlUnwindEx` finds the interrupted code by walking the stack through the unwind data of ntdll's entry points. The vectored list is shared under a lock and handlers run without it.
 
-Limits: on x86, SafeSEH handler tables and SEHOP chain validation are not checked, and nested exceptions and collided unwinds are not marked (Windows wraps each handler call in a frame of its own). `RtlUnwindEx` works only during dispatch, as `__C_specific_handler` uses it; epilogs are not recognized while unwinding; nested exceptions get no special handling; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
+Limits: on x86, SafeSEH handler tables and SEHOP chain validation are not checked, and nested exceptions and collided unwinds are not marked (Windows wraps each handler call in a frame of its own). `RtlUnwindEx` needs a target frame and does not restore registers from the jump buffer of a `STATUS_LONGJUMP` record; `RtlVirtualUnwind` does not take context pointers; an x64 unwind from a termination handler past the unwind that called it (a collided unwind) logs `STATUS_NOT_IMPLEMENTED` and ends the process, and an exception raised in a termination handler is also offered to frames that unwind already finished; epilogs are not recognized while unwinding; nested exceptions are dispatched but not marked as nested; a stack overflow while delivering an exception ends the process. Untranslated faults (anything but access violation, illegal instruction, integer divide by zero and breakpoint) end the process with `STATUS_UNHANDLED_EXCEPTION`.
 
 ## Threads
 

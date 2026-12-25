@@ -1,0 +1,8 @@
+captured context
+  flags 0x10007
+  eip after the call 0, after the caller's call 1
+  ebp its own 0, the caller's 1
+  esp its own 0, the caller's 1
+  eax 0x1a1a, ecx 0x1c1c, edx 0x1212
+  ebx 0x1b1b, esi 0x1515, edi 0x1d1d
+  cs 0x23, ds 0x2b, es 0x2b, fs 0x53, gs 0x2b, ss 0x2b
