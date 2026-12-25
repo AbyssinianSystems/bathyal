@@ -164,13 +164,14 @@ pub unsafe extern "system" fn SystemTimeToFileTime(time: *const SYSTEMTIME, out:
 
 /// When a zone's change happens in `year`, on the clock in force until then. With a
 /// year the change is a date; without, wDay counts wDayOfWeek in the month, 5 for the
-/// last. `None` if the change makes no sense.
+/// last. `None` if the change makes no sense. Observed on Windows: a wDayOfWeek of 7 is
+/// not refused; that it counts as Sunday is a guess.
 fn change_in(change: &SYSTEMTIME, year: i64) -> Option<i64> {
     if change.wYear != 0 {
         return ticks_of(change).map(|t| t as i64);
     }
     let (month, week, weekday) = (u32::from(change.wMonth), i64::from(change.wDay), i64::from(change.wDayOfWeek));
-    if !(1..=12).contains(&month) || !(1..=5).contains(&week) || weekday > 6 || change.wHour > 23 || change.wMinute > 59 || change.wSecond > 59 || change.wMilliseconds > 999 {
+    if !(1..=12).contains(&month) || !(1..=5).contains(&week) || change.wHour > 23 || change.wMinute > 59 || change.wSecond > 59 || change.wMilliseconds > 999 {
         return None;
     }
     let first = days_from_civil(year, month, 1) - DAYS_TO_1601;
