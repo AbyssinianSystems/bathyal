@@ -179,7 +179,7 @@ pub unsafe extern "system" fn WriteConsoleW(console: HANDLE, buffer: *const c_vo
         NtDeviceIoControlFile(console, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), &mut iosb, abi::IOCTL_BATHYAL_CONSOLE_WRITE, buffer, bytes, ptr::null_mut(), 0)
     };
     if status < 0 {
-        return fail(status);
+        return fail(windows_sys::Win32::Foundation::STATUS_INVALID_PARAMETER);
     }
     if !written.is_null() {
         // SAFETY: caller-provided out pointer.
