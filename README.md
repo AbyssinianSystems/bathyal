@@ -2,7 +2,7 @@
 
 Bathyal is a Rust runtime that runs unmodified Windows PE programs by acting as the Windows NT kernel and its core services. Guest code runs natively on the CPU; every system call it makes is answered by Bathyal. It runs on Linux first and on its own Rust kernel later.
 
-Status: working toward release 0.1, which ships when the official `sqlite3.exe` from sqlite.org works on Bathyal. Milestones M1 to M5 are closed, and the kernel track is paused until then. See [docs/milestones.md](docs/milestones.md).
+Status: early. Release 0.1 is about one program, the official `sqlite3.exe` from sqlite.org. Milestones M1 to M5 are closed. See [docs/milestones.md](docs/milestones.md) for what comes next.
 
 **Bathyal is not a sandbox yet.** A Windows program run under Bathyal has the same rights as any Linux program you run: it can read and change your files and use the network. Isolation arrives in M9. See [docs/security.md](docs/security.md).
 
