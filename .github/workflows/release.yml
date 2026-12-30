@@ -36,7 +36,7 @@ jobs:
       actions: read
       checks: read
       pull-requests: read
-    uses: AbyssinianSystems/release-workflows/.github/workflows/start.yml@f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e # v1.2.1
+    uses: AbyssinianSystems/release-workflows/.github/workflows/start.yml@01a2267ba25880e5e8275a3accefd6fbc5179844 # v1.3.0
     with:
       branch: ${{ inputs.branch }}
       mode: ${{ inputs.mode }}
@@ -44,7 +44,7 @@ jobs:
   build:
     needs: start
     if: needs.start.outputs.sha != ''
-    uses: AbyssinianSystems/release-workflows/.github/workflows/build.yml@f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e # v1.2.1
+    uses: AbyssinianSystems/release-workflows/.github/workflows/build.yml@01a2267ba25880e5e8275a3accefd6fbc5179844 # v1.3.0
     with:
       sha: ${{ needs.start.outputs.sha }}
       tag: ${{ needs.start.outputs.tag }}
@@ -64,7 +64,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: AbyssinianSystems/release-workflows/.github/workflows/finish.yml@f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e # v1.2.1
+    uses: AbyssinianSystems/release-workflows/.github/workflows/finish.yml@01a2267ba25880e5e8275a3accefd6fbc5179844 # v1.3.0
     with:
       sha: ${{ needs.start.outputs.sha }}
       tag: ${{ needs.start.outputs.tag }}
